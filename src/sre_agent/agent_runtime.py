@@ -45,6 +45,7 @@ from .incident_status import (
 )
 from .execution_context import ExecutionContext, require_execution_context
 from .runtime_cache import AgentRuntimeCache, RuntimeBundle
+from .spend_guard import SpendRefused, take_refusal as take_spend_refusal
 from .ws_auth import event_visible_to_org, org_id_matches, validate_ws_ticket
 from sre_agent.api.v1.auth_deps import require_internal_token
 from sqlalchemy import func, select
@@ -1249,14 +1250,40 @@ def _investigation_trigger(job_row: Any) -> str:
     return str(payload.get("triggered_by") or "durable_queue")
 
 
+def _raise_if_spend_refused(*, root_trace_id: Any, incident_id: Any) -> None:
+    """End the run if any of its model calls was refused by the spend rails.
+
+    Called between graph steps. A node that catches every exception also
+    catches a spend refusal and carries on as if the model had answered
+    badly; the refusal still ends the run, before the next node can spend or
+    act on a half-finished diagnosis.
+    """
+    refusal = take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
+    if refusal is not None:
+        raise refusal
+
+
+def _spend_refusal_behind(
+    error: BaseException, *, root_trace_id: Any, incident_id: Any
+) -> Optional[SpendRefused]:
+    """The spend refusal that ended this run, if one did.
+
+    It arrives as itself or, when a node caught it, as whatever that node
+    raised next; either way the refusal is the cause.
+    """
+    recorded = take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
+    return error if isinstance(error, SpendRefused) else recorded
+
+
 async def record_investigation_job_failure(
-    db: Any, job_id: uuid.UUID, error_detail: str
+    db: Any, job_id: uuid.UUID, error_detail: str, *, retryable: bool = True
 ) -> bool:
     """Record a dead investigation on its job row. Returns: is this terminal?
 
     Terminal means the on-call has to be told in Slack. A job `fail_job()`
     returned to PENDING gets another attempt and says nothing yet; a
-    dead-lettered or hard-failed one is the end of the line.
+    dead-lettered or hard-failed one is the end of the line. ``retryable=False``
+    (a spend refusal) makes it the end of the line at once.
 
     Two ways to bypass the retry machinery have been found here, both of which
     hard-wrote FAILED over a row the queue had already decided to retry:
@@ -1281,7 +1308,11 @@ async def record_investigation_job_failure(
     if job_row is not None and job_row.lease_owner:
         try:
             failed_job = await fail_job(
-                db, job_id, worker_id=job_row.lease_owner, error=error_detail
+                db,
+                job_id,
+                worker_id=job_row.lease_owner,
+                error=error_detail,
+                retryable=retryable,
             )
         except DurableJobError as fail_job_error:
             logger.warning(
@@ -1865,6 +1896,9 @@ async def _run_graph_impl(
             },
             metadata={"incident_id": str(incident_id), "job_id": str(job_id)},
         ) as traced_run:
+            # A refusal left behind by an earlier run of this incident is not
+            # this run's to act on.
+            take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
             async for event in agent_graph.astream(
                 initial_state,
                 config=graph_config,
@@ -1905,6 +1939,10 @@ async def _run_graph_impl(
                     # Merge state — guard against None node_output (failed nodes)
                     if node_output is not None and isinstance(node_output, dict):
                         current_execution_state = {**current_execution_state, **node_output}
+
+                _raise_if_spend_refused(
+                    root_trace_id=root_trace_id, incident_id=incident_id
+                )
 
             # Trace-level output: what an on-call reviewer opens the trace for.
             # Set inside the context manager so it lands on the root observation.
@@ -2222,6 +2260,9 @@ async def _run_graph_impl(
 
     except Exception as e:
         logger.error(f"SaaS Background execution failed: {e}")
+        spend_refusal = _spend_refusal_behind(
+            e, root_trace_id=root_trace_id, incident_id=incident_id
+        )
         failed_model_accounting = None
         failed_trace_completeness = None
         if root_trace_id:
@@ -2316,19 +2357,35 @@ async def _run_graph_impl(
 
         async with database.AsyncSessionLocal() as db:
             try:
-                await crud.create_incident_timeline_event(
-                    db,
-                    incident_id,
-                    event_type="system_event",
-                    speaker_role="system",
-                    title="System",
-                    content=f"Investigation failed: {str(e)}",
-                    payload={
-                        "source": "runtime",
-                        "job_id": str(job_id) if job_id else None,
-                        "error": str(e),
-                    },
-                )
+                if spend_refusal is not None:
+                    await crud.create_incident_timeline_event(
+                        db,
+                        incident_id,
+                        event_type="system_event",
+                        speaker_role="system",
+                        title="Spend rails",
+                        content=f"Investigation stopped: {spend_refusal.headline()}",
+                        payload={
+                            "source": "spend_guard",
+                            "job_id": str(job_id) if job_id else None,
+                            "error": str(e),
+                            "spend": spend_refusal.summary(),
+                        },
+                    )
+                else:
+                    await crud.create_incident_timeline_event(
+                        db,
+                        incident_id,
+                        event_type="system_event",
+                        speaker_role="system",
+                        title="System",
+                        content=f"Investigation failed: {str(e)}",
+                        payload={
+                            "source": "runtime",
+                            "job_id": str(job_id) if job_id else None,
+                            "error": str(e),
+                        },
+                    )
             except Exception as timeline_error:
                 logger.warning(f"Failed to persist incident failure event: {timeline_error}")
         
@@ -2339,7 +2396,11 @@ async def _run_graph_impl(
                 .update()
                 .where(models.Incident.id == incident_id)
                 .values(
-                    summary=f"Investigation Attempt Failed: {str(e)}",
+                    summary=(
+                        f"Investigation stopped by the spend rails: {spend_refusal.headline()}"
+                        if spend_refusal is not None
+                        else f"Investigation Attempt Failed: {str(e)}"
+                    ),
                     status=IncidentStatus.OPEN
                 )
             )
@@ -2356,6 +2417,11 @@ async def _run_graph_impl(
                  error_detail = json.dumps(
                      {
                          "error": str(e),
+                         "spend": (
+                             spend_refusal.summary()
+                             if spend_refusal is not None
+                             else None
+                         ),
                          "model_accounting": failed_model_accounting,
                          "trace_completeness": failed_trace_completeness,
                          "context_fitting": dict(
@@ -2366,8 +2432,10 @@ async def _run_graph_impl(
                          ),
                      }
                  )
+                 # A spend refusal is not retried: the next attempt would be
+                 # refused at its first model call, after burning an attempt.
                  terminal_failure = await record_investigation_job_failure(
-                     db, job_id, error_detail
+                     db, job_id, error_detail, retryable=spend_refusal is None
                  )
 
         # Slack is the only channel this platform has. An investigation that
@@ -2384,9 +2452,13 @@ async def _run_graph_impl(
                     post_to_incident_thread,
                 )
 
-                await post_to_incident_thread(
-                    str(incident_id), investigation_failed_text(str(e))
-                )
+                if spend_refusal is not None:
+                    from .spend_guard import escalation_text
+
+                    failure_notice = escalation_text(spend_refusal)
+                else:
+                    failure_notice = investigation_failed_text(str(e))
+                await post_to_incident_thread(str(incident_id), failure_notice)
             except Exception as slack_error:  # pragma: no cover - defensive
                 logger.warning(
                     "Failed to announce investigation failure in Slack for %s: %s",

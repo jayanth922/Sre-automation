@@ -232,6 +232,7 @@ async def request_job_cancel(
     if job.status in {
         models.JobStatus.COMPLETED,
         models.JobStatus.CANCELLED,
+        models.JobStatus.FAILED,
         models.JobStatus.DEAD_LETTER,
     }:
         return _to_record(job)
@@ -349,8 +350,14 @@ async def fail_job(
     *,
     worker_id: str,
     error: str,
+    retryable: bool = True,
     now: Optional[datetime] = None,
 ) -> DurableJob:
+    """Release a failed job: back to the queue, or terminal.
+
+    ``retryable=False`` is for a failure another attempt would only repeat,
+    such as a spend refusal: the job is FAILED at once, whatever attempts remain.
+    """
     clock = now or _utcnow()
     result = await db.execute(select(models.Job).where(models.Job.id == job_id))
     job = result.scalars().first()
@@ -366,6 +373,9 @@ async def fail_job(
     job.heartbeat_at = None
     if job.cancel_requested_at is not None:
         job.status = models.JobStatus.CANCELLED
+        job.completed_at = clock
+    elif not retryable:
+        job.status = models.JobStatus.FAILED
         job.completed_at = clock
     elif int(job.attempt_count or 0) >= int(job.max_attempts or 3):
         job.status = models.JobStatus.DEAD_LETTER

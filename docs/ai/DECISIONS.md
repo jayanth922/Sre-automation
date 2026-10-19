@@ -2245,3 +2245,48 @@ so an unbound rollback is reported as blocked rather than as a runbook gap.
 consumer would need to learn. Binding by revision number, which is
 renumbered. Comparing fingerprints at execution, which would let a rollback
 run over a restart nobody approved.
+
+## Spend is reserved at its worst case before every model call (2026-10-19)
+
+**Decision.** `SpendGuardCallback` (`spend_guard.py`) is attached by
+`model_accounting.instrument_llm` ahead of every other handler, so every
+routed model call passes it. Before the request it reserves the call's worst
+case: input priced at the dearest rate it can bill at (a 1h cache write), plus
+`max_tokens` of output. The reservation goes against two Redis ledgers, the
+incident's (`SPEND_CAP_INCIDENT_USD`, default $3) and the UTC day's
+(`SPEND_CAP_DAILY_USD`, default $20). If either would cross its cap, the call
+is refused unsent. After the call, the reservation settles to the cost the
+accounting record computes (`call_cost`). The reservation is kept when usage
+is missing, or after a timeout, connection error or cancel. A refusal is
+terminal: it is recorded by run so a node's broad `except` cannot hide it,
+the runner stops between graph steps, the job is FAILED with no retry, and
+the thread gets the spend (`escalation_text`). An unreadable ledger refuses
+every call and pauses the worker (fail closed). The kill switch is a Redis
+key set by `python -m sre_agent.spend_guard halt|resume`: halted, every model
+call is refused and the worker claims nothing, while the API keeps receiving
+and queueing alerts. Alongside the guard, a same-service alert now folds into
+a *parked* incident that has a Slack thread, with a notice that nothing will
+investigate it and that `mark resolved` buys a fresh incident.
+
+**Reason.** This answers the objections in "Bound model turns structurally".
+A worst-case reservation is knowable before the call, and the call cannot
+cost more than it. Missing usage keeps the worst case rather than making the
+cap unavailable. And the refusal is terminal, so it can never become a paid
+retry. Both Act 1 rehearsals opened a second paid investigation off a cascade
+alert after the trial, and only stopping the API halted it. Declining to fold
+into parked incidents was why each sibling alert bought its own investigation.
+
+**Consequences.** Model calls need Redis. The worst case over-reserves
+(about 2x input), so a cap stops an incident early rather than late. The
+ledger is increment-then-verify (MULTI/EXEC, compensate on refusal): a race
+can refuse two calls that would together have fit, and can never admit past
+a cap. Calls without an incident id count only against the day. Caps and the
+halt are deployment-wide; per-org caps wait for a second tenant. Turn bounds
+still apply and remain the first limit an investigation normally meets.
+Reversed: "a parked sibling is never folded into".
+
+**Rejected alternatives.** A post-call USD check, which can only notice the
+call that crossed. A Lua script, which buys nothing over the compensating
+transaction here. An HTTP kill switch, which would need a cross-tenant admin
+role the API does not have. Fail-open metering when Redis is down, which is
+the runaway the rails exist to stop.

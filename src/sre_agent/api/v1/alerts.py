@@ -521,6 +521,32 @@ def fold_message(*, folded_title: str, parent_title: str, service: str) -> str:
     )
 
 
+def parked_fold_message(
+    *, folded_title: str, parent_title: str, service: str, status: Any, meaning: str
+) -> str:
+    """The Slack notice for an alert folded into an incident nothing is working.
+
+    `fold_message` says the work in progress covers the new alert; here there
+    is none, and saying so is the whole point. The fold still happens because
+    the alternative is worse: a cascade after a fault fires one alert per
+    symptom, and each would open its own paid investigation of the same fault
+    — after a trial ended, two Act 1 rehearsals each did exactly that.
+    """
+    return (
+        ":link: *A second alert on this service — folded in here, and nothing "
+        "will investigate it*\n"
+        f"*{folded_title}* is now firing too, on the same service "
+        f"(`{service}`) as *{parent_title}*, which is sitting at "
+        f"`{_status_str(status)}` — {meaning}.\n"
+        "It was folded into this thread instead of opening a second incident "
+        "and a second paid investigation of what is almost always the same "
+        "fault. *Sentinel will not investigate it on its own.*\n"
+        "If it needs a fresh look, reply `mark resolved` to close this "
+        "incident; the next firing alert then opens a fresh one with its own "
+        "investigation."
+    )
+
+
 async def _find_fold_target(
     db: AsyncSession,
     cluster: models.Cluster,
@@ -536,11 +562,16 @@ async def _find_fold_target(
     1. `actionable_bundle` says same service — the only correlation shadow
        mode validated (12/12; see its docstring for the three cross-service
        bundles it got wrong).
-    2. Something is actually working the parent. `_parked_meaning` returning
-       non-None means nothing is, and folding onto a parked incident would
-       mean nothing works the *folded* alert either — we would have suppressed
-       the one mechanism that investigates it. A different title is a real
-       choice, unlike exact-title dedup, so it gets made the safe way.
+    2. A parked parent is folded into only if it has a thread. Nothing works a
+       parked incident (`_parked_meaning` is non-None), so nothing will work
+       the folded alert either, and the fold says so (`parked_fold_message`).
+       This was once declined outright, on the reasoning that a different
+       title is a real choice and the safe one is a fresh investigation. The
+       spend record reversed it: a fault cascades into one alert per symptom,
+       and after two Act 1 rehearsals each sibling alert opened its own paid
+       investigation of a fault already diagnosed — or already stopped at its
+       spend cap. A sibling is told where it went and how to get a fresh
+       investigation (`mark resolved`); it does not buy one by default.
     3. The fold can be announced. Slack is the only channel this platform
        talks over; a fold with nowhere to announce itself is an alert that
        silently disappears. A parent with a thread is told now. A parent whose
@@ -581,8 +612,13 @@ async def _find_fold_target(
         return None
 
     if await _parked_meaning(db, parent, now=now) is not None:
+        if parent.slack_channel and parent.slack_thread_ts:
+            return parent
+        # A parked parent has no run coming to open a thread, so a fold here
+        # could never be announced.
         logger.info(
-            "Fold declined: '%s' matches parked incident %s (%s); opening its own",
+            "Fold declined: '%s' matches parked incident %s (%s) with no Slack "
+            "thread to announce it in; opening its own",
             title,
             parent.id,
             _status_str(parent.status),
@@ -611,6 +647,8 @@ async def _fold_alert_into_incident(
     alert: Dict[str, Any],
     title: str,
     service: str,
+    *,
+    now: Optional[datetime] = None,
 ) -> bool:
     """Absorb a correlated alert into `parent`. True if it was actually folded.
 
@@ -635,6 +673,16 @@ async def _fold_alert_into_incident(
     )
     if not (parent.slack_channel and parent.slack_thread_ts):
         return await _fold_ahead_of_war_room(db, parent, alert, title, message)
+
+    parked = await _parked_meaning(db, parent, now=now or datetime.now(timezone.utc))
+    if parked is not None:
+        message = parked_fold_message(
+            folded_title=title,
+            parent_title=parent.title,
+            service=service,
+            status=parent.status,
+            meaning=parked,
+        )
 
     delivered = False
     try:
@@ -664,6 +712,12 @@ async def _fold_alert_into_incident(
                 f"{title} started firing on the same service and was folded "
                 f"into this incident. No separate incident, war room, or "
                 f"investigation was created for it."
+                + (
+                    " Nothing is working this incident, so nothing will "
+                    "investigate it."
+                    if parked is not None
+                    else ""
+                )
             ),
             payload={
                 "source": "incident_correlation",
@@ -672,6 +726,7 @@ async def _fold_alert_into_incident(
                 "alertname": alert["alertname"],
                 "labels": alert.get("labels") or {},
                 "notice": "delivered",
+                "parent_parked": parked is not None,
             },
         )
     except Exception as exc:  # pragma: no cover - never block the webhook

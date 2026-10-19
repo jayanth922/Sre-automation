@@ -333,6 +333,28 @@ def _derived_cost(
     return round(cost, 12), rates
 
 
+def call_cost(
+    response: Any, model: Optional[str]
+) -> tuple[Optional[float], Optional[str], Optional[dict[str, float]]]:
+    """``(cost_usd, cost_source, rates)`` for one finished call.
+
+    The provider's own figure when it reported one, otherwise derived from its
+    reported tokens, otherwise ``(None, None, None)``. The accounting record and
+    the spend ledger both settle on this, so the two can never disagree.
+    """
+    cost_usd = _cost(response)
+    if cost_usd is not None:
+        return cost_usd, "provider", None
+    input_tokens, output_tokens, _ = _usage(response)
+    cache_read, cache_creation = _cache_usage(response)
+    cost_usd, rates = _derived_cost(
+        model, input_tokens, output_tokens, cache_read, cache_creation
+    )
+    if cost_usd is None:
+        return None, None, None
+    return cost_usd, "derived", rates
+
+
 def _actual_route(
     response: Any,
     default_provider: Optional[str],
@@ -667,19 +689,7 @@ class ModelAccountingCallback(BaseCallbackHandler):
             pending.actual_model,
         )
         cache_read, cache_creation = _cache_usage(response)
-        cost_usd = _cost(response)
-        cost_source = "provider" if cost_usd is not None else None
-        cost_rates: Optional[dict[str, float]] = None
-        if cost_usd is None:
-            cost_usd, cost_rates = _derived_cost(
-                actual_model,
-                input_tokens,
-                output_tokens,
-                cache_read,
-                cache_creation,
-            )
-            if cost_usd is not None:
-                cost_source = "derived"
+        cost_usd, cost_source, cost_rates = call_cost(response, actual_model)
         reasons = [
             f"{key}_missing" for key, value in pending.trace.items() if not value
         ]
@@ -794,9 +804,21 @@ def instrument_llm(
     requested_model: Optional[str],
     fallback_allowed: bool,
 ) -> Any:
-    """Attach required accounting to a model without changing its interface."""
+    """Attach required accounting to a model without changing its interface.
+
+    Two handlers: the spend guard, which meters the call against the per-incident
+    and daily caps and refuses it before it is sent, and the accounting record.
+    The guard goes first: LangChain runs inline handlers in order before any
+    other, so a refused call never opens an accounting record it cannot close.
+    """
+    try:
+        from .spend_guard import SpendGuardCallback
+    except ImportError:
+        from sre_agent.spend_guard import SpendGuardCallback
+
     constructed_provider = _provider_from_model(llm)
     constructed_model = _model_from_instance(llm)
+    guard = SpendGuardCallback(model=requested_model or constructed_model)
     callback = ModelAccountingCallback(
         RoutedModelIdentity(
             task_type=str(task_type),
@@ -811,9 +833,11 @@ def instrument_llm(
     try:
         existing = getattr(llm, "callbacks", None)
         if hasattr(existing, "add_handler"):
+            existing.add_handler(guard)
             existing.add_handler(callback)
             return llm
         callbacks = list(existing) if isinstance(existing, (list, tuple)) else []
+        callbacks.insert(0, guard)
         callbacks.append(callback)
         setattr(llm, "callbacks", callbacks)
     except Exception as exc:

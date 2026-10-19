@@ -238,20 +238,38 @@ def test_nothing_open_means_nothing_to_fold_into(monkeypatch):
     assert _find(monkeypatch, []) is None
 
 
-@pytest.mark.parametrize(
-    "status",
-    [
-        models.IncidentStatus.INVESTIGATED,
-        models.IncidentStatus.REMEDIATION_FAILED,
-        models.IncidentStatus.VERIFICATION_UNKNOWN,
-        models.IncidentStatus.PENDING_ACKNOWLEDGMENT,
-    ],
-)
-def test_a_parked_sibling_is_never_folded_into(monkeypatch, status):
-    """Nothing is working the parent, so folding would mean nothing works the
-    folded alert either — and unlike exact-title dedup, there is a choice
-    here. The choice is a real incident with a real investigation."""
-    assert _find(monkeypatch, [_incident(status)]) is None
+_PARKED_STATUSES = [
+    models.IncidentStatus.INVESTIGATED,
+    models.IncidentStatus.REMEDIATION_FAILED,
+    models.IncidentStatus.VERIFICATION_UNKNOWN,
+    models.IncidentStatus.PENDING_ACKNOWLEDGMENT,
+]
+
+
+@pytest.mark.parametrize("status", _PARKED_STATUSES)
+def test_a_parked_sibling_with_a_thread_is_folded_into(monkeypatch, status):
+    """The cascade-alert spend: after two Act 1 rehearsals, each sibling alert
+    of an already-diagnosed fault opened its own paid investigation. A parked
+    parent with a thread now absorbs it, and says nothing will investigate."""
+    parent = _incident(status)
+    assert _find(monkeypatch, [parent]) is parent
+
+
+@pytest.mark.parametrize("status", _PARKED_STATUSES)
+def test_a_parked_sibling_without_a_thread_is_never_folded_into(monkeypatch, status):
+    """No run is coming to open a thread for a parked incident, so the fold
+    could never be announced."""
+    assert _find(monkeypatch, [_incident(status, thread=False)]) is None
+
+
+def test_a_spend_stopped_sibling_absorbs_the_cascade(monkeypatch):
+    """An investigation stopped at its spend cap leaves the incident `open`
+    with a dead job. Its sibling alerts must not each buy a fresh
+    investigation of the fault the cap just stopped paying for."""
+    parent = _incident(
+        models.IncidentStatus.OPEN, created_at=NOW - timedelta(minutes=10)
+    )
+    assert _find(monkeypatch, [parent]) is parent
 
 
 def test_a_threadless_sibling_with_nothing_queued_is_never_folded_into(monkeypatch):
@@ -425,6 +443,22 @@ def test_a_fold_ahead_of_the_war_room_that_cannot_be_recorded_is_not_a_fold(
 def test_a_delivered_fold_is_marked_delivered(spies):
     _fold(FakeSession(), _incident())
     assert spies.events[0]["payload"]["notice"] == "delivered"
+    assert spies.events[0]["payload"]["parent_parked"] is False
+
+
+def test_a_fold_into_a_parked_incident_says_nothing_will_investigate(spies):
+    """`fold_message` says the work in progress covers the alert. For a parked
+    parent there is none, so the notice has to say that instead."""
+    parent = _incident(models.IncidentStatus.INVESTIGATED)
+    assert _fold(FakeSession(), parent) is True
+
+    _, message = spies.posts[0]
+    assert FOLDED_TITLE in message
+    assert "`investigated`" in message
+    assert "will not investigate it on its own" in message
+    assert "mark resolved" in message
+    assert "work already in progress" not in message
+    assert spies.events[0]["payload"]["parent_parked"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +554,32 @@ def test_the_webhook_folds_instead_of_opening_a_second_war_room(
     assert len(spies.posts) == 1
     assert spies.posts[0][0] == str(parent.id)
     assert result["reconciliations"][0]["reason"] == "folded_into_correlated_incident"
+
+
+def test_a_grouped_alert_on_a_parked_incident_opens_no_paid_investigation(
+    endpoint, spies, monkeypatch
+):
+    """The cascade, end to end: the fault was diagnosed and the incident
+    parked at `investigated`; a sibling alert on the same service joins it
+    and no investigation is enqueued."""
+    enqueued = []
+
+    async def enqueue(**kwargs):
+        enqueued.append(kwargs)
+        return SimpleNamespace(id=uuid.uuid4())
+
+    monkeypatch.setattr(job_worker, "enqueue_and_kick", enqueue)
+    parent = _live_incident(status=models.IncidentStatus.INVESTIGATED)
+    _open_pool(monkeypatch, [parent])
+
+    result = _webhook(FakeSession())
+
+    assert result["incidents_created"] == 0
+    assert result["incidents_folded"] == 1
+    assert endpoint.created == []
+    assert enqueued == []
+    assert spies.posts[0][0] == str(parent.id)
+    assert "will not investigate it on its own" in spies.posts[0][1]
 
 
 def test_an_unrelated_service_still_opens_its_own_incident(
