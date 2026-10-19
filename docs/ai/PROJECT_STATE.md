@@ -101,10 +101,11 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
   Leave meridian's staged restore files alone.
 
 ## Next bounded task
-**Roadmap step 3: $0 full-path dry run** (free, offline). Drive inject →
-alert → investigation → approval → rollback → verify with a stubbed or
-replayed model and a fake executor, as a CI test. Acceptance: one no-network,
+**Roadmap step 3: $0 full-path dry run** (branch `dry-run`, free, offline). Acceptance: one no-network,
 no-spend test runs the real graph and gateway, executes the bound rollback
-once, and resolves the incident via the probe. Start by finding what `sre_bench` and
-`tests/test_safe_rollback.py` already fake. Push only on the user's word. User: hand-label the 25 judge cases (two blind
+once, and resolves the incident via the probe. Seams: script the model at
+`llm_utils.create_llm_with_*` (keeps the spend guard; use
+`InMemorySpendLedger`); MemorySaver; resume like `decide_action_approval`
+minus its DB CAS. Still to map: node output contracts, act_gate's executor
+caller, `verify_live`. Push only on the user's word. User: hand-label the 25 judge cases (two blind
 passes ≥48h apart).
