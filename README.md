@@ -48,7 +48,7 @@ flow diagrams.
 
 ## Quick start
 
-Requirements: Docker with Compose, Python 3.12+, `uv`, and Node 20+ for local
+Requirements: Docker with Compose, Python 3.12+, `uv`, and Node 24+ for local
 frontend development.
 
 ```bash

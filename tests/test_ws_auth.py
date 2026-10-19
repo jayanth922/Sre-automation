@@ -84,11 +84,13 @@ def test_runtime_authenticates_all_websocket_handlers_and_filters_global_feeds()
 
 def test_dashboard_mints_a_fresh_ticket_inside_every_connect_attempt():
     src = (_ROOT / "apps" / "dashboard" / "lib" / "useLiveStream.ts").read_text()
-    connect_start = src.index("const connect = async () =>")
-    connect_end = src.index("\n        void connect()", connect_start)
+    connect_start = src.index("private async connect(gen: number) {")
+    connect_end = src.index("\n    private accept(", connect_start)
     ticket_call = src.index('api.post<WsTicketResponse>("/ws-tickets")')
     websocket_call = src.index("new WebSocket(`", ticket_call)
     assert connect_start < ticket_call < websocket_call < connect_end
+    # Reconnects go back through connect(), so they mint their own ticket.
+    assert "void this.connect(gen)" in src[src.index("private scheduleReconnect("):connect_start]
     connect_body = src[ticket_call:connect_end]
     # Ticket must be query-encoded (URLSearchParams or encodeURIComponent).
     assert (
@@ -97,15 +99,19 @@ def test_dashboard_mints_a_fresh_ticket_inside_every_connect_attempt():
     )
 
 
-def test_dashboard_websocket_default_matches_the_ingress_route():
-    src = (_ROOT / "apps" / "dashboard" / "lib" / "useLiveStream.ts").read_text()
-    assert 'return `${proto}//${window.location.host}${path}`' in src
-    assert "/agent${path}" not in src
+def test_dashboard_websocket_uses_the_console_origin_on_every_deploy():
+    # The browser opens /ws on the console's own origin. Behind the ingress the
+    # route goes to the API directly; everywhere else proxy.ts forwards it. No
+    # build-time WebSocket origin exists: a NEXT_PUBLIC_* value is frozen into
+    # the bundle, so setting one at deploy time silently did nothing.
+    hook = (_ROOT / "apps" / "dashboard" / "lib" / "useLiveStream.ts").read_text()
+    assert 'return `${proto}//${window.location.host}${path}`' in hook
+    assert "/agent${path}" not in hook
+    assert "NEXT_PUBLIC_WS_BASE" not in hook
 
-    values = (
-        _ROOT / "infra" / "helm" / "sentinel" / "values.yaml"
-    ).read_text()
-    assert 'wsBase: ""' in values
+    proxy = (_ROOT / "apps" / "dashboard" / "proxy.ts").read_text()
+    assert '"/ws/"' in proxy
+    assert "process.env.API_URL" in proxy
 
     ingress = (
         _ROOT / "infra" / "helm" / "sentinel" / "templates" / "ingress.yaml"
@@ -113,11 +119,14 @@ def test_dashboard_websocket_default_matches_the_ingress_route():
     assert "- path: /ws" in ingress
     assert "name: sentinel-api" in ingress
 
-    web = (
-        _ROOT / "infra" / "helm" / "sentinel" / "templates" / "web.yaml"
-    ).read_text()
-    assert ".Values.ingress.enabled" in web
-    assert '"ws://localhost:8080"' in web
+    for manifest in (
+        _ROOT / "infra" / "helm" / "sentinel" / "templates" / "web.yaml",
+        _ROOT / "infra" / "k8s" / "web.yaml",
+        _ROOT / "infra" / "local" / "Dockerfile.dashboard",
+    ):
+        assert "NEXT_PUBLIC_WS_BASE" not in manifest.read_text(), manifest
+    values = (_ROOT / "infra" / "helm" / "sentinel" / "values.yaml").read_text()
+    assert "wsBase" not in values
 
 
 def test_helm_rejects_missing_or_placeholder_signing_key():

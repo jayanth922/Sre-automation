@@ -63,6 +63,23 @@ def _clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie(auth.REFRESH_COOKIE_NAME, path="/")
 
 
+def _refresh_rejected(detail: str) -> HTTPException:
+    """A 401 that also expires the presented refresh cookie.
+
+    FastAPI discards headers set on the injected Response when a handler
+    raises, so the expiry has to travel on the exception. Without it a dead
+    cookie outlives its session, and the console's route guard keeps
+    sending the browser back from /login.
+    """
+    expired = Response()
+    _clear_refresh_cookie(expired)
+    return HTTPException(
+        status_code=401,
+        detail=detail,
+        headers={"set-cookie": expired.headers["set-cookie"]},
+    )
+
+
 async def _issue_refresh(db: AsyncSession, response: Response, user: models.User, family_id: uuid.UUID) -> None:
     raw = auth.generate_refresh_token()
     expires_at = datetime.now(timezone.utc) + timedelta(days=auth.REFRESH_TOKEN_EXPIRE_DAYS)
@@ -128,8 +145,7 @@ async def refresh_access_token(
 
     session = await crud.get_refresh_session_by_hash(db, auth.hash_refresh_token(raw))
     if not session:
-        _clear_refresh_cookie(response)
-        raise HTTPException(status_code=401, detail="Invalid refresh session")
+        raise _refresh_rejected("Invalid refresh session")
 
     now = datetime.now(timezone.utc)
     expires_at = session.expires_at
@@ -139,19 +155,16 @@ async def refresh_access_token(
     # Reuse detection: a revoked token presented again → compromise the family.
     if session.revoked:
         await crud.revoke_refresh_family(db, session.family_id)
-        _clear_refresh_cookie(response)
-        raise HTTPException(status_code=401, detail="Refresh session reuse detected")
+        raise _refresh_rejected("Refresh session reuse detected")
 
     if expires_at <= now:
         await crud.revoke_refresh_session(db, session)
-        _clear_refresh_cookie(response)
-        raise HTTPException(status_code=401, detail="Refresh session expired")
+        raise _refresh_rejected("Refresh session expired")
 
     user = await db.get(models.User, session.user_id)
     if not user or not user.is_active:
         await crud.revoke_refresh_family(db, session.family_id)
-        _clear_refresh_cookie(response)
-        raise HTTPException(status_code=401, detail="User inactive")
+        raise _refresh_rejected("User inactive")
 
     # Rotate: revoke the presented token, issue a new one in the same family.
     await crud.revoke_refresh_session(db, session)

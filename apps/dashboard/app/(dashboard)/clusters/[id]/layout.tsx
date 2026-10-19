@@ -15,13 +15,13 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
   const router = useRouter()
   // Live incident feed so the rail's open-incident badge updates the instant one
   // opens or resolves, not on the next 15s poll.
-  const { events } = useLiveStream(undefined, { channel: "incidents" })
+  const { received } = useLiveStream(undefined, { channel: "incidents" })
   const [cluster, setCluster] = useState<Cluster | null>(null)
   const [openIncidents, setOpenIncidents] = useState(0)
   const [awaitingApproval, setAwaitingApproval] = useState(0)
   const [approvalDegraded, setApprovalDegraded] = useState(false)
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading")
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   useEffect(() => {
     let alive = true
@@ -88,15 +88,15 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
   // Update badges immediately on any incident lifecycle event.
   useEffect(() => {
     if (state !== "ready") return
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       const refresh = setTimeout(() => {
         void refreshCount()
         void refreshApproval()
       }, 0)
       return () => clearTimeout(refresh)
     }
-  }, [events.length, state, refreshCount, refreshApproval])
+  }, [received, state, refreshCount, refreshApproval])
 
   useEffect(() => {
     if (state === "missing") router.replace("/")

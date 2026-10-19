@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
@@ -11,14 +11,15 @@ import { type ServiceHealth, round, errCls } from "@/lib/console"
 
 export default function ServicesPage() {
   const { id } = useParams<{ id: string }>()
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const router = useRouter()
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [services, setServices] = useState<ServiceHealth[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
   // Rolling per-service error% history so each row shows a live trend.
   const [hist, setHist] = useState<Record<string, number[]>>({})
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
     try {
@@ -49,11 +50,11 @@ export default function ServicesPage() {
   // An incident opening/resolving usually means a service just changed health —
   // refresh right away so the red service shows without waiting for the interval.
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       load()
     }
-  }, [events.length, load])
+  }, [received, load])
 
   const freshness = useFreshness(updatedAt)
 
@@ -86,7 +87,7 @@ export default function ServicesPage() {
           </thead>
           <tbody>
             {services.map((s) => (
-              <tr key={s.name} className="click" onClick={() => (window.location.href = `/clusters/${id}/services/${s.name}`)}>
+              <tr key={s.name} className="click" onClick={() => router.push(`/clusters/${id}/services/${encodeURIComponent(s.name)}`)}>
                 <td className="l">
                   <div className="sx-statc">
                     <span className={`sx-sq ${s.status}`} />

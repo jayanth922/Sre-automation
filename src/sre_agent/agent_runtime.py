@@ -202,6 +202,11 @@ async def _stream(
         logger.warning("live replay failed for %s: %s", channel, replay_err)
         replayed = []
 
+    # Without a cursor the client is a fresh page that has just fetched the
+    # current state, so the replay is history, not news: mark it, and the
+    # console shows it without announcing or refetching for it. After a
+    # cursor, the replay is what this client missed and goes out unmarked.
+    backfill = cursor is None
     last_cursor = cursor
     for event in replayed:
         if org_id is not None:
@@ -210,7 +215,7 @@ async def _stream(
                 continue
         if event_filter is not None and not await event_filter(event):
             continue
-        await websocket.send_json(event)
+        await websocket.send_json({**event, "replay": True} if backfill else event)
         last_cursor = event.get("cursor") or last_cursor
 
     sub = bus.subscribe(channel)

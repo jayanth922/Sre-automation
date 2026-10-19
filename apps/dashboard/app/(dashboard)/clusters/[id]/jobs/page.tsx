@@ -119,12 +119,12 @@ export default function JobsPage() {
   const { id } = useParams<{ id: string }>()
   // Jobs are created by the alert pipeline, so an incident lifecycle event is a
   // reliable cue that the list has changed.
-  const { events: liveEvents, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [jobs, setJobs] = useState<Job[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
   const [selected, setSelected] = useState<string | null>(null)
   const [cancelling, setCancelling] = useState<string | null>(null)
   const [actionErr, setActionErr] = useState<string | null>(null)
@@ -158,11 +158,11 @@ export default function JobsPage() {
   }, [active, load])
 
   useEffect(() => {
-    if (liveEvents.length && liveEvents.length !== lastLen.current) {
-      lastLen.current = liveEvents.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       load()
     }
-  }, [liveEvents.length, load])
+  }, [received, load])
 
   const freshness = useFreshness(updatedAt)
   const job = jobs.find((j) => j.id === selected) ?? null

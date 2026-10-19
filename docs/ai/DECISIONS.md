@@ -2290,3 +2290,40 @@ call that crossed. A Lua script, which buys nothing over the compensating
 transaction here. An HTTP kill switch, which would need a cross-tenant admin
 role the API does not have. Fail-open metering when Redis is down, which is
 the runaway the rails exist to stop.
+
+## The console is one origin, configured at run time (2026-10-19)
+
+**Decision.** The browser never learns where the API lives. `apps/dashboard/proxy.ts`
+forwards `/api`, `/auth` and `/ws` to `API_URL`, which is read on every
+request, so moving the API takes a restart, not a rebuild. No `NEXT_PUBLIC_*`
+value names an API or WebSocket origin. The image runs Next's standalone
+server (`node server.js`, non-root, `HOSTNAME=0.0.0.0`), and `npm start`
+runs the same server. The Helm ingress may still send `/ws` straight to the
+API; both routes reach the same endpoint. The live stream holds one shared
+socket per path. On a connect without a cursor, the server marks its backfill
+`replay: true`, and the console's `received` count covers only live frames,
+which is what triggers refetches and toasts.
+
+**Reason.** `NEXT_PUBLIC_*` is frozen into the bundle at build time, so the
+chart's `wsBase` and the manifests' `NEXT_PUBLIC_WS_BASE` silently did
+nothing on a deployed image. The image itself ran `next dev`, carrying the
+build host's macOS `node_modules`. On every connect the backfill re-fired
+toasts for historical incidents and set off a refetch on every page. The
+length-based trigger froze once the window reached 200 events.
+
+**Consequences.**
+- The console must reach `API_URL` at run time: `http://sentinel-api:8080`
+  in Kubernetes, and set explicitly for local runs.
+- `experimental.proxyTimeout` (180 s) bounds proxied HTTP only; WebSocket
+  streams are not timed by it.
+- Kubernetes sets `HOSTNAME` to the pod name, so manifests must override it.
+- `scripts/ci/check_helm_ws.sh` fails if a build-time origin returns.
+- A local API port-forward is no longer needed or documented.
+
+**Rejected alternatives.**
+- A per-environment `NEXT_PUBLIC_API_URL`, which needs one image per deploy
+  target.
+- A runtime `window.__CONFIG__` script, which adds a moving part that
+  same-origin makes unnecessary.
+- A second browser origin for the API, which brings CORS and SameSite cookie
+  rules into the refresh flow.

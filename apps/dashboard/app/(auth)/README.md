@@ -9,4 +9,4 @@ The access token remains in browser memory. The refresh token is an httpOnly
 cookie and rotates on refresh; reuse revokes its token family. There is no
 seeded account or default password.
 
-Public-route changes must also update `apps/dashboard/middleware.ts`.
+Public-route changes must also update `PUBLIC_PAGES` in `apps/dashboard/proxy.ts`.

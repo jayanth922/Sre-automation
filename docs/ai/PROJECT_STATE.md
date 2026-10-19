@@ -34,11 +34,12 @@ Standing rule: batch every open fix, verify offline, then spend.
 - **Spend rails** (`spend_guard.py`, first handler on every routed model):
   reserve the worst case against Redis incident/UTC-day ledgers, refuse over
   `SPEND_CAP_INCIDENT_USD` ($3) / `SPEND_CAP_DAILY_USD` ($20), settle after.
-  Refusal is terminal (no retry, spend escalation). Redis down → refuse.
+  Refusal is terminal. Redis down → refuse.
   Kill switch: `uv run python -m sre_agent.spend_guard halt --reason …|resume|status`.
-- A same-service alert folds into a parked incident that has a thread
-  ("nothing will investigate it"); no thread → its own incident.
-- Slack is the action surface; the console observes and configures.
+- Same-service alerts fold into a parked, threaded incident.
+- Slack acts; the console observes and configures, as one origin:
+  `apps/dashboard/proxy.ts` forwards `/api`, `/auth`, `/ws` to run-time
+  `API_URL`, never a `NEXT_PUBLIC_*` origin.
 - Fault adapters: `/admin/config` faults are in-memory;
   `k8s_deployment_env_v1` rolls out a revision only a rollback clears.
 - Bench: alert posts once the probe fails; `awaiting_approval` ends a trial
@@ -50,7 +51,8 @@ Standing rule: batch every open fix, verify offline, then spend.
   Do not quote #70's MTTR.
 - PRs #57–#60 merged. Judge review set: `reports/judge-calibration/` (25);
   never label `superseded-2026-10-01/`.
-- Draft PR #61 (`safe-rollback` + Act 1 bench); `spend-rails` on top.
+- Draft PR #61 (`safe-rollback` + Act 1 bench); `spend-rails`, then
+  `frontend-audit` (console fixes) on top, unpushed.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs,
   fixed); #2 proposed the correct rollback.
 
@@ -71,10 +73,12 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
   `evals/benchmarks/datasets/v3/`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- `.venv/bin/python -m pytest -p no:cacheprovider -q` → 2833 passed, 6 skipped
-  (2026-10-19, `spend-rails`; worktrees use the main repo's `.venv`).
+- `.venv/bin/python -m pytest -p no:cacheprovider -q` → 2841 passed, 6 skipped
+  (2026-10-19, `frontend-audit`; worktrees use the main repo's `.venv`).
 - Codespace `cuddly-winner-659v67gv695hrxjw`: after a restart run
-  `scripts/dev/codespace_boot.sh`, wait ≥5 min; push via a bundle from the Mac.
+  `scripts/dev/codespace_boot.sh`, wait ≥5 min.
+- `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build` →
+  clean.
 - Rebuild: `docker compose -p platform -f infra/local/docker-compose.yaml
   build temporal-worker sre-agent-api dashboard`, then `up -d --no-build
   --no-deps --force-recreate`.
@@ -85,9 +89,11 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
 - `sre-agent-api` and `sre-temporal-worker` are stopped; with the API up,
   alerts open paid investigations (capped once these rails deploy).
 - FAST (haiku-4-5) untested in a paid run; `sonnet-4-5` retires 2026-11-30.
-- Spend rails are untested live. The ledger needs Redis in the API and the
-  worker containers. Check `spend_guard status` before rehearsal 3, and raise
-  the caps if a rehearsal needs more than $3.
+- Spend rails are untested live; the ledger needs Redis in the API and
+  worker. Check `spend_guard status` before rehearsal 3; raise caps if it
+  needs >$3.
+- Console image unbuilt (Docker daemon down); its standalone build is
+  smoke-tested.
 - The executor edge image must be rebuilt and redeployed (new `rollout.py`,
   `get_rollout_state`, kubectl removed); until then every rollback is blocked
   before approval. Untested against a real apiserver.
@@ -97,9 +103,8 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
 ## Next bounded task
 **Roadmap step 3: $0 full-path dry run** (free, offline). Drive inject →
 alert → investigation → approval → rollback → verify with a stubbed or
-replayed model and a fake executor, as a CI test. Acceptance: one test runs
-the real graph and gateway end to end with no network and no spend. It
-asserts the bound rollback executes once and the probe-based verification
-resolves the incident. Start by finding what `sre_bench` and
+replayed model and a fake executor, as a CI test. Acceptance: one no-network,
+no-spend test runs the real graph and gateway, executes the bound rollback
+once, and resolves the incident via the probe. Start by finding what `sre_bench` and
 `tests/test_safe_rollback.py` already fake. Push only on the user's word. User: hand-label the 25 judge cases (two blind
 passes ≥48h apart).

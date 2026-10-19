@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote } from "@/components/console/ui"
@@ -9,6 +9,7 @@ import { type Runbook } from "@/lib/console"
 
 export default function RunbooksPage() {
   const { id } = useParams<{ id: string }>()
+  const router = useRouter()
   const [runbooks, setRunbooks] = useState<Runbook[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
@@ -33,13 +34,16 @@ export default function RunbooksPage() {
   const shown = runbooks.filter((r) => `${r.title} ${r.service} ${r.incident_type} ${r.id}`.toLowerCase().includes(q.toLowerCase()))
 
   return (
-    <ConsolePage crumb="prod cluster" title="Runbooks">
+    <ConsolePage title="Runbooks">
       {loading ? (
         <Spinner />
       ) : err ? (
         <ErrorNote>Couldn’t load runbooks — the API may be unreachable.</ErrorNote>
       ) : runbooks.length === 0 ? (
-        <Empty>No runbooks found. Configure a Notion runbook database for this cluster in Settings, or add pages to it.</Empty>
+        <Empty>
+          No runbooks. The agent applies only fixes a runbook prescribes, so until this cluster has some, every
+          incident escalates to a person. Connect the cluster&rsquo;s Notion runbook database in Settings, or add pages to it.
+        </Empty>
       ) : (
         <>
           <SectionTitle
@@ -59,7 +63,7 @@ export default function RunbooksPage() {
             </thead>
             <tbody>
               {shown.map((r) => (
-                <tr key={r.id} className="click" onClick={() => (window.location.href = `/clusters/${id}/runbooks/${encodeURIComponent(r.id)}`)}>
+                <tr key={r.id} className="click" onClick={() => router.push(`/clusters/${id}/runbooks/${encodeURIComponent(r.id)}`)}>
                   <td className="l" style={{ fontWeight: 500 }}>
                     {r.title}
                   </td>

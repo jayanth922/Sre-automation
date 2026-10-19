@@ -1,10 +1,11 @@
 # Dashboard components
 
-- [`ui/`](ui/): generic visual primitives with no incident or tenant knowledge.
-- [`console/`](console/): shared operator-console layout and navigation.
+- [`console/`](console/): the operator shell (rail, page frame, cluster
+  context), shared presentation primitives in `ui.tsx`, break-glass, and live
+  incident toasts.
 
-Keep API calls and tenant-aware behavior in feature components or route pages,
-not in visual primitives. Shared API access goes through `lib/auth-context.tsx`
+Keep API calls and tenant-aware behavior in route pages or the shell, not in
+presentation primitives. Shared API access goes through `lib/auth-context.tsx`
 so refresh, authorization headers, and error handling remain consistent.
 
 Incident, metric, SLO, and account workflows live in their route pages under

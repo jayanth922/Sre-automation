@@ -128,8 +128,6 @@ async def fetch_service_health(cluster: models.Cluster) -> List[Dict[str, Any]]:
                 "error_pct": err_pct,
                 "p95_ms": p95_ms,
                 "p99_ms": p99_ms,
-                "cpu_pct": None,
-                "mem_pct": None,
             }
         )
     return services
@@ -222,7 +220,7 @@ async def get_cluster_connections(
 
     async def check_notion(client):
         if not (notion_db and notion_key):
-            return _row("Notion runbooks", False, None, "Not set — using the local runbook corpus.")
+            return _row("Notion runbooks", False, None, "Not set — no runbooks, so every remediation escalates.")
         try:
             r = await client.get(
                 f"https://api.notion.com/v1/databases/{notion_db}",

@@ -10,14 +10,14 @@ import type { Analytics, Recommendations } from "@/lib/console"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [a, setA] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [recs, setRecs] = useState<Recommendations | null>(null)
   const [recsLoading, setRecsLoading] = useState(true)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   // Aggregate stats only — cheap, safe to refetch on every incident event.
   const reloadAnalytics = useCallback(async () => {
@@ -52,11 +52,11 @@ export default function AnalyticsPage() {
 
   // Refresh the stats the moment an incident opens or resolves.
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       reloadAnalytics()
     }
-  }, [events.length, reloadAnalytics])
+  }, [received, reloadAnalytics])
 
   const freshness = useFreshness(updatedAt)
 

@@ -156,24 +156,26 @@ def test_invitation_routers_are_mounted():
     assert 'app.include_router(invitations.router, prefix="/api/v1")' in source
 
 
-def _public_path_expression() -> str:
-    """The one line in the dashboard middleware that decides what is public."""
-    source = (_ROOT / "apps" / "dashboard" / "middleware.ts").read_text()
+def _route_set(name: str) -> str:
+    """One of the dashboard proxy's route sets, as the line that declares it."""
+    source = (_ROOT / "apps" / "dashboard" / "proxy.ts").read_text()
     for line in source.splitlines():
-        if line.strip().startswith("const isPublicPath"):
+        if line.strip().startswith(f"const {name} = "):
             return line
-    raise AssertionError("middleware.ts no longer declares isPublicPath")
+    raise AssertionError(f"proxy.ts no longer declares {name}")
 
 
-def test_the_accept_page_is_reachable_without_a_session():
+def test_the_accept_page_is_reachable_with_or_without_a_session():
     """An invitee has no session cookie -- that is the entire point of one.
 
-    If /accept-invite is not public the middleware redirects them to /login
-    before the page renders, and the invitation is unusable. Neither the type
-    check nor the production build notices: both pass on a page nobody can
-    reach.
+    If /accept-invite is not public the proxy redirects them to /login before
+    the page renders, and the invitation is unusable. Neither the type check
+    nor the production build notices: both pass on a page nobody can reach.
+    Someone already signed in may open an invitation too, so the page must not
+    be one of those that bounce a session back to the console.
     """
-    assert "'/accept-invite'" in _public_path_expression()
+    assert '"/accept-invite"' in _route_set("PUBLIC_PAGES")
+    assert '"/accept-invite"' not in _route_set("SIGNED_OUT_ONLY")
 
 
 def test_the_dashboard_calls_both_invitation_endpoints():

@@ -263,7 +263,7 @@ function SandboxVerifyCard({ codeFix }: { codeFix: Record<string, unknown> }) {
 export default function IncidentConsolePage() {
   const { id, incidentId } = useParams<{ id: string; incidentId: string }>()
   const cluster = useCluster()
-  const { events: liveEvents, connected } = useLiveStream(incidentId)
+  const { received, connected } = useLiveStream(incidentId)
   const [tx, setTx] = useState<Transcript | null>(null)
   const [status, setStatus] = useState<GraphStatus | null>(null)
   const [agent, setAgent] = useState<AgentMetrics | null>(null)
@@ -273,7 +273,7 @@ export default function IncidentConsolePage() {
   const [ticketBusy, setTicketBusy] = useState(false)
   const [ticketErr, setTicketErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState(0)
-  const lastLive = useRef(0)
+  const lastSeen = useRef(received)
   const [audit, setAudit] = useState<AuditRow[] | null>(null)
   const [auditBusy, setAuditBusy] = useState(false)
   const [auditErr, setAuditErr] = useState<string | null>(null)
@@ -365,24 +365,32 @@ export default function IncidentConsolePage() {
     loadAgent()
     loadGates()
     loadTicket()
+  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
+
+  // Graph state and gates can change without a stream frame (an interrupt
+  // waiting on a person), so they are polled while the incident is live. A
+  // resolved incident has nothing left to wait on; a reopen arrives as a frame.
+  const resolved = tx?.incident.status === "resolved"
+  useEffect(() => {
+    if (resolved) return
     const t = setInterval(() => {
       loadStatus()
       loadGates()
     }, 8000)
     return () => clearInterval(t)
-  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
+  }, [resolved, loadStatus, loadGates])
 
   // A new WebSocket frame for this incident → refetch canonical transcript.
   useEffect(() => {
-    if (liveEvents.length && liveEvents.length !== lastLive.current) {
-      lastLive.current = liveEvents.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       loadTranscript()
       loadStatus()
       loadAgent()
       loadGates()
       loadTicket()
     }
-  }, [liveEvents.length, loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
+  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
 
   const freshness = useFreshness(updatedAt)
 
