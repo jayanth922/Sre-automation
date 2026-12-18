@@ -71,8 +71,9 @@ def test_lifecycle_canary_nothing_shipped_is_near_retirement():
 
 
 @pytest.mark.parametrize("spec", SERVED, ids=lambda spec: spec.api_id)
-def test_every_served_model_is_priced_by_the_pinned_price_table(spec):
-    """The spend guard prices from LiteLLM's table; a gap means guessed rates."""
+def test_every_served_model_is_priced(spec):
+    """The spend guard prices from LiteLLM's pinned table or the dated
+    overlay (``model_prices``); a gap means guessed rates."""
     pytest.importorskip("litellm")
     from sre_agent.model_accounting import _price_table_entry
 

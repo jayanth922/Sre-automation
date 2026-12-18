@@ -248,7 +248,8 @@ def test_one_hour_cache_writes_are_priced_at_the_one_hour_rate(monkeypatch):
     record = _priced_cache_write(monkeypatch, "1h")
 
     assert record["cost_usd"] == pytest.approx(50 * 4e-6 + 4 * 1e-5)
-    assert record["cost_rates"]["cache_creation_input_token_cost"] == 4e-6
+    assert record["cost_rates"]["cache_creation_input_token_cost_above_1hr"] == 4e-6
+    assert record["cache_writes"] == {"ttl_source": "requested", "5m": 0, "1h": 50}
 
 
 def test_five_minute_cache_writes_are_priced_at_the_five_minute_rate(monkeypatch):
@@ -256,6 +257,139 @@ def test_five_minute_cache_writes_are_priced_at_the_five_minute_rate(monkeypatch
 
     assert record["cost_usd"] == pytest.approx(50 * 2.5e-6 + 4 * 1e-5)
     assert record["cost_rates"]["cache_creation_input_token_cost"] == 2.5e-6
+    assert record["cache_writes"] == {"ttl_source": "requested", "5m": 50, "1h": 0}
+
+
+_CACHE_RATES = {
+    "input_cost_per_token": 2e-6,
+    "output_cost_per_token": 1e-5,
+    "cache_read_input_token_cost": 2e-7,
+    "cache_creation_input_token_cost": 2.5e-6,
+    "cache_creation_input_token_cost_above_1hr": 4e-6,
+}
+
+
+def _wrapped_response(*, usage_metadata, llm_output):
+    message = SimpleNamespace(
+        usage_metadata=usage_metadata,
+        response_metadata={"model_provider": "anthropic", "model_name": "model-a"},
+    )
+    return SimpleNamespace(
+        llm_output=llm_output, generations=[[SimpleNamespace(message=message)]]
+    )
+
+
+def _anthropic_sdk_response(*, uncached, read, five_minute, one_hour, output=4):
+    """What langchain_anthropic hands a callback, built by its own converter."""
+    from anthropic.types import CacheCreation, Usage
+    from langchain_anthropic.chat_models import _create_usage_metadata
+
+    usage = Usage(
+        input_tokens=uncached,
+        output_tokens=output,
+        cache_read_input_tokens=read,
+        cache_creation_input_tokens=five_minute + one_hour,
+        cache_creation=CacheCreation(
+            ephemeral_5m_input_tokens=five_minute,
+            ephemeral_1h_input_tokens=one_hour,
+        ),
+    )
+    return _wrapped_response(
+        usage_metadata=_create_usage_metadata(usage),
+        # Its llm_output keeps the raw Messages API usage, whose input_tokens
+        # excludes every cached token.
+        llm_output={"model": "model-a", "usage": usage.model_dump()},
+    )
+
+
+def _record_one(response, monkeypatch, *, requested_ttl="5m"):
+    monkeypatch.setenv("ANTHROPIC_PROMPT_CACHE_TTL", requested_ttl)
+    monkeypatch.setattr(accounting, "_price_table_entry", lambda model: _CACHE_RATES)
+    callback = _instrument(FakeModel(provider="anthropic"), requested_provider="anthropic")
+    callback.on_chat_model_start({}, [["prompt"]], run_id="call-w", metadata=TRACE)
+    callback.on_llm_end(response, run_id="call-w")
+    return accounting.get_model_accounting_recorder().records()[0]
+
+
+def test_anthropic_sdk_usage_counts_cached_tokens_as_input(monkeypatch):
+    """The Messages API's input_tokens excludes cache reads and writes. Read
+    first, it made every Anthropic SDK call look like a cache breakdown larger
+    than its input: unpriced, incomplete, and settled at its worst case."""
+    record = _record_one(
+        _anthropic_sdk_response(uncached=10, read=60, five_minute=0, one_hour=30),
+        monkeypatch,
+        requested_ttl="1h",
+    )
+
+    assert record["tokens"]["input"] == 100
+    assert (record["tokens"]["cache_read"], record["tokens"]["cache_creation"]) == (60, 30)
+    assert record["cost_usd"] == pytest.approx(10 * 2e-6 + 60 * 2e-7 + 30 * 4e-6 + 4 * 1e-5)
+    assert record["completeness_reasons"] == []
+
+
+def test_a_reported_cache_ttl_overrides_the_requested_one(monkeypatch):
+    """One request can mix 5m and 1h breakpoints, which no single configured
+    TTL prices. The API reports the split; price that."""
+    record = _record_one(
+        _anthropic_sdk_response(uncached=0, read=0, five_minute=20, one_hour=30),
+        monkeypatch,
+        requested_ttl="5m",
+    )
+
+    assert record["cache_writes"] == {"ttl_source": "reported", "5m": 20, "1h": 30}
+    assert record["cost_usd"] == pytest.approx(20 * 2.5e-6 + 30 * 4e-6 + 4 * 1e-5)
+    summary = accounting.get_model_accounting_recorder().summary(root_trace_id="trace-123")
+    assert summary["cache_ttl_sources"] == ["reported"]
+
+
+def test_litellm_reports_the_cache_ttl_split_too(monkeypatch):
+    from langchain_litellm.chat_models.litellm import _create_usage_metadata
+    from litellm.types.utils import (
+        CacheCreationTokenDetails,
+        PromptTokensDetailsWrapper,
+        Usage,
+    )
+
+    usage = Usage(
+        prompt_tokens=50,
+        completion_tokens=4,
+        total_tokens=54,
+        cache_creation_input_tokens=50,
+        cache_read_input_tokens=0,
+        prompt_tokens_details=PromptTokensDetailsWrapper(
+            cached_tokens=0,
+            cache_creation_tokens=50,
+            cache_creation_token_details=CacheCreationTokenDetails(
+                ephemeral_5m_input_tokens=0, ephemeral_1h_input_tokens=50
+            ),
+        ),
+    )
+    response = _wrapped_response(
+        usage_metadata=_create_usage_metadata(usage),
+        llm_output={"token_usage": usage, "model": "model-a"},
+    )
+    record = _record_one(response, monkeypatch, requested_ttl="5m")
+
+    assert record["cache_writes"] == {"ttl_source": "reported", "5m": 0, "1h": 50}
+    assert record["cost_usd"] == pytest.approx(50 * 4e-6 + 4 * 1e-5)
+
+
+def test_a_ttl_split_that_contradicts_the_write_count_is_not_priced(monkeypatch):
+    response = _wrapped_response(
+        usage_metadata={
+            "input_tokens": 50,
+            "output_tokens": 4,
+            "total_tokens": 54,
+            "input_token_details": {"cache_read": 0, "cache_creation": 50},
+        },
+        llm_output={
+            "usage": {"cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 70}}
+        },
+    )
+    record = _record_one(response, monkeypatch)
+
+    assert record["cost_usd"] is None
+    assert "cost_unavailable" in record["completeness_reasons"]
 
 
 def test_cache_token_breakdown_is_persisted_on_the_record(monkeypatch):
@@ -313,7 +447,11 @@ def test_provider_qualified_model_names_resolve_in_the_price_table():
         None,
     )
     assert bare is not None, "litellm shipped no priced, unqualified model"
-    assert accounting._price_table_entry(f"anthropic/{bare}") == model_cost[bare]
+    entry = accounting._price_table_entry(f"anthropic/{bare}")
+    table = entry.pop(accounting.PRICE_TABLE_KEY)
+    assert entry == model_cost[bare]
+    # The bundled table, pinned by ``sre_agent/__init__``, not the live one.
+    assert table.startswith("litellm==") and not table.endswith("+live")
     assert accounting._price_table_entry("no/such-model-xyz") is None
 
 

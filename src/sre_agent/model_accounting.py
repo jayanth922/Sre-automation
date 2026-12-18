@@ -29,6 +29,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -45,7 +46,7 @@ except ImportError:  # pragma: no cover - exercised only without LangChain
 
 
 logger = logging.getLogger(__name__)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _TRACE_KEYS = (
     "root_trace_id",
     "run_manifest_id",
@@ -179,7 +180,76 @@ def _first_string(
     return None
 
 
+def _count(value: Any) -> Optional[int]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return int(value)
+    return None
+
+
+def _usage_metadata(response: Any) -> Optional[dict[str, Any]]:
+    """LangChain's integration-neutral usage, when the chat model reported it.
+
+    Its contract is that ``input_tokens`` sums every input token type, with
+    cache reads and writes as a breakdown inside it. Provider payloads do not
+    agree on that: Anthropic's own ``usage.input_tokens`` *excludes* cached
+    tokens, so reading it first made every call on the Anthropic SDK backend
+    report a cache breakdown larger than its input, priced at nothing and
+    settled at its worst case.
+    """
+    for generation_list in getattr(response, "generations", None) or []:
+        for generation in generation_list or []:
+            usage = _mapping(getattr(getattr(generation, "message", None), "usage_metadata", None))
+            if _count(usage.get("input_tokens")) is not None and _count(
+                usage.get("output_tokens")
+            ) is not None:
+                return usage
+    return None
+
+
+_CACHE_TTLS = (("5m", "ephemeral_5m_input_tokens"), ("1h", "ephemeral_1h_input_tokens"))
+
+
+def _plain(value: Any) -> Any:
+    dump = getattr(value, "model_dump", None)
+    return dump() if callable(dump) else value
+
+
+def _reported_cache_writes(response: Any) -> Optional[dict[str, int]]:
+    """Cache-write tokens per TTL as the API honoured them, if it said.
+
+    The Messages API reports the split under ``usage.cache_creation``;
+    langchain_anthropic copies it into ``input_token_details`` and LiteLLM into
+    ``prompt_tokens_details.cache_creation_token_details``. A split that is all
+    zero says nothing and is treated as unreported.
+    """
+    stack: list[tuple[Any, int]] = [(getattr(response, "llm_output", None), 0)]
+    for generation_list in getattr(response, "generations", None) or []:
+        for generation in generation_list or []:
+            message = getattr(generation, "message", None)
+            stack.append((getattr(message, "usage_metadata", None), 0))
+            stack.append((getattr(message, "response_metadata", None), 0))
+    while stack:
+        value, depth = stack.pop(0)
+        value = _plain(value)
+        if not isinstance(value, dict):
+            continue
+        split = {ttl: _count(value.get(key)) for ttl, key in _CACHE_TTLS}
+        if any(split.values()):
+            return {ttl: count or 0 for ttl, count in split.items()}
+        if depth < 4:
+            stack.extend((child, depth + 1) for child in value.values())
+    return None
+
+
 def _usage(response: Any) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    usage = _usage_metadata(response)
+    if usage is not None:
+        input_tokens = _count(usage.get("input_tokens"))
+        output_tokens = _count(usage.get("output_tokens"))
+        total_tokens = _count(usage.get("total_tokens"))
+        if total_tokens is None and input_tokens is not None and output_tokens is not None:
+            total_tokens = input_tokens + output_tokens
+        return input_tokens, output_tokens, total_tokens
     mappings = _response_mappings(response)
     input_value = _first_number(mappings, ("input_tokens", "prompt_tokens"))
     output_value = _first_number(mappings, ("output_tokens", "completion_tokens"))
@@ -206,14 +276,24 @@ def _cache_usage(response: Any) -> tuple[Optional[int], Optional[int]]:
     (``raw_input_tokens = prompt_tokens - cache_read - cache_creation``), so
     these are a *breakdown* of the input count, never an addition to it.
     """
+    usage = _usage_metadata(response)
+    if usage is not None:
+        details = _mapping(usage.get("input_token_details"))
+        creation = _count(details.get("cache_creation"))
+        if not creation:
+            # langchain_anthropic zeroes the generic write count when it
+            # reports the per-TTL split; the split is then the count.
+            writes = _reported_cache_writes(response)
+            creation = sum(writes.values()) if writes else creation
+        return _count(details.get("cache_read")), creation
     mappings = _response_mappings(response)
-    read = _first_number(mappings, ("cache_read", "cache_read_input_tokens"))
-    creation = _first_number(
+    read_value = _first_number(mappings, ("cache_read", "cache_read_input_tokens"))
+    creation_value = _first_number(
         mappings, ("cache_creation", "cache_creation_input_tokens")
     )
     return (
-        int(read) if read is not None else None,
-        int(creation) if creation is not None else None,
+        int(read_value) if read_value is not None else None,
+        int(creation_value) if creation_value is not None else None,
     )
 
 
@@ -227,39 +307,71 @@ _RATE_KEYS = (
 )
 
 
-def _cache_write_rate(rates: dict[str, float], fallback: float) -> float:
-    """The cache-write rate matching the TTL the router asks for.
-
-    Writing a cache entry costs more the longer it must live — 1.25x the base
-    input rate for Anthropic's 5m entries, 2x for 1h — and LiteLLM prices the
-    two under separate keys. The router defaults to 1h, so reading only
-    ``cache_creation_input_token_cost`` (the 5m rate) understates every write
-    this system makes.
-
-    The response never says which TTL was honoured, so this reads the TTL that
-    was requested. The rate used is recorded on the call either way.
-    """
+def _requested_cache_ttl() -> str:
     try:
         try:
             from .model_router import prompt_cache_ttl
         except ImportError:
             from sre_agent.model_router import prompt_cache_ttl
 
-        ttl = prompt_cache_ttl()
+        return str(prompt_cache_ttl())
     except Exception:  # pragma: no cover - dependency-light environments
-        ttl = "5m"  # mirrors the router's default
-    if ttl == "1h":
-        above_hour = rates.get("cache_creation_input_token_cost_above_1hr")
-        if above_hour is not None:
-            return above_hour
-    return rates.get("cache_creation_input_token_cost", fallback)
+        return "5m"  # mirrors the router's default
+
+
+def cache_writes(
+    response: Any, cache_creation: Optional[int]
+) -> tuple[Optional[dict[str, int]], Optional[str]]:
+    """``({"5m": n, "1h": m}, source)`` for a call's cache writes.
+
+    Writing a cache entry costs more the longer it must live: 1.25x the base
+    input rate for Anthropic's 5m entries and 2x for 1h, priced by LiteLLM
+    under separate keys. The split comes from the API when it reports one
+    (``source="reported"``): one request can carry breakpoints at both TTLs,
+    which no single configured TTL prices. Otherwise every write is
+    attributed to the TTL the router requested (``source="requested"``).
+    ``(None, None)`` when there
+    were no writes, or when the reported split disagrees with the reported
+    total, which cannot be priced without guessing.
+    """
+    if not cache_creation:
+        return None, None
+    reported = _reported_cache_writes(response)
+    if reported is not None:
+        if sum(reported.values()) != cache_creation:
+            return None, None
+        return reported, "reported"
+    writes = {ttl: 0 for ttl, _ in _CACHE_TTLS}
+    requested = _requested_cache_ttl()
+    writes[requested if requested in writes else "5m"] = cache_creation
+    return writes, "requested"
+
+
+# Names the table a row returned by ``_price_table_entry`` came from.
+PRICE_TABLE_KEY = "_price_table"
+
+
+def _litellm_table() -> str:
+    """Which LiteLLM table priced a row: the bundled one, or the live one."""
+    try:
+        from importlib.metadata import version
+
+        name = f"litellm=={version('litellm')}"
+    except Exception:  # pragma: no cover - dependency-light environments
+        name = "litellm"
+    pinned = os.getenv("LITELLM_LOCAL_MODEL_COST_MAP", "").strip().lower() == "true"
+    return name if pinned else f"{name}+live"
 
 
 def _price_table_entry(model: Optional[str]) -> Optional[dict[str, Any]]:
-    """LiteLLM's rates for ``model``, or ``None`` when it does not price it.
+    """The rates for ``model``, or ``None`` when no table prices it.
+
+    LiteLLM's pinned table first, then ``model_prices``' dated overlay for a
+    served model that table predates. The returned row is a copy naming its
+    table under ``PRICE_TABLE_KEY``.
 
     The router hands LiteLLM a provider-qualified name (``anthropic/claude-…``)
-    but the price table is keyed on the bare model id, so the qualified form
+    but the tables are keyed on the bare model id, so the qualified form
     misses. Both spellings are tried; nothing is guessed beyond that.
     """
     if not model:
@@ -267,15 +379,80 @@ def _price_table_entry(model: Optional[str]) -> Optional[dict[str, Any]]:
     try:
         from litellm import model_cost  # heavy, optional dependency
     except Exception:  # pragma: no cover - dependency-light environments
-        return None
+        model_cost = {}
+    try:
+        from . import model_prices
+    except ImportError:
+        from sre_agent import model_prices
+
     candidates = [model]
     if "/" in model:
         candidates.append(model.split("/", 1)[1])
     for candidate in candidates:
         entry = model_cost.get(candidate)
         if isinstance(entry, dict) and entry.get("input_cost_per_token") is not None:
-            return entry
+            return {**entry, PRICE_TABLE_KEY: _litellm_table()}
+    for candidate in candidates:
+        entry = model_prices.overlay_entry(candidate)
+        if entry is not None:
+            return {**entry, PRICE_TABLE_KEY: model_prices.TABLE}
     return None
+
+
+_TIER_KEY = re.compile(r"input_cost_per_token_above_(\d+)(k?)_tokens")
+
+
+def _rate(entry: dict[str, Any], key: str) -> Optional[float]:
+    value = entry.get(key)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def price_tiers(
+    entry: Optional[dict[str, Any]],
+) -> list[tuple[Optional[int], dict[str, float]]]:
+    """Every rate tier a table row prices, as ``(above_tokens, rates)``, base first.
+
+    Each tier's rates have every key in ``_RATE_KEYS`` filled. A cache rate the
+    row omits is the input rate, and a 1h write rate it omits is the 5m rate,
+    as in LiteLLM. A long-context tier is LiteLLM's ``<rate>_above_<N>k_tokens``
+    keys, and a rate a tier omits is the base tier's. ``[]`` when the row has no
+    input or output rate.
+    """
+    if not entry:
+        return []
+    input_rate = _rate(entry, "input_cost_per_token")
+    output_rate = _rate(entry, "output_cost_per_token")
+    if input_rate is None or output_rate is None:
+        return []
+    read = _rate(entry, "cache_read_input_token_cost")
+    write_5m = _rate(entry, "cache_creation_input_token_cost")
+    write_5m = input_rate if write_5m is None else write_5m
+    write_1h = _rate(entry, "cache_creation_input_token_cost_above_1hr")
+    base = {
+        "input_cost_per_token": input_rate,
+        "output_cost_per_token": output_rate,
+        "cache_read_input_token_cost": input_rate if read is None else read,
+        "cache_creation_input_token_cost": write_5m,
+        "cache_creation_input_token_cost_above_1hr": (
+            write_5m if write_1h is None else write_1h
+        ),
+    }
+    tiers: list[tuple[Optional[int], dict[str, float]]] = [(None, base)]
+    thresholds = set()
+    for key in entry:
+        match = _TIER_KEY.fullmatch(key)
+        if match and _rate(entry, key) is not None:
+            digits, kilo = match.groups()
+            thresholds.add((int(digits) * (1000 if kilo else 1), digits + kilo))
+    for above, tag in sorted(thresholds):
+        rates = {}
+        for key in _RATE_KEYS:
+            tier_rate = _rate(entry, f"{key}_above_{tag}_tokens")
+            rates[key] = base[key] if tier_rate is None else tier_rate
+        tiers.append((above, rates))
+    return tiers
 
 
 def _derived_cost(
@@ -283,76 +460,74 @@ def _derived_cost(
     input_tokens: Optional[int],
     output_tokens: Optional[int],
     cache_read: Optional[int],
-    cache_creation: Optional[int],
-) -> tuple[Optional[float], Optional[dict[str, float]]]:
-    """Cost from reported tokens and the pinned price table, plus the rates used.
+    writes: Optional[dict[str, int]],
+) -> tuple[Optional[float], Optional[dict[str, float]], Optional[dict[str, Any]]]:
+    """Cost from reported tokens and the price table, the rates used, and their basis.
 
     The returned rates are the ones *applied*, not a dump of the table row, so
-    a recorded cost can be recomputed from the record alone.
+    a recorded cost can be recomputed from the record alone. The basis names
+    the table and the long-context tier the rates came from.
 
-    Returns ``(None, None)`` whenever the inputs would force a guess: unknown
-    model, unreported usage, or a breakdown that exceeds the input count.
+    Returns ``(None, None, None)`` whenever the inputs would force a guess:
+    unknown model, unreported usage, or a breakdown that exceeds the input
+    count.
     """
     if input_tokens is None or output_tokens is None:
-        return None, None
+        return None, None, None
     entry = _price_table_entry(model)
-    if entry is None:
-        return None, None
-    table: dict[str, float] = {}
-    for key in _RATE_KEYS:
-        value = entry.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            table[key] = float(value)
-    input_rate = table.get("input_cost_per_token")
-    output_rate = table.get("output_cost_per_token")
-    if input_rate is None or output_rate is None:
-        return None, None
+    tiers = price_tiers(entry)
+    if entry is None or not tiers:
+        return None, None, None
     read = cache_read or 0
-    created = cache_creation or 0
+    writes = writes or {}
+    created = sum(writes.values())
     uncached = input_tokens - read - created
     if uncached < 0:
         # The breakdown contradicts the total; pricing it would invent a number.
-        return None, None
-    # A provider that reports cache tokens but no cache rate is priced at the
-    # ordinary input rate rather than dropped: the fallback is explicit here and
-    # visible in the recorded rates.
-    rates = {
-        "input_cost_per_token": input_rate,
-        "output_cost_per_token": output_rate,
-        "cache_read_input_token_cost": table.get(
-            "cache_read_input_token_cost", input_rate
-        ),
-        "cache_creation_input_token_cost": _cache_write_rate(table, input_rate),
-    }
+        return None, None, None
+    # The whole prompt, cache reads and writes included, picks one tier, and
+    # that tier prices every token in the call: Anthropic's long-context rule,
+    # and LiteLLM's. ``input_tokens`` is that whole prompt.
+    above, rates = tiers[0]
+    for threshold, tier_rates in tiers[1:]:
+        if threshold is not None and input_tokens > threshold:
+            above, rates = threshold, tier_rates
     cost = (
-        uncached * input_rate
-        + output_tokens * output_rate
+        uncached * rates["input_cost_per_token"]
+        + output_tokens * rates["output_cost_per_token"]
         + read * rates["cache_read_input_token_cost"]
-        + created * rates["cache_creation_input_token_cost"]
+        + writes.get("5m", 0) * rates["cache_creation_input_token_cost"]
+        + writes.get("1h", 0) * rates["cache_creation_input_token_cost_above_1hr"]
     )
-    return round(cost, 12), rates
+    basis = {"price_table": entry.get(PRICE_TABLE_KEY), "tier_above_tokens": above}
+    return round(cost, 12), dict(rates), basis
 
 
 def call_cost(
     response: Any, model: Optional[str]
-) -> tuple[Optional[float], Optional[str], Optional[dict[str, float]]]:
-    """``(cost_usd, cost_source, rates)`` for one finished call.
+) -> tuple[
+    Optional[float], Optional[str], Optional[dict[str, float]], Optional[dict[str, Any]]
+]:
+    """``(cost_usd, cost_source, rates, basis)`` for one finished call.
 
     The provider's own figure when it reported one, otherwise derived from its
-    reported tokens, otherwise ``(None, None, None)``. The accounting record and
-    the spend ledger both settle on this, so the two can never disagree.
+    reported tokens, otherwise all ``None``. The accounting record and the
+    spend ledger both settle on this, so the two can never disagree.
     """
     cost_usd = _cost(response)
     if cost_usd is not None:
-        return cost_usd, "provider", None
+        return cost_usd, "provider", None, None
     input_tokens, output_tokens, _ = _usage(response)
     cache_read, cache_creation = _cache_usage(response)
-    cost_usd, rates = _derived_cost(
-        model, input_tokens, output_tokens, cache_read, cache_creation
+    writes, _ = cache_writes(response, cache_creation)
+    if cache_creation and writes is None:
+        return None, None, None, None
+    cost_usd, rates, basis = _derived_cost(
+        model, input_tokens, output_tokens, cache_read, writes
     )
     if cost_usd is None:
-        return None, None, None
-    return cost_usd, "derived", rates
+        return None, None, None, None
+    return cost_usd, "derived", rates, basis
 
 
 def _actual_route(
@@ -557,6 +732,24 @@ class ModelAccountingRecorder:
                 if complete
                 else None
             ),
+            # A cost that rests on a requested cache TTL rather than a
+            # reported one says so, as a derived cost does.
+            "cache_ttl_sources": sorted(
+                {
+                    record["cache_writes"]["ttl_source"]
+                    for record in records
+                    if record.get("cache_writes")
+                }
+            ),
+            # Which tables priced the derived costs: LiteLLM's pinned table, or
+            # the dated overlay for a model that table predates.
+            "price_tables": sorted(
+                {
+                    record["cost_basis"]["price_table"]
+                    for record in records
+                    if (record.get("cost_basis") or {}).get("price_table")
+                }
+            ),
             # A total summed from derived parts is itself derived. Consumers that
             # compare cost across runs need to know that before they trust it.
             "cost_sources": sorted(
@@ -689,7 +882,10 @@ class ModelAccountingCallback(BaseCallbackHandler):
             pending.actual_model,
         )
         cache_read, cache_creation = _cache_usage(response)
-        cost_usd, cost_source, cost_rates = call_cost(response, actual_model)
+        cost_usd, cost_source, cost_rates, cost_basis = call_cost(
+            response, actual_model
+        )
+        writes, writes_ttl_source = cache_writes(response, cache_creation)
         reasons = [
             f"{key}_missing" for key, value in pending.trace.items() if not value
         ]
@@ -746,9 +942,16 @@ class ModelAccountingCallback(BaseCallbackHandler):
                 "cache_read": cache_read,
                 "cache_creation": cache_creation,
             },
+            # Which TTL each cache write was priced at, and whether the API
+            # reported it or the requested TTL stood in for it.
+            "cache_writes": (
+                {"ttl_source": writes_ttl_source, **writes} if writes else None
+            ),
             "cost_usd": cost_usd,
             "cost_source": cost_source,
             "cost_rates": cost_rates,
+            # The table and long-context tier a derived cost was priced from.
+            "cost_basis": cost_basis,
             "latency_ms": round(
                 (time.perf_counter() - pending.started_monotonic) * 1000.0, 3
             ),
@@ -832,7 +1035,7 @@ def instrument_llm(
     )
     try:
         existing = getattr(llm, "callbacks", None)
-        if hasattr(existing, "add_handler"):
+        if existing is not None and hasattr(existing, "add_handler"):
             existing.add_handler(guard)
             existing.add_handler(callback)
             return llm

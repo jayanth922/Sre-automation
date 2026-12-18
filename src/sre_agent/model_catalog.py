@@ -24,9 +24,10 @@ spend guard cannot answer from a model id alone:
   tracks the older tokenizer, so the spend guard scales its worst case by
   ``input_token_ratio``.
 
-Prices are deliberately absent. The pinned LiteLLM price table is the one
-source (``model_accounting``); the tests check it prices every routable model,
-so the spend guard never falls back to its guessed rates for a model we route to.
+Prices are deliberately absent. ``model_accounting`` reads them from LiteLLM's
+pinned price table, or from ``model_prices``' dated overlay for a served model
+that table predates. The tests check that every served model is priced, so the
+spend guard never falls back to its guessed rates for a model we may call.
 
 To refresh: re-read both pages, update ``CATALOG_AS_OF`` and ``_SPECS``, and run
 ``tests/test_model_catalog.py``.

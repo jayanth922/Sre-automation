@@ -48,6 +48,11 @@ MYPY_TARGETS=(
   src/backend/models.py
   src/sre_agent/incident_status.py
   src/sre_agent/execution_context.py
+  # What a model call is allowed to cost, and what it did cost.
+  src/sre_agent/model_catalog.py
+  src/sre_agent/model_prices.py
+  src/sre_agent/model_accounting.py
+  src/sre_agent/spend_guard.py
 )
 "${MYPY[@]}" \
   --follow-imports=skip \

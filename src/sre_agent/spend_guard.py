@@ -164,6 +164,13 @@ def utc_day(now: Optional[datetime] = None) -> str:
     return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
 
 
+# How far below a long-context threshold a reservation's token estimate may
+# sit and still be reserved at that tier. The estimate is a local count scaled
+# by the tokenizer ratio, a ~30% correction. The margin of 2 is a deliberate
+# overestimate of how far that estimate can fall short of the billed length.
+TIER_REACH = 2.0
+
+
 def _rate_env(name: str, default: float) -> float:
     try:
         value = float(os.getenv(name, "") or default)
@@ -186,6 +193,12 @@ def worst_case_micros(
     rate or a cache write, whichever is higher (a 1h write is 2x base). Output
     is ``max_output_tokens``, the ceiling the request itself sets.
 
+    A model priced by prompt length (Haiku 5.5 costs 5x over 100K tokens) bills
+    the whole call at the tier its prompt reaches. Near a threshold, an
+    undercount would under-reserve by that multiple, not by a few tokens. So a
+    tier is assumed once the estimate reaches ``1 / TIER_REACH`` of its
+    threshold.
+
     ``input_tokens`` is a local ``cl100k_base`` count, which tracks Claude's
     older tokenizer. Claude 4.7 and later spend about 1.35x the tokens on the
     same text, so the count is scaled by ``model_catalog.input_token_ratio``.
@@ -194,39 +207,37 @@ def worst_case_micros(
     """
     try:
         from . import model_catalog
-        from .model_accounting import _price_table_entry
+        from .model_accounting import _price_table_entry, price_tiers
     except ImportError:
         from sre_agent import model_catalog
-        from sre_agent.model_accounting import _price_table_entry
+        from sre_agent.model_accounting import _price_table_entry, price_tiers
 
-    entry = _price_table_entry(model)
-    input_rate = output_rate = None
-    if entry is not None:
-        candidates = [
-            entry.get(key)
-            for key in (
-                "input_cost_per_token",
-                "cache_creation_input_token_cost",
-                "cache_creation_input_token_cost_above_1hr",
+    counted_input_tokens = max(0, int(input_tokens))
+    tokenizer_ratio = model_catalog.input_token_ratio(model)
+    input_tokens = math.ceil(counted_input_tokens * tokenizer_ratio)
+    max_output_tokens = max(0, int(max_output_tokens))
+    tiers = [
+        (above, rates)
+        for above, rates in price_tiers(_price_table_entry(model))
+        if above is None or input_tokens * TIER_REACH > above
+    ]
+    input_rate = output_rate = tier_above_tokens = None
+    if tiers:
+        input_rate = max(
+            max(
+                rates["input_cost_per_token"],
+                rates["cache_creation_input_token_cost"],
+                rates["cache_creation_input_token_cost_above_1hr"],
             )
-        ]
-        rates = [
-            float(value)
-            for value in candidates
-            if isinstance(value, (int, float)) and not isinstance(value, bool)
-        ]
-        output = entry.get("output_cost_per_token")
-        if rates and isinstance(output, (int, float)) and not isinstance(output, bool):
-            input_rate, output_rate = max(rates), float(output)
+            for _, rates in tiers
+        )
+        output_rate = max(rates["output_cost_per_token"] for _, rates in tiers)
+        tier_above_tokens = tiers[-1][0]
     priced_by = "price_table"
     if input_rate is None or output_rate is None:
         priced_by = "fallback"
         input_rate = _rate_env(FALLBACK_INPUT_ENV, DEFAULT_FALLBACK_INPUT_USD_PER_MTOK) / 1e6
         output_rate = _rate_env(FALLBACK_OUTPUT_ENV, DEFAULT_FALLBACK_OUTPUT_USD_PER_MTOK) / 1e6
-    counted_input_tokens = max(0, int(input_tokens))
-    tokenizer_ratio = model_catalog.input_token_ratio(model)
-    input_tokens = math.ceil(counted_input_tokens * tokenizer_ratio)
-    max_output_tokens = max(0, int(max_output_tokens))
     cost = input_tokens * input_rate + max_output_tokens * output_rate
     micros = max(1, _usd_to_micros(cost))
     return micros, {
@@ -237,6 +248,7 @@ def worst_case_micros(
         "max_output_tokens": max_output_tokens,
         "input_rate": input_rate,
         "output_rate": output_rate,
+        "tier_above_tokens": tier_above_tokens,
         "priced_by": priced_by,
     }
 
@@ -712,7 +724,7 @@ def _max_output_tokens(invocation: Dict[str, Any], metadata: Dict[str, Any]) -> 
         from .context_compaction import reserved_output_tokens
     except ImportError:
         from sre_agent.context_compaction import reserved_output_tokens
-    return reserved_output_tokens()
+    return int(reserved_output_tokens())
 
 
 # Error types after which the provider may still have finished, and billed,
@@ -866,7 +878,7 @@ class SpendGuardCallback(BaseCallbackHandler):
                 from sre_agent.model_accounting import _actual_route, call_cost
 
             _, model = _actual_route(response, None, reservation.model)
-            cost_usd, _, _ = call_cost(response, model)
+            cost_usd = call_cost(response, model)[0]
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("Spend settle could not price call %s: %s", reservation.call_id, exc)
             cost_usd = None

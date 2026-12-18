@@ -1810,6 +1810,8 @@ async def _run_graph_impl(
                 "cluster_id": str(cluster_id),
                 "incident_id": str(incident_id),
                 "run_id": str(job_id) if job_id else str(incident_id),
+                # The resumed remediation's model calls are accounted to it.
+                "job_id": str(job_id) if job_id else None,
                 "cluster_namespace": runtime.context.namespace,
                 "cluster_environment": runtime.context.environment,
                 "run_manifest_id": run_manifest_id,

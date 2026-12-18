@@ -388,7 +388,15 @@ async def write_runbook(inp: RunbookInput, execution_context: Any = None) -> Opt
 
 
 async def write_runbook_generative(inp: RunbookInput, llm: Any, execution_context: Any = None) -> Optional[str]:
-    """LLM-author the runbook (deterministic fallback inside) and upsert it into Notion."""
+    """LLM-author the runbook (deterministic fallback inside) and upsert it into Notion.
+
+    The destination is checked before the model is called: with no runbook
+    database there is no reader, and every verified recovery used to pay for a
+    body that was generated and then dropped.
+    """
+    if not all(_notion_creds(execution_context)):
+        logger.info("RunbookGenerator: no Notion runbook database configured for this cluster; skipping")
+        return None
     published = await _publish_to_notion(
         inp, await generate_runbook_llm(inp, llm, execution_context), execution_context
     )

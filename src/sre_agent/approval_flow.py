@@ -366,6 +366,64 @@ def current_approval_interrupt(snapshot: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+# The run identity the investigation's model calls and tool spans carried.
+RUN_IDENTITY_KEYS = ("root_trace_id", "run_manifest_id", "job_id")
+
+
+def resume_remediation_config(
+    *,
+    thread_id: str,
+    context: Any,
+    incident_id: Any,
+    approver_user_id: Any,
+    approval_request_id: Any,
+    action_hash: str,
+    state_values: Any = None,
+    org_langfuse: Optional[Dict[str, Optional[str]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """The run config that resumes an approved plan on its checkpointed thread.
+
+    Same Langfuse session as the investigation that produced the plan (the
+    incident id), so the tracing UI shows the whole human-in-the-loop workflow
+    in order: investigate → Slack approval → remediate.
+
+    ``state_values`` is the checkpointed state, and its run identity (root
+    trace, run manifest, job) goes into the config: model accounting reads it
+    from there, and ``thread_config`` attaches the trace-evidence callback only
+    when a root trace is present. Without it the resumed half of the run -- the
+    half that writes to the cluster -- accounted every model call as incomplete
+    and recorded none of its model or tool spans.
+    """
+    from sre_agent import tracing
+    from sre_agent.checkpointer import thread_config
+
+    state_metadata = state_values.get("metadata") if isinstance(state_values, dict) else None
+    identity = {
+        key: str(state_metadata[key])
+        for key in RUN_IDENTITY_KEYS
+        if isinstance(state_metadata, dict) and state_metadata.get(key)
+    }
+    return thread_config(
+        thread_id,
+        {
+            "metadata": tracing.trace_attributes(
+                "resume-remediation",
+                context=context,
+                session_id=str(incident_id),
+                user_id=str(approver_user_id),
+                trigger="slack-approval",
+                metadata={
+                    **identity,
+                    "incident_id": str(incident_id),
+                    "approval_request_id": str(approval_request_id),
+                    "action_hash": action_hash,
+                },
+            ),
+        },
+        org_langfuse=org_langfuse,
+    )
+
+
 async def create_or_reuse_pending_approval(
     *,
     incident_id: str,
@@ -1313,7 +1371,6 @@ async def decide_action_approval(
         )
 
         from sre_agent.agent_runtime import get_agent_runtime
-        from sre_agent.checkpointer import thread_config
 
         try:
             runtime = await get_agent_runtime(uuid.UUID(str(cluster_id)))
@@ -1323,27 +1380,20 @@ async def decide_action_approval(
         from sre_agent import tracing
 
         org_langfuse = runtime.context.org_langfuse_credentials()
-        # Same Langfuse session as the investigation that produced this plan
-        # (the incident id), so the tracing UI shows the whole human-in-the-loop
-        # workflow in order: investigate → Slack approval → remediate.
-        config = thread_config(
-            pending.thread_id,
-            {
-                "metadata": tracing.trace_attributes(
-                    "resume-remediation",
-                    context=runtime.context,
-                    session_id=str(incident_id),
-                    user_id=str(approver_user_id),
-                    trigger="slack-approval",
-                    metadata={
-                        "incident_id": str(incident_id),
-                        "approval_request_id": str(pending.id),
-                        "action_hash": pending.action_hash,
-                    },
-                ),
-            },
-            org_langfuse=org_langfuse,
-        )
+
+        def resume_config(state_values: Any = None) -> Optional[Dict[str, Any]]:
+            return resume_remediation_config(
+                thread_id=pending.thread_id,
+                context=runtime.context,
+                incident_id=incident_id,
+                approver_user_id=approver_user_id,
+                approval_request_id=pending.id,
+                action_hash=pending.action_hash,
+                state_values=state_values,
+                org_langfuse=org_langfuse,
+            )
+
+        config = resume_config()
         configurable = (config or {}).get("configurable", {})
         if configurable.get("thread_id") != pending.thread_id:
             raise RuntimeError("Durable checkpointing is required for approvals")
@@ -1369,6 +1419,8 @@ async def decide_action_approval(
             or not secrets.compare_digest(current_hash, pending.action_hash)
         ):
             raise ApprovalValidationError("hash_mismatch")
+        # Remediate under the run identity the plan was proposed under.
+        config = resume_config(snapshot.values)
 
         cas = await db.execute(
             update(models.ApprovalRequest)
