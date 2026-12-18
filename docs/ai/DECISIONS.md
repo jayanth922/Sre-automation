@@ -2347,7 +2347,8 @@ transport (`_create_anthropic_llm`).
   with routing off every call uses it.
 - **CI.** Tests fail when the snapshot is more than 30 days old, when a
   shipped or pinned model is within 30 days of retirement, or when a
-  served model is missing from the pinned LiteLLM price table.
+  served model is priced by neither the pinned LiteLLM table nor the dated
+  overlay (see the next entry).
 
 **Reason.** The ladder ranked versions, so `claude-sonnet-4-5` was the FAST
 rung under a Sonnet 5 anchor and kept that place after it retired on
@@ -2378,3 +2379,61 @@ model.
   the same failure to the next retirement.
 - Replacing temperature with an effort setting per tier. That is a separate,
   eval-gated change.
+
+## A call is priced as it was billed, from a pinned table (2026-12-18)
+
+**Decision.**
+- **Table.** Costs come from LiteLLM's bundled table, pinned with
+  `LITELLM_LOCAL_MODEL_COST_MAP`. `model_prices.py` is a dated overlay used
+  only for served models that table lacks. A test fails once LiteLLM prices
+  an overlaid model, and the row is then deleted.
+- **Usage.** A derived cost reads `usage_metadata` first. Cache writes are
+  priced at the TTL the provider reports, not the one requested.
+- **Tiers.** The whole prompt, cache reads and writes included, selects one
+  long-context tier, and that tier prices every token, as in LiteLLM.
+  A test checks every overlay row against LiteLLM's own cost function.
+- **Provenance.** Each record keeps the rates applied (`cost_rates`) and
+  their table and tier (`cost_basis`). A run summary lists its
+  `price_tables`.
+- **Reservations.** The spend guard assumes any tier within `TIER_REACH`
+  (2×) of its estimate, and reserves at the dearest input rate there.
+
+**Reason.** litellm 1.99.0 has no Claude 5.5 or Fable rows, so the
+successor to the retired Sonnet 4.5 was reserved at fallback rates and its
+cost went unrecorded. An unpinned table is fetched at import, so the same
+call could price differently between runs. Haiku 5.5's 5× step above 100K
+tokens breaks any flat-rate reservation near the threshold.
+
+**Consequences.**
+- The overlay needs refreshing with the catalog (due 2027-01-17).
+- Reservations near a threshold are up to 5× larger than the likely bill.
+- A record's cost can be recomputed from the record alone.
+
+**Rejected alternatives.**
+- Upgrading LiteLLM for the rows. That moves a dependency the whole model
+  path runs on inside a cost change.
+- Always reserving at the dearest tier. That over-reserves every small call
+  on models with a 200K tier, and the $3 cap trips early.
+
+## The dry run fakes only the system's edges, at the wire (2026-12-18)
+
+**Decision.** `tests/test_dry_run_e2e.py` serves a fake Anthropic Messages
+API beneath httpx, LiteLLM's aiohttp transport and `httpx2`, and fakes no
+Python objects in the model path. The fake enforces the request contract
+and simulates prompt caching. The router, catalog, spend guard, both
+transports and accounting run unchanged, once per backend. The cluster,
+stores and Temporal server have in-memory fakes with the same contracts.
+Sockets are refused. A resume carries the run's identity
+(`RUN_IDENTITY_KEYS`), so post-approval calls keep the run's trace and
+ledger.
+
+**Reason.** Faking the model at the LangChain level hides the defects that
+cost money: parameters a model rejects, unpriced models, and cache-TTL
+mislabelling. The dry run found the resume's lost run identity and a
+runbook generated without its destination.
+
+**Consequences.** A change to what a node may send, or what it costs, fails
+offline first. Adding a transport means extending the fake.
+
+**Rejected alternative.** A scripted `BaseChatModel`. It is cheaper to write,
+but it bypasses everything the step was meant to prove.
