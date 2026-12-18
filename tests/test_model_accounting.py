@@ -585,6 +585,34 @@ def test_actual_model_change_is_explicit_fallback_evidence():
     assert record["routing"]["fallback_from"] == "anthropic/claude-sonnet-5"
 
 
+def test_every_call_reaches_the_self_metrics_with_its_tier_and_billed_cost():
+    """The dashboard's dependency panels read these: errors and spend by tier."""
+    from prometheus_client import REGISTRY
+
+    def sample(name, **labels):
+        return REGISTRY.get_sample_value(name, labels)
+
+    before = (
+        sample("sentinel_model_calls_total", tier="strong", outcome="ok"),
+        sample("sentinel_model_calls_total", tier="strong", outcome="error"),
+        sample("sentinel_model_cost_usd_total", tier="strong"),
+    )
+    callback = _instrument(FakeModel())
+    callback.on_chat_model_start({}, [["prompt"]], run_id="call-m1", metadata=TRACE)
+    callback.on_llm_end(_response(cost=0.0125), run_id="call-m1")
+    callback.on_llm_start({}, ["prompt"], run_id="call-m2")
+    callback.on_llm_error(RuntimeError("overloaded"), run_id="call-m2")
+
+    after = (
+        sample("sentinel_model_calls_total", tier="strong", outcome="ok"),
+        sample("sentinel_model_calls_total", tier="strong", outcome="error"),
+        sample("sentinel_model_cost_usd_total", tier="strong"),
+    )
+    assert after[0] - before[0] == 1
+    assert after[1] - before[1] == 1
+    assert after[2] - before[2] == pytest.approx(0.0125)
+
+
 def test_error_and_missing_trace_are_incomplete_without_error_text_leakage():
     callback = _instrument(FakeModel())
     callback.on_llm_start({}, ["prompt"], run_id="call-4")

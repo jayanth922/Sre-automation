@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import crud, database, models, schemas
 from sre_agent import job_store
 from sre_agent.alert_resolution import reconcile_resolved_alert
+from sre_agent.self_slis import SELF_ALERT_LABEL
 from sre_agent.workload_crash_probe import CrashProbe, probe_workload_crash
 from sre_agent.incident_correlation import (
     CorrelationCandidate,
@@ -1062,6 +1063,20 @@ async def receive_alertmanager_webhook(
     """
     body = await request.json()
     alerts = _parse_alertmanager_payload(body)
+    # Sentinel's own SLO alerts belong on the operator's pager. Investigating
+    # them here would spend the budget they report on, and an intake outage
+    # would page into the intake that is down. 200, so Alertmanager does not
+    # retry what a routing fix has to solve.
+    own = [a["alertname"] for a in alerts if a["labels"].get(SELF_ALERT_LABEL) == "true"]
+    if own:
+        logger.warning(
+            "Dropped %d of Sentinel's own alerts (%s): route %s=\"true\" to the "
+            "operator's receiver, not this webhook",
+            len(own),
+            ", ".join(sorted(set(own))),
+            SELF_ALERT_LABEL,
+        )
+        alerts = [a for a in alerts if a["labels"].get(SELF_ALERT_LABEL) != "true"]
 
     # Authenticating with the cluster token and delivering a webhook is observed
     # Alertmanager connectivity evidence, even when every alert is deduped.
@@ -1077,7 +1092,12 @@ async def receive_alertmanager_webhook(
             "received": 0,
             "incidents_created": 0,
             "resolved_reconciled": 0,
-            "detail": "No alerts in payload",
+            "ignored_self_alerts": len(own),
+            "detail": (
+                "Only Sentinel's own alerts, which it never investigates"
+                if own
+                else "No alerts in payload"
+            ),
         }
 
     incidents_created = 0
@@ -1276,4 +1296,5 @@ async def receive_alertmanager_webhook(
         "incidents_folded": incidents_folded,
         "resolved_reconciled": resolved_reconciled,
         "reconciliations": reconciliations,
+        "ignored_self_alerts": len(own),
     }

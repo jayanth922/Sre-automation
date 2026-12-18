@@ -1305,6 +1305,7 @@ async def record_investigation_job_failure(
        another attempt. So the write is conditional on the row still being
        RUNNING, and if it is not, the row's own status decides what is said.
     """
+    from . import self_slis
     from .job_store import DurableJobError, fail_job
 
     job_row = await db.get(models.Job, job_id)
@@ -1342,6 +1343,7 @@ async def record_investigation_job_failure(
     )
     await db.commit()
     if update_result.rowcount:
+        self_slis.investigation_finished(JobStatus.FAILED)
         return True
 
     if job_row is not None:
@@ -1424,6 +1426,32 @@ async def record_investigation_job_success(
         )
     )
     return bool(written.rowcount)
+
+
+async def report_investigation_success(db: Any, job_id: uuid.UUID, status: Any) -> None:
+    """Count a committed COMPLETED or DEGRADED row, timed from its enqueue.
+
+    Both timestamps are read back from the row, so the SLI times exactly what
+    the job history shows. Never raises: the diagnosis is already delivered.
+    """
+    from . import self_slis
+
+    try:
+        row = (
+            await db.execute(
+                select(models.Job.created_at, models.Job.completed_at).where(
+                    models.Job.id == job_id
+                )
+            )
+        ).first()
+    except Exception:  # noqa: BLE001 - timing is lost, the outcome is not
+        logger.warning("Could not read job %s back to time it", job_id, exc_info=True)
+        row = None
+    self_slis.investigation_finished(
+        status,
+        enqueued_at=row.created_at if row is not None else None,
+        finished_at=row.completed_at if row is not None else None,
+    )
 
 
 async def _run_graph_impl(
@@ -2186,6 +2214,8 @@ async def _run_graph_impl(
                 )
 
             await db.commit()
+            if job_id and job_is_still_ours:
+                await report_investigation_success(db, job_id, job_status)
 
         if not job_is_still_ours:
             # The same hand-off the pre-flight cancel guard above uses: hand

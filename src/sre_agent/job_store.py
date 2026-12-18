@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import models
+from sre_agent import self_slis
 from sre_agent.durable_jobs import (
     DurableJob,
     DurableJobError,
@@ -115,12 +116,14 @@ async def reclaim_expired_leases(
         )
     )
     count = 0
+    dead_lettered = 0
     for job in result.scalars().all():
         count += 1
         if int(job.attempt_count or 0) >= int(job.max_attempts or 3):
             job.status = models.JobStatus.DEAD_LETTER
             job.completed_at = clock
             job.last_error = job.last_error or "lease expired after max attempts"
+            dead_lettered += 1
         else:
             job.status = models.JobStatus.PENDING
         job.lease_owner = None
@@ -128,6 +131,8 @@ async def reclaim_expired_leases(
         job.heartbeat_at = None
     if count:
         await db.commit()
+    for _ in range(dead_lettered):
+        self_slis.investigation_finished(models.JobStatus.DEAD_LETTER)
     return count
 
 
@@ -152,10 +157,14 @@ async def claim_jobs(
             models.Job.cancel_requested_at.is_not(None),
         )
     )
+    retired = 0
     for job in pending_cancel.scalars().all():
         job.status = models.JobStatus.CANCELLED
         job.completed_at = clock
+        retired += 1
     await db.commit()
+    for _ in range(retired):
+        self_slis.investigation_finished(models.JobStatus.CANCELLED)
 
     result = await db.execute(
         select(models.Job)
@@ -237,11 +246,14 @@ async def request_job_cancel(
     }:
         return _to_record(job)
     job.cancel_requested_at = clock
-    if job.status == models.JobStatus.PENDING:
+    retired = job.status == models.JobStatus.PENDING
+    if retired:
         job.status = models.JobStatus.CANCELLED
         job.completed_at = clock
     await db.commit()
     await db.refresh(job)
+    if retired and job.job_type == models.JobType.INVESTIGATION:
+        self_slis.investigation_finished(models.JobStatus.CANCELLED)
     return _to_record(job)
 
 
@@ -301,6 +313,7 @@ async def cancel_incident_investigations(
         )
     )
     cancelled: list[uuid.UUID] = []
+    retired = 0
     for job in result.scalars().all():
         job.cancel_requested_at = clock
         # A pending job has no worker to notice the flag, so retire it here.
@@ -310,9 +323,12 @@ async def cancel_incident_investigations(
         if job.status == models.JobStatus.PENDING:
             job.status = models.JobStatus.CANCELLED
             job.completed_at = clock
+            retired += 1
         cancelled.append(job.id)
     if cancelled:
         await db.commit()
+    for _ in range(retired):
+        self_slis.investigation_finished(models.JobStatus.CANCELLED)
     return cancelled
 
 
@@ -341,6 +357,10 @@ async def complete_job(
         job.result = payload_json(result_payload)
     await db.commit()
     await db.refresh(job)
+    if job.job_type == models.JobType.INVESTIGATION:
+        self_slis.investigation_finished(
+            job.status, enqueued_at=job.created_at, finished_at=clock
+        )
     return _to_record(job)
 
 
@@ -384,4 +404,10 @@ async def fail_job(
         job.status = models.JobStatus.PENDING
     await db.commit()
     await db.refresh(job)
+    # PENDING is another attempt, not an outcome.
+    if (
+        job.job_type == models.JobType.INVESTIGATION
+        and job.status != models.JobStatus.PENDING
+    ):
+        self_slis.investigation_finished(job.status)
     return _to_record(job)

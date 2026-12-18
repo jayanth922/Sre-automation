@@ -2437,3 +2437,50 @@ offline first. Adding a transport means extending the fake.
 
 **Rejected alternative.** A scripted `BaseChatModel`. It is cheaper to write,
 but it bypasses everything the step was meant to prove.
+
+## Sentinel pages on its own error-budget burn, compiled from Python (2026-12-18)
+
+**Decision.** Sentinel has three SLOs of its own, declared in `self_slis.py`:
+- alert intake, 99.9%: webhook 5xx over 2xx and 5xx, with 4xx excluded;
+- investigation success, 98%: degraded, failed or dead-lettered, over every
+  outcome except cancelled;
+- time to diagnosis, 95% within 15 minutes of enqueue.
+
+`slo_alerting.py` compiles them into the Workbook's multiwindow,
+multi-burn-rate alerts:
+- 2% of budget in 1h, confirmed over 5m: page;
+- 5% in 6h, confirmed over 30m: page;
+- 10% in 3d, confirmed over 6h: ticket.
+
+Every alert also requires at least 10 valid events. The investigation
+counters are incremented after a terminal status is committed, in
+`job_store` and in the runtime's own writes, never when a worker returns.
+An AST test fails if a new terminal write in `job_store` does not report its
+outcome. Every self alert carries `sentinel_self="true"`, and the webhook
+drops alerts with that label.
+
+The rules, their promtool tests and the Grafana dashboard are generated
+files. The quality gate fails if they are stale, and a checksum-pinned
+promtool lints and unit-tests the rules in CI.
+
+**Reason.** An agent that pages on other services' burn rates should be held
+to the same standard. Python holds the tier arithmetic once, so a test can
+prove that a tier fires exactly at its budget share and clears within one
+short window. Counting at the worker's return would miss failures, because
+the runtime records a failure and then returns normally. If its own alerts
+reached Sentinel, it would spend the budget the alert reports on.
+
+**Consequences.**
+- A changed objective or tier is one edit plus a regeneration.
+- Promtool's expected alerts were derived by hand from rate() extrapolation,
+  so CI is their first real run.
+- Model calls are a dependency with no SLO of their own. Their failures count
+  against investigation success.
+- The rules assume one process holds the counters, which holds while the job
+  worker runs inside the single-process API.
+
+**Rejected alternatives.**
+- Hand-written rules: thresholds drift from the objectives.
+- Sloth or Pyrra: another toolchain, and still no producer-side completeness
+  test.
+- Single-window alerts: slow to clear, and noisy on short spikes.

@@ -961,6 +961,12 @@ class ModelAccountingCallback(BaseCallbackHandler):
             "completeness_reasons": sorted(set(reasons)),
         }
         get_model_accounting_recorder().record(record)
+        try:
+            from .self_slis import model_call_finished
+        except ImportError:
+            from sre_agent.self_slis import model_call_finished
+
+        model_call_finished(self.identity.tier, ok=error is None, cost_usd=cost_usd)
         if pending.trace.get("root_trace_id"):
             try:
                 from .trace_evidence import get_run_trace_recorder

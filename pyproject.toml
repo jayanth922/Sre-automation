@@ -44,6 +44,9 @@ dependencies = [
     "redis>=5.0.3",
     "python-dotenv>=1.0.1",
     "prometheus-fastapi-instrumentator>=6.1.0",
+    # Sentinel's own SLIs (self_slis.py) and the rules compiled from them.
+    "prometheus-client>=0.20.0",
+    "pyyaml>=6.0",
     # LLM providers (optional but must be listed for import to succeed)
     "langchain-openai>=0.1.0",
     "qdrant-client>=1.19.1,<1.20.0",
@@ -79,6 +82,7 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "black>=23.0.0",
     "mypy>=1.5.0",
+    "types-PyYAML>=6.0",
     "flake8>=6.0.0",
     "bandit>=1.7.0",
     "pre-commit>=3.0.0",
