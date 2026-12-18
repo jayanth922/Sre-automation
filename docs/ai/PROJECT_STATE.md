@@ -46,8 +46,9 @@ Standing rule: batch every open fix, verify offline, then spend.
 
 ## Completed or verified work
 - Two paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
-- Stack, all unpushed except #61: `safe-rollback` (PR #61) → `spend-rails` →
-  `frontend-audit` → `dry-run`.
+- Stack, all pushed 2026-12-18: `safe-rollback` (PR #61) → `spend-rails` →
+  `frontend-audit` → `dry-run`. Only `dry-run` and `safe-rollback` carry the
+  lint fix.
 - Dry run (2026-12-18): alert → investigation → runbook-licensed rollback →
   approval → Temporal workflow code → gateway → executor → probe clears, for
   LiteLLM and the anthropic SDK. Only edges are faked: a Messages API under
@@ -56,9 +57,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs fixed).
 
 ## Active problem
-- PR #61 CI: ruff fails until commit 37ca771 reaches `safe-rollback` (cherry-
-  pick conflicts in `tests/conftest.py`: keep `server` and `import pytest`).
-  The release-evaluation gate fails closed on protected paths (`executor.py`,
+- PR #61 CI: all green except the release-evaluation gate (and the quality
+  gate that requires it). It fails closed on protected paths (`executor.py`,
   `model_router.py`) until a real paired eval produces a bundle.
 - Restart, scale and env/limits patches lack an observed-state precondition.
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
@@ -95,7 +95,6 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
 
 ## Next bounded task
-On the user's word: cherry-pick 37ca771 onto `safe-rollback` and push the
-stack. Then roadmap step 4 prep (rebuild executor image, `spend_guard status`,
-price the run); the paid run itself needs approval. If spend is not approved,
-take step 5 (free). User: hand-label the 25 judge cases.
+Roadmap step 4 prep (rebuild executor image, `spend_guard status`, price the
+run); the paid run itself needs approval. If spend is not approved, take step
+5 (free). User: hand-label the 25 judge cases.
