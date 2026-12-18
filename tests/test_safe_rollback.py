@@ -16,8 +16,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-
-from test_executor_rollout import (  # noqa: F401  (`server` is a fixture)
+from test_executor_rollout import (
     BAD,
     GOOD,
     FakeApps,
@@ -26,7 +25,6 @@ from test_executor_rollout import (  # noqa: F401  (`server` is a fixture)
     _rs,
     _template,
     rollout,
-    server,
 )
 
 import sre_agent.mutation_gateway as gateway
@@ -44,7 +42,11 @@ from sre_agent.mutation_gateway import (
     MutationRejected,
     authorize_and_execute,
 )
-from sre_agent.rollback_binding import bind_rollbacks, rollback_command, select_rollback_target
+from sre_agent.rollback_binding import (
+    bind_rollbacks,
+    rollback_command,
+    select_rollback_target,
+)
 
 CONTEXT = ExecutionContext(
     organization_id="11111111-1111-1111-1111-111111111111",

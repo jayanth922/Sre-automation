@@ -284,8 +284,9 @@ class FakeApps:
         return None
 
 
-@pytest.fixture
-def server(monkeypatch):
+def load_executor_server(monkeypatch):
+    """executor_real's server module over a faked kubernetes client. The
+    `server` fixture in conftest calls this for every test that drives it."""
     kubernetes = types.ModuleType("kubernetes")
     client = types.ModuleType("kubernetes.client")
     rest = types.ModuleType("kubernetes.client.rest")

@@ -28,3 +28,15 @@ def _spend_ledger(monkeypatch):
     finally:
         spend_guard.use_ledger(previous)
         spend_guard._REFUSALS.clear()
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """executor_real's server module, loaded over a faked kubernetes client.
+
+    Shared here, not imported from the module that builds it, so a test
+    module's `server` parameter never shadows an import of the same name.
+    """
+    from test_executor_rollout import load_executor_server
+
+    return load_executor_server(monkeypatch)
