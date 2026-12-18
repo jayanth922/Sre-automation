@@ -1609,6 +1609,7 @@ async def _run_graph_impl(
     runtime = None
     root_trace_id = None
     api_key_token = None
+    anchor_model_token = None
     # Keep a safe empty value for startup failures that happen before the
     # graph state is built. Once specialists run, this becomes the source of
     # their durable context-fitting telemetry on both success and failure.
@@ -1621,8 +1622,11 @@ async def _run_graph_impl(
         # can pass it straight to LiteLLM. Task-local via contextvars (never
         # placed into AgentState/metadata, which the checkpointer persists to
         # Postgres/Redis) and reset in the finally below.
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         api_key_token = bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        # And its chosen model, so every routed call (not only the ones handed
+        # an anchor) routes relative to it.
+        anchor_model_token = bind_anchor_model(runtime.context.llm_model)
         
         # Initialize State
         from .agent_state import AgentState, AlertContext
@@ -2477,6 +2481,9 @@ async def _run_graph_impl(
         if api_key_token is not None:
             from .model_router import reset_api_key
             reset_api_key(api_key_token)
+        if anchor_model_token is not None:
+            from .model_router import reset_anchor_model
+            reset_anchor_model(anchor_model_token)
 
 @app.post(
     "/webhook/alert",

@@ -98,11 +98,23 @@ def _create_anthropic_llm(config: Dict[str, Any]):
     # sensible library default and too thin for a 110-call investigation. Set
     # from the same policy as the LiteLLM path so the two backends cannot drift
     # into different overload behaviour. See src/sre_agent/llm_retry.py.
+    # The last point before a request leaves, so the catalog applies here too:
+    # callers that skip the router still never send a retired model id, or a
+    # temperature the model would reject. This path used to drop temperature
+    # entirely, so it and the LiteLLM path sampled the same tier differently.
+    from . import model_catalog
+
+    model_id = model_catalog.resolve(config["model_id"]).model_id
+    sampling: Dict[str, Any] = {}
+    temperature = config.get("temperature")
+    if temperature is not None and model_catalog.accepts_sampling_params(model_id):
+        sampling["temperature"] = temperature
     return ChatAnthropic(
-        model=config["model_id"],
+        model=model_id,
         api_key=api_key,
         max_tokens=config.get("max_tokens", 4096),
         max_retries=llm_max_retries(),
+        **sampling,
     )
 
 

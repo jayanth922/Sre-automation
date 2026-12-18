@@ -2327,3 +2327,54 @@ length-based trigger froze once the window reached 200 events.
   same-origin makes unnecessary.
 - A second browser origin for the API, which brings CORS and SameSite cookie
   rules into the refresh flow.
+
+## Models come from a dated catalog; the router moves between lines (2026-12-18)
+
+**Decision.** `model_catalog.py` is a pinned snapshot of Anthropic's
+deprecations and models pages (`CATALOG_AS_OF`). Every model that can be
+called is checked against it in three places: the router's decision
+(`_finalize`), the LiteLLM transport (`build_litellm_llm`), and the Anthropic
+transport (`_create_anthropic_llm`).
+- **Retired models.** A retired id is replaced by Anthropic's recommended
+  successor, with a warning, and the decision's reason records the swap.
+- **Temperature.** Claude 4.7 and later get no temperature.
+- **Tokenizer.** The spend guard scales its `cl100k_base` count by the
+  model's tokenizer ratio (1.35 from 4.7 on).
+- **Routing.** Tiers move one *line* (haiku < sonnet < opus) from the
+  cluster's anchor to that line's pinned model (`ROUTED_MODELS`: Haiku 4.5,
+  Sonnet 5, Opus 5). Escalation stops at Opus.
+- **Cluster model.** The anchor is bound per run, like the API key, and
+  with routing off every call uses it.
+- **CI.** Tests fail when the snapshot is more than 30 days old, when a
+  shipped or pinned model is within 30 days of retirement, or when a
+  served model is missing from the pinned LiteLLM price table.
+
+**Reason.** The ladder ranked versions, so `claude-sonnet-4-5` was the FAST
+rung under a Sonnet 5 anchor and kept that place after it retired on
+2026-11-30. On the default LiteLLM backend the router sent `temperature` to
+every model except Opus 5 and Sonnet 5, which a hard-coded table pinned to
+1.0. Any 5.5 model would have answered with a 400. The spend guard's "never
+costs more than its reservation" was false for every current model: its count
+was about 35% short. A specialist on a static cluster ignored the cluster's
+model.
+
+**Consequences.**
+- Moving a line to a newer model is an eval decision, made by editing
+  `ROUTED_MODELS`. A newer model's existence is not enough.
+- Haiku 4.5's "not sooner than" date (2026-10-15) has passed, so FAST is the
+  first line to evaluate; Haiku 5.5 costs a tenth as much.
+- Reservations for current models are 35% larger, so the $3 incident cap is
+  reached sooner.
+- Someone must refresh the catalog monthly.
+- An unknown Claude id is treated as the newest generation: no temperature,
+  1.35x tokens.
+
+**Rejected alternatives.**
+- A live `/v1/models` lookup on the routing path, which makes routing and CI
+  depend on the network.
+- Moving the routed lines to the 5.5 models in the same change, which changes
+  what the agent concludes without an eval.
+- Keeping a version ladder with the retired rung deleted, which only defers
+  the same failure to the next retirement.
+- Replacing temperature with an effort setting per tier. That is a separate,
+  eval-gated change.

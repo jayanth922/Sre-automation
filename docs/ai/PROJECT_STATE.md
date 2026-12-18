@@ -36,6 +36,11 @@ Standing rule: batch every open fix, verify offline, then spend.
   `SPEND_CAP_INCIDENT_USD` ($3) / `SPEND_CAP_DAILY_USD` ($20), settle after.
   Refusal is terminal. Redis down → refuse.
   Kill switch: `uv run python -m sre_agent.spend_guard halt --reason …|resume|status`.
+- **Models** (`model_catalog.py`, 2026-12-18 snapshot) gate the router,
+  both transports and the spend guard: retired id → successor; Claude ≥4.7
+  gets no temperature and 1.35x reserved input. Tiers move one line from the
+  anchor to pinned `ROUTED_MODELS`; upgrades are eval-gated. CI fails on a
+  stale snapshot or a shipped model near retirement.
 - Same-service alerts fold into a parked, threaded incident.
 - Slack acts; the console observes and configures, as one origin:
   `apps/dashboard/proxy.ts` forwards `/api`, `/auth`, `/ws` to run-time
@@ -51,8 +56,8 @@ Standing rule: batch every open fix, verify offline, then spend.
   Do not quote #70's MTTR.
 - PRs #57–#60 merged. Judge review set: `reports/judge-calibration/` (25);
   never label `superseded-2026-10-01/`.
-- Draft PR #61 (`safe-rollback` + Act 1 bench); `spend-rails`, then
-  `frontend-audit` (console fixes) on top, unpushed.
+- Draft PR #61 (`safe-rollback`); stacked, unpushed: `spend-rails` →
+  `frontend-audit` → `dry-run` (model catalog).
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs,
   fixed); #2 proposed the correct rollback.
 
@@ -66,34 +71,25 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
 - Rollback: `src/sre_agent/{rollback_binding,executor,mutation_gateway}.py`,
   `services/edge_mcp_servers/mcp_servers/executor_real/{rollout,server}.py`,
   `tests/test_{safe_rollback,executor_rollout}.py`.
-- Spend: `src/sre_agent/{spend_guard,model_accounting,job_worker}.py`,
-  `agent_runtime._run_graph_impl`, `api/v1/alerts.py` (`_find_fold_target`),
-  `tests/test_{spend_guard,incident_fold}.py`.
+- Spend/models: `src/sre_agent/{spend_guard,model_accounting,model_catalog,model_router}.py`.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`,
   `evals/benchmarks/datasets/v3/`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- `.venv/bin/python -m pytest -p no:cacheprovider -q` → 2841 passed, 6 skipped
-  (2026-10-19, `frontend-audit`; worktrees use the main repo's `.venv`).
-- Codespace `cuddly-winner-659v67gv695hrxjw`: after a restart run
-  `scripts/dev/codespace_boot.sh`, wait ≥5 min.
-- `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build` →
-  clean.
-- Rebuild: `docker compose -p platform -f infra/local/docker-compose.yaml
-  build temporal-worker sre-agent-api dashboard`, then `up -d --no-build
-  --no-deps --force-recreate`.
+- `.venv/bin/python -m pytest -p no:cacheprovider -q` → 2923 passed, 6 skipped
+  (2026-12-18, `dry-run`; worktrees use the main repo's `.venv`).
+- The Codespace is deleted; a live run needs a new one, then
+  `scripts/dev/codespace_boot.sh` (wait ≥5 min).
+- `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build`.
 
 ## Known blockers or risks
 - Budget: no paid run without explicit approval; price first. ≈$16.60 spent
   through 2026-10-18. Calibration campaign (~$40+) not authorized.
-- `sre-agent-api` and `sre-temporal-worker` are stopped; with the API up,
-  alerts open paid investigations (capped once these rails deploy).
-- FAST (haiku-4-5) untested in a paid run; `sonnet-4-5` retires 2026-11-30.
-- Spend rails are untested live; the ledger needs Redis in the API and
-  worker. Check `spend_guard status` before rehearsal 3; raise caps if it
-  needs >$3.
-- Console image unbuilt (Docker daemon down); its standalone build is
-  smoke-tested.
+- FAST (Haiku 4.5) is untested in a paid run and past its "not sooner than"
+  retirement date; evaluate Haiku 5.5. Catalog refresh due by 2027-01-17.
+- Spend rails are untested live (need Redis in API and worker). Check
+  `spend_guard status` before rehearsal 3.
+- Console image unbuilt; its standalone build is smoke-tested.
 - The executor edge image must be rebuilt and redeployed (new `rollout.py`,
   `get_rollout_state`, kubectl removed); until then every rollback is blocked
   before approval. Untested against a real apiserver.
@@ -101,11 +97,10 @@ Gaps found 2026-10-19 (targeted search, not a full audit):
   Leave meridian's staged restore files alone.
 
 ## Next bounded task
-**Roadmap step 3: $0 full-path dry run** (branch `dry-run`, free, offline). Acceptance: one no-network,
-no-spend test runs the real graph and gateway, executes the bound rollback
-once, and resolves the incident via the probe. Seams: script the model at
-`llm_utils.create_llm_with_*` (keeps the spend guard; use
+**Roadmap step 3: $0 full-path dry run** (branch `dry-run`, free, offline).
+Acceptance: one no-network, no-spend test runs the real graph and gateway,
+executes the bound rollback once, and resolves the incident via the probe.
+Script the model at `llm_utils.create_llm_with_*` (spend guard kept,
 `InMemorySpendLedger`); MemorySaver; resume like `decide_action_approval`
-minus its DB CAS. Still to map: node output contracts, act_gate's executor
-caller, `verify_live`. Push only on the user's word. User: hand-label the 25 judge cases (two blind
-passes ≥48h apart).
+minus its DB CAS. Push only on the user's word. User: hand-label the 25
+judge cases (two blind passes ≥48h apart).

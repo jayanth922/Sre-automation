@@ -7,6 +7,7 @@ Python with no LLM dependencies, so they run without the full runtime stack.
 """
 
 import os
+from datetime import date
 
 import pytest
 
@@ -14,7 +15,7 @@ import pytest
 # validates per-tier provider overrides against `provider_config`, which is a
 # sibling import. `src/sre_agent/__init__.py` is a docstring and neither module
 # pulls in langchain, so this stays as cheap as the old path-loading trick.
-from sre_agent import model_router
+from sre_agent import model_catalog, model_router
 from sre_agent.provider_config import ProviderConfigError
 
 TaskType = model_router.TaskType
@@ -119,9 +120,23 @@ def test_string_task_type_is_accepted():
     assert select_model("reflection").tier is ModelTier.STRONG
 
 
-def test_temperature_is_low_for_high_stakes_and_warmer_for_narration():
+def test_temperature_is_low_for_high_stakes_and_warmer_for_narration(monkeypatch):
+    # Pinned to models that still accept a temperature (generation < 4.7).
+    monkeypatch.setenv("MODEL_ROUTER_STRONG_MODEL", "claude-opus-4-6")
+    monkeypatch.setenv("MODEL_ROUTER_FAST_MODEL", "claude-haiku-4-5-20251001")
     assert select_model(TaskType.PLANNING).temperature <= 0.1
     assert select_model(TaskType.NARRATION).temperature > 0.1
+
+
+def test_no_temperature_is_sent_to_a_model_that_accepts_only_its_default():
+    """Claude 4.7+ rejects a non-default temperature; 2026-10-21 rejects any."""
+    assert select_model(TaskType.PLANNING).model_id == "claude-opus-5"
+    assert select_model(TaskType.PLANNING).temperature is None
+    assert select_model(TaskType.SPECIALIST).temperature is None
+    # The FAST line's pinned Haiku 4.5 predates the rule and keeps its value.
+    assert select_model(TaskType.NARRATION).temperature == 0.3
+    disabled = select_model(TaskType.SPECIALIST, router_enabled=False)
+    assert disabled.model_id is None and disabled.temperature is None
 
 
 # ── Budget + policy axes (transcript's precise #6 definition) ────────────────
@@ -157,6 +172,120 @@ def test_no_request_context_is_unchanged():
 def test_route_llm_raises_when_blocked():
     with pytest.raises(ModelRouterBlocked):
         model_router.route_llm(TaskType.PLANNING, request=RequestContext(off_policy=True))
+
+
+# --- Anchored routing over model lines ----------------------------------------
+
+
+def _tiers(anchor):
+    return {
+        tier: model_router._anthropic_tier_model(tier, anchor)
+        for tier in (ModelTier.FAST, ModelTier.BALANCED, ModelTier.STRONG)
+    }
+
+
+def test_a_sonnet_anchor_moves_one_line_each_way():
+    """FAST used to be the next *version* down: the retired claude-sonnet-4-5."""
+    assert _tiers("claude-sonnet-5") == {
+        ModelTier.FAST: "claude-haiku-4-5-20251001",
+        ModelTier.BALANCED: "claude-sonnet-5",
+        ModelTier.STRONG: "claude-opus-5",
+    }
+
+
+def test_the_lines_ends_clamp_to_the_anchor():
+    assert _tiers("claude-haiku-5-5")[ModelTier.FAST] == "claude-haiku-5-5"
+    assert _tiers("claude-haiku-5-5")[ModelTier.STRONG] == "claude-sonnet-5"
+    assert _tiers("claude-opus-4-8")[ModelTier.STRONG] == "claude-opus-4-8"
+    # Escalation stops at Opus: Fable runs only as the cluster's own choice.
+    assert _tiers("claude-fable-5-2") == {
+        ModelTier.FAST: "claude-opus-5",
+        ModelTier.BALANCED: "claude-fable-5-2",
+        ModelTier.STRONG: "claude-fable-5-2",
+    }
+
+
+def test_an_anchor_off_every_line_keeps_balanced_and_takes_pinned_tiers():
+    assert _tiers("claude-mythos-5") == {
+        ModelTier.FAST: "claude-haiku-4-5-20251001",
+        ModelTier.BALANCED: "claude-mythos-5",
+        ModelTier.STRONG: "claude-opus-5",
+    }
+
+
+def test_a_retired_anchor_is_replaced_and_the_reason_says_so():
+    decision = select_model(TaskType.SPECIALIST, anchor_model="claude-sonnet-4-5")
+    assert decision.model_id == "claude-sonnet-5-5"
+    assert "retired claude-sonnet-4-5" in decision.reason
+    assert decision.temperature is None
+
+
+def test_a_retired_override_is_replaced(monkeypatch):
+    monkeypatch.setenv("MODEL_ROUTER_FAST_MODEL", "claude-3-5-haiku-20241022")
+    decision = select_model(TaskType.ROUTING)
+    assert decision.model_id == "claude-haiku-4-5-20251001"
+    assert decision.temperature == 0.3
+
+
+def test_a_retired_provider_default_is_replaced(monkeypatch):
+    from sre_agent.constants import SREConstants
+
+    monkeypatch.setattr(SREConstants.model, "anthropic_model", "claude-sonnet-4-5-20250929")
+    decision = select_model(TaskType.SPECIALIST, router_enabled=False)
+    assert decision.model_id == "claude-sonnet-5-5"
+
+
+def test_a_disabled_router_runs_every_call_on_the_cluster_model():
+    for task_type in TaskType:
+        decision = select_model(task_type, router_enabled=False, anchor_model="claude-opus-5")
+        assert decision.model_id == "claude-opus-5", task_type
+
+
+@pytest.mark.parametrize(
+    "anchor", [None] + [spec.api_id for spec in model_catalog._SPECS]
+)
+def test_no_routing_decision_lands_on_a_retired_model(anchor):
+    """Every task, complexity and router state, from every catalogued anchor."""
+    today = date.today()
+    for enabled in (True, False):
+        for task_type in TaskType:
+            for complexity in ("simple", "complex"):
+                decision = select_model(
+                    task_type,
+                    complexity=complexity,
+                    router_enabled=enabled,
+                    anchor_model=anchor,
+                )
+                model = decision.model_id or model_router._provider_default_model("anthropic")
+                assert model_catalog.status(model, today) != model_catalog.RETIRED, (
+                    anchor, enabled, task_type, complexity, model
+                )
+                if not model_catalog.accepts_sampling_params(model):
+                    assert decision.temperature is None, (anchor, task_type, model)
+
+
+def test_route_llm_anchors_on_the_bound_cluster_model(monkeypatch):
+    """Specialists pass no anchor; the bound one must still reach the router."""
+    seen = {}
+
+    def capture(task_type, **kwargs):
+        seen.update(kwargs)
+        return model_router.RoutingDecision(
+            task_type=task_type, tier=ModelTier.FAST, provider="anthropic",
+            temperature=None, blocked=True, block_reason="captured",
+        )
+
+    monkeypatch.setattr(model_router, "select_model", capture)
+    token = model_router.bind_anchor_model("claude-opus-5")
+    try:
+        with pytest.raises(ModelRouterBlocked):
+            model_router.route_llm(TaskType.SPECIALIST)
+        assert seen["anchor_model"] == "claude-opus-5"
+        with pytest.raises(ModelRouterBlocked):
+            model_router.route_llm(TaskType.SPECIALIST, anchor_model="claude-haiku-5-5")
+        assert seen["anchor_model"] == "claude-haiku-5-5"
+    finally:
+        model_router.reset_anchor_model(token)
 
 
 # --- Prompt caching helpers ---------------------------------------------------

@@ -5,8 +5,10 @@ Model Router — task-aware model tier selection for the SRE multi-agent system.
 Scope, stated plainly
 ---------------------
 What is live: every production LLM call routes by :class:`TaskType` to a model
-tier, resolved one rung up or down the Anthropic ladder from the cluster's own
-anchor model.
+tier, resolved one model line (haiku < sonnet < opus) up or down from the
+cluster's own anchor model. Every decision then passes through
+``model_catalog``: a retired model is replaced by its successor, and a model
+that accepts only default sampling gets no temperature.
 
 What is not: this is **not** adaptive or data-driven routing, and it is not
 cross-provider. ``SUPPORTED_PROVIDERS`` is ``("anthropic",)``; the per-tier
@@ -56,6 +58,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from . import model_catalog
+
 logger = logging.getLogger(__name__)
 
 # Per-cluster decrypted LLM API key, bound for the duration of one graph
@@ -76,6 +80,25 @@ def bind_api_key(api_key: Optional[str]):
 
 def reset_api_key(token) -> None:
     _current_api_key.reset(token)
+
+
+# The cluster's own chosen model, bound for one graph execution next to its
+# key. Reflection and planning pass ``anchor_model`` explicitly; specialists
+# and narration build their LLMs from closures that never see the cluster, so
+# without this a cluster set to Opus with routing off ran its specialists on
+# the ``ANTHROPIC_MODEL`` default.
+_current_anchor_model: ContextVar[Optional[str]] = ContextVar(
+    "_current_anchor_model", default=None
+)
+
+
+def bind_anchor_model(model: Optional[str]):
+    """Bind the current task's anchor model; returns a token for reset_anchor_model()."""
+    return _current_anchor_model.set(model)
+
+
+def reset_anchor_model(token) -> None:
+    _current_anchor_model.reset(token)
 
 
 # ── Task types (the "what am I about to do?" dimension) ─────────────────────────
@@ -154,9 +177,12 @@ class RoutingDecision:
     task_type: TaskType
     tier: ModelTier
     provider: str
-    temperature: float
+    # None means "send no temperature": the model accepts only its default
+    # (Claude 4.7 and later; see ``model_catalog``).
+    temperature: Optional[float]
     # ``model_id`` may be None, meaning "use the provider's default from
-    # constants.py". It is only set when an explicit per-tier override exists.
+    # constants.py". It is set when the tier resolves to a model, when an
+    # explicit per-tier override exists, or when a retired default is replaced.
     model_id: Optional[str] = None
     reason: str = ""
     blocked: bool = False
@@ -170,106 +196,85 @@ def _router_enabled(override: Optional[bool] = None) -> bool:
     return os.getenv("MODEL_ROUTER_ENABLED", "true").lower() in ("true", "1", "yes")
 
 
-# Fallback tier defaults for Anthropic — used only when the caller has no
-# per-cluster anchor model to route relative to (e.g. a "local" execution
-# context, or a model the ladder below doesn't recognize at all).
-_ANTHROPIC_TIER_DEFAULTS: Dict[ModelTier, str] = {
-    ModelTier.FAST: "claude-haiku-4-5-20251001",
-    ModelTier.BALANCED: "claude-sonnet-5",
-    ModelTier.STRONG: "claude-opus-5",
+# The line each tier routes to when the router picks the line itself.
+_TIER_LINE: Dict[ModelTier, str] = {
+    ModelTier.FAST: "haiku",
+    ModelTier.BALANCED: "sonnet",
+    ModelTier.STRONG: "opus",
 }
-
-# Anthropic's model families ordered cheapest/fastest -> strongest/priciest.
-# Escalating/downgrading a tier moves ONE rung from the cluster's own chosen
-# model (the "anchor") instead of jumping straight to a fixed absolute model
-# — e.g. an anchor of claude-sonnet-4-5 escalates to claude-sonnet-5, not all
-# the way to claude-opus-5, when a task actually needs the strong tier. This
-# keeps cost proportional to how much stronger a task really needs to be, not
-# to how strong the platform's single hardcoded "best" model happens to be.
-_ANTHROPIC_LADDER: List[str] = [
-    "claude-haiku-4-5-20251001",
-    "claude-sonnet-4-5",
-    "claude-sonnet-5",
-    "claude-opus-5",
-]
-
-_FAMILY_RANK = {"haiku": 0, "sonnet": 1, "opus": 2}
-
-
-def _normalize_anthropic_model(model_id: str) -> str:
-    """Strip a litellm provider prefix, trailing date stamp, and "-latest"."""
-    bare = model_id.rsplit("/", 1)[-1]
-    parts = bare.split("-")
-    if parts and parts[-1] == "latest":
-        parts = parts[:-1]
-    if parts and parts[-1].isdigit() and len(parts[-1]) >= 6:
-        parts = parts[:-1]
-    return "-".join(parts)
-
-
-def _model_family_and_version(model_id: str) -> Optional[tuple]:
-    """Parse (family_rank, version_number) from a model id, or None if unrecognized.
-
-    The version number treats up-to-2-digit numeric tokens in the id as
-    decimal places, e.g. "sonnet-4-5" -> 4.5, "sonnet-5" -> 5.0, so ordering
-    stays correct across both hyphenated ("4-5") and un-hyphenated future
-    naming without needing every real model id hardcoded.
-    """
-    bare = _normalize_anthropic_model(model_id)
-    family = next((name for name in _FAMILY_RANK if name in bare), None)
-    if family is None:
-        return None
-    digits = [tok for tok in bare.split("-") if tok.isdigit() and len(tok) <= 2]
-    version = float(".".join(digits)) if digits else 0.0
-    return (_FAMILY_RANK[family], version)
-
-
-def _ladder_index(model_id: str) -> Optional[int]:
-    """Position of ``model_id`` in ``_ANTHROPIC_LADDER``, exact or nearest-match."""
-    bare = _normalize_anthropic_model(model_id)
-    for i, candidate in enumerate(_ANTHROPIC_LADDER):
-        if _normalize_anthropic_model(candidate) == bare:
-            return i
-
-    parsed = _model_family_and_version(model_id)
-    if parsed is None:
-        return None
-    # Nearest ladder entry by (family_rank, version) distance; ties favor the
-    # lower/cheaper index so an unfamiliar model doesn't over-escalate.
-    best_i, best_distance = None, None
-    for i, candidate in enumerate(_ANTHROPIC_LADDER):
-        lp = _model_family_and_version(candidate)
-        if lp is None:
-            continue
-        distance = abs(lp[0] - parsed[0]) * 100 + abs(lp[1] - parsed[1])
-        if best_distance is None or distance < best_distance:
-            best_i, best_distance = i, distance
-    return best_i
 
 
 def _anthropic_tier_model(tier: ModelTier, anchor_model: Optional[str]) -> Optional[str]:
     """Resolve a tier to a model, relative to the cluster's own chosen model.
 
-    BALANCED always returns the anchor verbatim (never substitute the user's
-    own pick). FAST/STRONG step one rung down/up the ladder from the anchor's
-    position, clamped at the ladder's ends so an already-cheapest or already-
-    strongest anchor doesn't get a pointless "escalation"/"downgrade" that
-    doesn't actually change anything. Falls back to the fixed defaults only
-    when there's no anchor or the anchor isn't recognized at all.
+    The ladder is model *lines* (haiku < sonnet < opus < fable), not versions.
+    BALANCED returns the anchor verbatim: the cluster's own pick is never
+    swapped, except for retirement, which ``_finalize`` handles. FAST and
+    STRONG move one line down or up and take that line's pinned model from
+    ``model_catalog.ROUTED_MODELS``.
+
+    Versions used to be rungs. ``claude-sonnet-4-5`` sat between Haiku and
+    Sonnet 5, so after 2026-11-30 a Sonnet 5 anchor's FAST tier was a retired
+    model. A move between lines lands only on a model the catalog pins, and
+    the catalog's tests keep every pinned model served.
+
+    Clamping: a Haiku anchor is its own FAST tier, and an anchor at or above
+    ``ESCALATION_CEILING`` is its own STRONG tier, so escalation never reaches
+    Fable unless the cluster chose it. With no anchor, or one the catalog
+    can't place on a line, each tier takes its line's pinned model.
     """
     if not anchor_model:
-        return _ANTHROPIC_TIER_DEFAULTS.get(tier)
-
+        return model_catalog.routed_model(_TIER_LINE[tier])
     if tier == ModelTier.BALANCED:
         return anchor_model
 
-    idx = _ladder_index(anchor_model)
-    if idx is None:
-        return _ANTHROPIC_TIER_DEFAULTS.get(tier)
+    line = model_catalog.line_of(anchor_model)
+    if line is None:
+        return model_catalog.routed_model(_TIER_LINE[tier])
 
+    lines = model_catalog.LINES
+    i = lines.index(line)
     if tier == ModelTier.STRONG:
-        return _ANTHROPIC_LADDER[min(idx + 1, len(_ANTHROPIC_LADDER) - 1)]
-    return _ANTHROPIC_LADDER[max(idx - 1, 0)]
+        if i >= lines.index(model_catalog.ESCALATION_CEILING):
+            return anchor_model
+        return model_catalog.routed_model(lines[i + 1])
+    if i == 0:
+        return anchor_model
+    return model_catalog.routed_model(lines[i - 1])
+
+
+def _provider_default_model(provider: str) -> Optional[str]:
+    """The model a provider builds when a decision names none."""
+    if provider != "anthropic":
+        return None
+    from .constants import SREConstants
+
+    return SREConstants.model.anthropic_model
+
+
+def _finalize(decision: RoutingDecision) -> RoutingDecision:
+    """Apply the model catalog to a decision before anything is built from it.
+
+    A tier choice can't see two facts about the model it lands on. Is it
+    still served? A retired model, whether the decision names it or it is the
+    provider default the decision falls back to, is swapped for Anthropic's
+    recommended replacement, and ``reason`` says so. Does it accept sampling
+    parameters? From Claude 4.7 on, only the default temperature is accepted,
+    and API version 2026-10-21 rejects the parameter outright, so the decision
+    carries ``temperature=None`` and no backend sends one.
+    """
+    model = decision.model_id or _provider_default_model(decision.provider)
+    if not model:
+        return decision
+    resolution = model_catalog.resolve(model)
+    if resolution.replaced:
+        decision.model_id = resolution.model_id
+        decision.reason += f" (retired {resolution.replaced} → {resolution.model_id})"
+    if decision.temperature is not None and not model_catalog.accepts_sampling_params(
+        resolution.model_id
+    ):
+        decision.temperature = None
+    return decision
 
 
 def _default_provider() -> str:
@@ -366,9 +371,10 @@ def select_model(
         router_enabled: Per-cluster override for whether routing is active;
             defaults to the ``MODEL_ROUTER_ENABLED`` env var when ``None``.
         anchor_model: The cluster's own chosen model (e.g. from Settings). When
-            given, FAST/STRONG tiers resolve to one rung below/above this model
-            on the Anthropic ladder instead of a fixed absolute model — see
-            ``_anthropic_tier_model``.
+            given, FAST/STRONG tiers resolve to the pinned model one line
+            below/above this model's line instead of a fixed absolute model —
+            see ``_anthropic_tier_model``. With the router disabled, every call
+            uses it.
 
     Returns:
         A :class:`RoutingDecision` (check ``.blocked`` before using).
@@ -397,17 +403,22 @@ def select_model(
             reason="blocked: budget exhausted",
         )
 
-    # Router off → everything on the BALANCED tier with the base provider. This
-    # reproduces the pre-router single-model behavior.
+    # Router off → everything on the BALANCED tier with the base provider: one
+    # model for every call. That model is the cluster's own choice when it has
+    # one, and the provider default otherwise.
     if not _router_enabled(router_enabled):
-        return RoutingDecision(
+        return _finalize(RoutingDecision(
             task_type=task_type,
             tier=ModelTier.BALANCED,
             provider=base_provider,
             temperature=_TIER_TEMPERATURE[ModelTier.BALANCED],
-            model_id=None,
-            reason="Model router disabled (MODEL_ROUTER_ENABLED=false); using base provider default.",
-        )
+            model_id=anchor_model or None,
+            reason=(
+                f"Model router disabled; every call uses the cluster model {anchor_model}."
+                if anchor_model
+                else "Model router disabled (MODEL_ROUTER_ENABLED=false); using base provider default."
+            ),
+        ))
 
     tier = active_policy.get(task_type, ModelTier.BALANCED)
 
@@ -437,14 +448,14 @@ def select_model(
     if model_override:
         reason += f" (model={model_override})"
 
-    return RoutingDecision(
+    return _finalize(RoutingDecision(
         task_type=task_type,
         tier=tier,
         provider=tier_provider,
         temperature=_TIER_TEMPERATURE[tier],
         model_id=model_override,
         reason=reason,
-    )
+    ))
 
 
 def route_llm(
@@ -470,6 +481,8 @@ def route_llm(
     Returns:
         An LLM instance, exactly as ``create_llm_with_error_handling`` would.
     """
+    if anchor_model is None:
+        anchor_model = _current_anchor_model.get()
     decision = select_model(
         task_type,
         complexity=complexity,
@@ -533,6 +546,7 @@ def route_llm(
     from .llm_utils import create_llm_with_error_handling, create_llm_with_fallback
 
     llm_kwargs = dict(kwargs)
+    # Set even when None, so get_model_config's default doesn't fill it in.
     llm_kwargs.setdefault("temperature", decision.temperature)
     if decision.model_id:
         llm_kwargs["model_id"] = decision.model_id
@@ -578,7 +592,8 @@ def prompt_cache_ttl() -> str:
 
     Defaults to 5m, and the default is load-bearing. Anthropic charges 1.25x
     the base input rate to write a 5m entry and 2x for a 1h one, while a read
-    costs 0.2x either way — so a longer TTL buys nothing but a more expensive
+    costs the same either way (0.1x, less on the 5.5 models and Fable), so a
+    longer TTL buys nothing but a more expensive
     write unless entries actually survive to be read an hour later. Nothing
     here does: a ReAct loop rewrites its prefix every few seconds.
 

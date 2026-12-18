@@ -69,8 +69,8 @@ secrets:
 # ── Model provider ────────────────────────────────────────────────────────────
 # Anthropic only: `sre_agent.provider_config` refuses every other value before
 # the API starts, so any other setting here is a CrashLoopBackOff, not a choice.
-# Keep anthropicModel on the router's ladder (haiku-4-5, sonnet-4-5, sonnet-5,
-# opus-5) or per-tier escalation falls back to fixed defaults.
+# Keep anthropicModel in src/sre_agent/model_catalog.py. A retired id is
+# replaced by its successor; CI fails while a shipped one is near retirement.
 llm:
   provider: "anthropic"
   anthropicModel: "claude-sonnet-5"

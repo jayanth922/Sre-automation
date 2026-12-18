@@ -185,10 +185,18 @@ def worst_case_micros(
     Input is priced at the dearest way an input token can be billed: the base
     rate or a cache write, whichever is higher (a 1h write is 2x base). Output
     is ``max_output_tokens``, the ceiling the request itself sets.
+
+    ``input_tokens`` is a local ``cl100k_base`` count, which tracks Claude's
+    older tokenizer. Claude 4.7 and later spend about 1.35x the tokens on the
+    same text, so the count is scaled by ``model_catalog.input_token_ratio``.
+    Without it, a call to Sonnet 5 or Opus 5 could cost more than its
+    reservation, the one thing a reservation must never allow.
     """
     try:
+        from . import model_catalog
         from .model_accounting import _price_table_entry
     except ImportError:
+        from sre_agent import model_catalog
         from sre_agent.model_accounting import _price_table_entry
 
     entry = _price_table_entry(model)
@@ -215,13 +223,17 @@ def worst_case_micros(
         priced_by = "fallback"
         input_rate = _rate_env(FALLBACK_INPUT_ENV, DEFAULT_FALLBACK_INPUT_USD_PER_MTOK) / 1e6
         output_rate = _rate_env(FALLBACK_OUTPUT_ENV, DEFAULT_FALLBACK_OUTPUT_USD_PER_MTOK) / 1e6
-    input_tokens = max(0, int(input_tokens))
+    counted_input_tokens = max(0, int(input_tokens))
+    tokenizer_ratio = model_catalog.input_token_ratio(model)
+    input_tokens = math.ceil(counted_input_tokens * tokenizer_ratio)
     max_output_tokens = max(0, int(max_output_tokens))
     cost = input_tokens * input_rate + max_output_tokens * output_rate
     micros = max(1, _usd_to_micros(cost))
     return micros, {
         "model": model,
         "input_tokens": input_tokens,
+        "counted_input_tokens": counted_input_tokens,
+        "tokenizer_ratio": tokenizer_ratio,
         "max_output_tokens": max_output_tokens,
         "input_rate": input_rate,
         "output_rate": output_rate,

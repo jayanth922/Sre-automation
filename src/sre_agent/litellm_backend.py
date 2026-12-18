@@ -79,26 +79,32 @@ def tier_litellm_model(
     return None
 
 
-# Models that reject any temperature other than a fixed value (e.g. Anthropic's
-# extended-thinking-only models, which require temperature=1). Keyed by the
-# model's bare name (no provider prefix) so it matches regardless of how the
-# caller qualified it (``claude-opus-5`` or ``anthropic/claude-opus-5``).
-_FIXED_TEMPERATURE: dict[str, float] = {
-    "claude-opus-5": 1.0,
-    "claude-sonnet-5": 1.0,
-}
+def _model_catalog():
+    try:
+        from . import model_catalog
+    except ImportError:  # direct-file unit-test loading has no package context
+        from sre_agent import model_catalog
+    return model_catalog
 
 
 def _resolve_temperature(model: str, temperature: Optional[float]) -> Optional[float]:
-    bare_model = model.rsplit("/", 1)[-1]
-    fixed = _FIXED_TEMPERATURE.get(bare_model)
-    if fixed is not None and temperature != fixed:
-        logger.info(
-            f"ModelRouter: {bare_model} only supports temperature={fixed}; "
-            f"overriding requested temperature={temperature}"
-        )
-        return fixed
-    return temperature
+    """The temperature to send ``model``: None when it accepts only its default.
+
+    Claude 4.7 and later reject a non-default temperature, and API version
+    2026-10-21 rejects the parameter at all, so omitting it is the one choice
+    that works everywhere. Decided here as well as in the router because an
+    explicit ``MODEL_ROUTER_<TIER>_LITELLM_MODEL`` never passes through the
+    router's decision. This replaced a two-entry table that forced 1.0 on
+    Opus 5 and Sonnet 5 and sent the router's value to every other model,
+    including the 5.5 models that reject it.
+    """
+    if temperature is None or _model_catalog().accepts_sampling_params(model):
+        return temperature
+    logger.info(
+        f"ModelRouter: {model} accepts only its default temperature; "
+        f"not sending temperature={temperature}"
+    )
+    return None
 
 
 def build_litellm_llm(
@@ -129,6 +135,7 @@ def build_litellm_llm(
     # no package-relative imports at module scope.
     from .llm_retry import llm_max_retries
 
+    model = _model_catalog().resolve(model).model_id
     temperature = _resolve_temperature(model, temperature)
     kwargs: dict = {"model": model}
     # ChatLiteLLM exposes no retry field of its own, so the setting travels via

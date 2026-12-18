@@ -111,6 +111,20 @@ def test_a_provider_qualified_name_prices_the_same():
     )
 
 
+def test_a_current_generation_model_is_reserved_at_its_own_tokenizer():
+    """Claude 4.7+ spends ~1.35x the tokens cl100k_base counts for the same
+    text. Unscaled, a Sonnet 5 call could cost more than its reservation."""
+    micros, pricing = spend_guard.worst_case_micros("claude-sonnet-5", 1000, 500)
+    assert pricing["counted_input_tokens"] == 1000
+    assert pricing["tokenizer_ratio"] == 1.35
+    assert pricing["input_tokens"] == 1350
+    assert micros == round(
+        (1350 * pricing["input_rate"] + 500 * pricing["output_rate"]) * 1e6
+    )
+    # The older tokenizer is counted as is.
+    assert spend_guard.worst_case_micros(MODEL, 1000, 500)[1]["input_tokens"] == 1000
+
+
 def test_an_unpriced_model_is_reserved_as_the_dearest_tier(monkeypatch):
     monkeypatch.delenv(spend_guard.FALLBACK_INPUT_ENV, raising=False)
     monkeypatch.delenv(spend_guard.FALLBACK_OUTPUT_ENV, raising=False)
