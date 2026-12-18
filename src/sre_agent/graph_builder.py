@@ -146,9 +146,11 @@ async def _rollback_binding_node(
         # Never fall through with the planner's own parameters: a binding the
         # model wrote is not evidence. Unbind every rollback instead.
         logger.exception("Rollback binding failed; every rollback stays unbound")
+        # Python unbinds `exc` when the except block ends; keep the message.
+        reason = str(exc)
 
         async def _unavailable(tool_name: str, args: Dict[str, Any]) -> Any:
-            raise RuntimeError(f"rollback binding failed: {exc}")
+            raise RuntimeError(f"rollback binding failed: {reason}")
 
         return await bind_rollbacks(state, execution_context, tool_caller=_unavailable)
 
