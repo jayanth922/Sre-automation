@@ -27,6 +27,7 @@ try:
     from sre_agent.agent_state import AlertContext, RemediationAction, RemediationPlan
     from sre_agent.graph_builder import _act_gate_node
     from sre_agent.rollback_binding import bind_rollbacks
+    from sre_agent.write_preconditions import bind_preconditions
     from sre_agent.incident_status import compute_incident_status
 except Exception as exc:  # pragma: no cover
     pytest.skip(f"runtime stack unavailable: {exc}", allow_module_level=True)
@@ -112,8 +113,18 @@ def test_alert_to_oracle_autonomous_path_can_resolve(monkeypatch):
         },
         annotations={},
     )
+    async def live_template(tool, args):
+        # inventory-service's settled template, as the executor reports it.
+        assert (tool, args) == ("get_rollout_state", {"name": "inventory-service", "namespace": "demo-app"})
+        return {"status": "OK", "paused": False, "current_template_hash": "ccc333",
+                "current_revision": 4, "current_images": {"inventory-service": "inventory:v4"}}
+
     state = _state(_plan("restart", "inventory-service"), alert)
     state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
+    # Every write is bound to the state it was judged on before the gate; an
+    # unbound restart is blocked, so the autonomous path needs the graph's binding.
+    state.update(asyncio.run(bind_preconditions(state, tool_caller=live_template)))
+    assert state["remediation_plan"].actions[0].parameters["precondition"]["expected_template_hash"] == "ccc333"
     report = asyncio.run(
         _act_gate_node(state)
     )["metadata"]["act_report"]
