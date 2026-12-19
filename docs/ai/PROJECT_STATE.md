@@ -10,7 +10,8 @@ control writes, approvals, status transitions and operator-facing claims.
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
 images are done (pushed stack). 4 Act 1 rehearsal: rehearsal 4 RESOLVED on
-`ad53779`. Open: 7 judge calibration, replay evals gating CI.
+`ad53779`. Open: 7 judge calibration, replay evals gating CI, and
+deploying `8518aeb` (three diagnosis fixes, offline only).
 Standing rule: batch every open fix, verify offline, then spend.
 
 ## Current architecture and invariants
@@ -25,8 +26,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - An applied write moves the incident to `remediation_in_progress` inside
   the gateway's incident lock; an alert that clears then is evidence for
   verification, not an external close (`alert_resolution.py`).
-- `SCOPED_TIME_ARGUMENTS` (`namespace_scope.py`) marks the time arguments the
-  scope check needs as required in the model's tool schema.
+- `SCOPED_TIME_ARGUMENTS` (`namespace_scope.py`) makes scoped time arguments
+  required in the tool schema.
 - **Spend rails** (`spend_guard.py`): reserve the worst case against Redis
   ledgers ($3 incident, $20 day); Redis down → refuse. Kill switch:
   `uv run python -m sre_agent.spend_guard halt --reason R|resume|status`.
@@ -44,36 +45,31 @@ Standing rule: batch every open fix, verify offline, then spend.
 ## Completed or verified work
 - Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
-- Rehearsal 2 (`e034136`): RESOLVED, $1.357.
-- Rehearsal 3 (`4408514`): UNRESOLVED, $1.478; its bugs fixed in `0b13dc3`.
+- Rehearsals 2 (`e034136`) RESOLVED $1.357; 3 (`4408514`) UNRESOLVED $1.478.
 - **Rehearsal 4, 2026-12-19 (`ad53779`): RESOLVED.** Incident `24343f38`:
-  oracle VERIFIED_RECOVERED, MTTR 968 s, $0.990 (34 calls), manifest
-  comparable, 11 images pinned by digest. Harness approval, n=1. The bound
-  rollback (rev 9→8) ran at 09:58:38Z; error ratio 0.61→0.0, alert cleared
-  10:04:00Z, verification RESOLVED, all before the 10:04:34Z teardown (its
-  "Marked resolved by a human" row is the bench). The judge grade reads
-  INCOMPLETE by design (no calibrated judge).
-- Rehearsal 4's free bugs, fixed in `712941a` (deployed, no paid run yet):
-  our own clear ran the external-clear side effects; refused `get_metric`/`list_commits` calls without time cost
-  turns; refusals logged as "Real tool failure"; `affected_services` evidence
-  recorded twice.
+  oracle VERIFIED_RECOVERED, MTTR 968 s, $0.990, manifest comparable, 11
+  images pinned by digest. Harness approval, n=1. Bound rollback rev 9→8;
+  error ratio 0.61→0.0.
+- **`8518aeb` (offline only) fixes 3 repeated diagnosis mistakes.**
+  (1) Onset: Loki results carry `first_match_in_window` (an oldest-first
+  lookup when the limit cut the result) and a note.
+  (2) Saturation: `get_golden_signals` reads cAdvisor, then process metrics,
+  plus KSM limits, and says `measured: false`; every empty Prometheus result
+  is marked `no_data`. (3) Threshold: new `get_alert_rule` tool; the rule
+  reaches every specialist and the reflector as the `alert_rule` annotation.
+  Prompt hashes changed, so run 5 can't compare prompts with run 4.
 - 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
-- `712941a` is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
-  spend HALTED. Deploy with `cs_sync_deploy.sh <sha>`: it also syncs the
-  benchmark's checkout.
+- `712941a` (rehearsal 4's free bugs) is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
+  spend HALTED. `cs_sync_deploy.sh <sha>` deploys and syncs the bench.
 
 ## Active problem
-- Every resolved run teaches the agent its answer (Notion `RB-AUTO-*` page,
-  skill, incident memory, indexed runbook). Rehearsal 4's were backed up to
-  the main checkout's `reports/learned-backup-20261219-rehearsal4/` and
-  deleted. Clear them, with approval, after every run.
-- PR #62 (draft): the release-evaluation contract blocks by design (needs
-  ≥80 paid eval pairs).
+- Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
+  memory, indexed runbook): back up and clear, with approval, after each run
+  (rehearsal 4's: main checkout `reports/learned-backup-20261219-rehearsal4/`).
+- PR #62 (draft): the release-evaluation contract blocks by design.
 - Judge calibration: 5 real cases in the main checkout's
-  `reports/judge-calibration-20261219-5cases/` (same blind key as the 3-case
-  set, ids kept). AI drafts for all 5 (rehearsal 3 `case-c771b724`: chain
-  PASS; others FAIL/FAIL). The gate needs 2 people (not `ai-`) on ≥20 real
-  cases. Raw evidence: `reports/rehearsal-evidence-20261219/`.
+  `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
+  gate needs 2 people (not `ai-`) on ≥20 real cases.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -85,10 +81,10 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite in CI's env: 3352 passed, 6 skipped (`uv sync --frozen --python
+- Full suite in CI's env at `8518aeb`: 3384 passed, 6 skipped (`uv sync --frozen --python
   3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- CI: 2 checks fail by design (Quality gate, Release evaluation contract).
+- CI: Quality gate and Release evaluation contract fail by design.
 
 ## Known blockers or risks
 - No paid run without pricing and approval. ≈$21.75 spent.
@@ -98,9 +94,13 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - Gap: no tool reads rollout history.
+- Unverified live (k3s was down on the Codespace): process metrics under
+  `job="<svc>"` and `/api/v1/rules`. A Service target samples one replica
+  per scrape. Edge MCP fixes ship only in CI-built images.
 
 ## Next bounded task
-1. A further paid run is optional (≈$1–1.5, $3 cap) and needs new approval.
-2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs
-   needed.
-Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
+1. With approval: push `action-preconditions`, wait for CI images, bring
+   k3s up (`rehearsal_setup.sh`), deploy, then check `get_golden_signals`
+   and `get_alert_rule` live at $0.
+2. Then price a paid run (≈$1–1.5, $3 cap); it needs new approval.
+3. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
