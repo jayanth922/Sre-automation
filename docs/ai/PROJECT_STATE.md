@@ -11,7 +11,8 @@ control writes, approvals, status transitions and operator-facing claims.
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
 images are done (pushed stack). 4 Act 1 rehearsal: rehearsals 4 (`ad53779`)
 and 5 (`e5eecf2`) recovered. Open: 7 judge calibration, replay evals gating
-CI, and deploying `f9329dc` (rehearsal 5's three free bugs, local only).
+CI, and paid run 6 of `853d473` (rehearsal 5's three free bugs fixed,
+deployed, checked live at $0).
 Rule: batch every open fix, verify offline, then spend.
 
 ## Current architecture and invariants
@@ -52,15 +53,15 @@ Rule: batch every open fix, verify offline, then spend.
   the bench closed it. Harness approval, n=1. All three `8518aeb` fixes
   worked live, but one lane hit its 120 s limit and its digest lost the
   measured saturation.
-- **`f9329dc` fixes rehearsal 5's three free bugs** (offline only):
+- **`f9329dc` fixes rehearsal 5's three free bugs** (deployed in `853d473`):
   (1) `get_golden_signals` leads with a `summary` key naming every reading,
   and a digest cut says it is a cut, not absence. (2) The bench approval
   runs as a task, so the oracle keeps polling (it was blind for 5 min,
   which inflated MTTR). (3) `mark-resolved` takes `closed_by`; the harness
   close is a system event, "Closed by the benchmark harness".
 - 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
-- `e5eecf2` (CI images, 10 signed digests) is deployed on Codespace
-  `sentinel-rehearsal-r6479vgrgj6254pj`, spend HALTED.
+- `853d473` (CI images, 10 signed digests) is deployed on Codespace
+  `sentinel-rehearsal-r6479vgrgj6254pj`, spend HALTED, preflight PASS.
   `codespace_boot.sh` restarts k3s after a resume; `cs_sync_deploy.sh <sha>`
   deploys.
 
@@ -68,7 +69,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
   memory, indexed runbook): back up and clear, with approval, after each run
   (rehearsal 4's: main checkout `reports/learned-backup-20261219-rehearsal4/`).
-  Rehearsal 5's are not cleared yet.
+  Rehearsal 5's: `reports/learned-backup-20261219-rehearsal5/`.
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
   gate needs 2 people (not `ai-`) on ≥20 real cases.
@@ -99,7 +100,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push `97ca829`..`f9329dc`, back up and clear rehearsal
-   5's learned items, then CI images → `release.py resolve` →
-   `cs_sync_deploy.sh f9329dc` → $0 preflight. Price run 6 before asking.
+1. Paid run 6 of `853d473` (≈$1.0–1.7; caps $3 incident, $20 day): the
+   user approves `cs_launch.sh`; then read results, clear learned items.
 2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
