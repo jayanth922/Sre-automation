@@ -16,6 +16,8 @@ export default function AnalyticsPage() {
   const [err, setErr] = useState(false)
   const [recs, setRecs] = useState<Recommendations | null>(null)
   const [recsLoading, setRecsLoading] = useState(true)
+  const [generating, setGenerating] = useState(false)
+  const [recsErr, setRecsErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
   const lastSeen = useRef(received)
 
@@ -35,16 +37,29 @@ export default function AnalyticsPage() {
 
   const load = useCallback(async () => {
     await reloadAnalytics()
-    // Recommendations are an LLM call — load once, not on every live event.
+    // Reading is free; only the button below pays for a model call.
     try {
       const { data } = await api.get<Recommendations>(`/clusters/${id}/recommendations`)
       setRecs(data)
     } catch {
-      /* recommendations are best-effort (LLM) */
+      setRecsErr(true)
     } finally {
       setRecsLoading(false)
     }
   }, [id, reloadAnalytics])
+
+  const generate = useCallback(async () => {
+    setGenerating(true)
+    setRecsErr(false)
+    try {
+      const { data } = await api.post<Recommendations>(`/clusters/${id}/recommendations`)
+      setRecs(data)
+    } catch {
+      setRecsErr(true)
+    } finally {
+      setGenerating(false)
+    }
+  }, [id])
 
   useEffect(() => {
     load()
@@ -151,14 +166,23 @@ export default function AnalyticsPage() {
               )}
 
               <SectionTitle title="Recommendations" meta="AI · reliability advice" />
-              {recsLoading ? (
+              {recsLoading || generating ? (
                 <Spinner />
-              ) : !recs ? (
-                <Empty>Recommendations unavailable.</Empty>
-              ) : (
+              ) : recs?.recommendations ? (
                 <div className="sx-card" style={{ whiteSpace: "pre-wrap", fontSize: 12.5, lineHeight: 1.7, color: "var(--ink)" }}>
                   {recs.recommendations}
                 </div>
+              ) : (
+                <>
+                  <Empty>
+                    {recsErr
+                      ? "Couldn’t get recommendations — try again."
+                      : recs?.unavailable ?? "Written by a model from the last 30 days of incidents. Each request uses model spend."}
+                  </Empty>
+                  <button type="button" className="sx-btn primary" onClick={generate}>
+                    Generate recommendations
+                  </button>
+                </>
               )}
             </div>
           </div>

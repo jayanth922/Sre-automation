@@ -125,9 +125,11 @@ export interface Analytics {
 
 export interface Recommendations {
   cluster_name: string
-  recommendations: string
+  recommendations: string | null
+  /** Why a request for advice produced none, e.g. model spending is paused. */
+  unavailable: string | null
   stats: { total: number; mttr_minutes: number; resolution_rate: number }
-  generated_at: string
+  generated_at: string | null
 }
 
 export interface NLQueryResult {

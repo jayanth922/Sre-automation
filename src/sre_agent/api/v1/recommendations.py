@@ -1,7 +1,7 @@
 """Per-cluster AI recommendations based on incident history."""
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import database, models
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
+from sre_agent.spend_guard import DAILY_CAP, HALTED, INCIDENT_CAP, SpendRefused
 
 router = APIRouter(
     prefix="/clusters",
@@ -46,13 +47,22 @@ async def _generate_recommendations(summary: Dict[str, Any]) -> str:
     return response.content
 
 
-@router.get("/{cluster_id}/recommendations")
-async def get_cluster_recommendations(
+def _refusal_message(refusal: SpendRefused) -> str:
+    """Why there is no advice. The caps and totals are the host's, not a tenant's."""
+    if refusal.reason == HALTED:
+        return "Model spending is paused, so recommendations can't be generated right now."
+    if refusal.reason in {DAILY_CAP, INCIDENT_CAP}:
+        return "The model spending limit is reached, so recommendations can't be generated right now."
+    return "Model spending couldn't be checked, so recommendations can't be generated right now."
+
+
+async def _recommendations_response(
     cluster_id: uuid.UUID,
-    user: models.User = Depends(get_current_user_and_org),
-    db: AsyncSession = Depends(database.get_db),
+    user: models.User,
+    db: AsyncSession,
+    *,
+    generate: bool,
 ) -> Dict[str, Any]:
-    """AI-generated reliability recommendations based on 30-day incident history."""
     cluster = await db.get(models.Cluster, cluster_id)
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")
@@ -81,8 +91,19 @@ async def get_cluster_recommendations(
         return {
             "cluster_name": cluster.name,
             "recommendations": "No incidents in the last 30 days. System appears healthy — maintain current practices.",
+            "unavailable": None,
             "stats": {"total": 0, "mttr_minutes": 0, "resolution_rate": 0.0},
             "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    stats = {"total": total, "mttr_minutes": mttr, "resolution_rate": rate}
+    if not generate:
+        return {
+            "cluster_name": cluster.name,
+            "recommendations": None,
+            "unavailable": None,
+            "stats": stats,
+            "generated_at": None,
         }
 
     top_rows = (await db.execute(
@@ -110,11 +131,39 @@ async def get_cluster_recommendations(
         "severity": [{"severity": r.severity.capitalize(), "count": r.count} for r in sev_rows],
     }
 
-    recommendations = await _generate_recommendations(summary)
+    recommendations: Optional[str] = None
+    unavailable: Optional[str] = None
+    try:
+        recommendations = await _generate_recommendations(summary)
+    except SpendRefused as refusal:
+        unavailable = _refusal_message(refusal)
 
     return {
         "cluster_name": cluster.name,
         "recommendations": recommendations,
-        "stats": {"total": total, "mttr_minutes": mttr, "resolution_rate": rate},
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "unavailable": unavailable,
+        "stats": stats,
+        "generated_at": (
+            datetime.now(timezone.utc).isoformat() if recommendations else None
+        ),
     }
+
+
+@router.get("/{cluster_id}/recommendations")
+async def get_cluster_recommendations(
+    cluster_id: uuid.UUID,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """The 30-day figures advice would be based on. Never calls a model."""
+    return await _recommendations_response(cluster_id, user, db, generate=False)
+
+
+@router.post("/{cluster_id}/recommendations")
+async def generate_cluster_recommendations(
+    cluster_id: uuid.UUID,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """Reliability advice written by a model from 30 days of incidents. Costs money."""
+    return await _recommendations_response(cluster_id, user, db, generate=True)
