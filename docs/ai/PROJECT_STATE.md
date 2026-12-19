@@ -50,10 +50,11 @@ Standing rule: batch every open fix, verify offline, then spend.
   approval, manifest comparable, 10 images pinned, spend ledger $1.357 (trial
   record $1.354: the gap is fixed in `03945a4`). First live bound write. n=1.
 - Its 12 free bugs are fixed in `b3cd45d`..`849304e`, with tests.
-- Runbooks: 9 pages in Notion, loaded by `create_runbook_library.py` (safe to
-  re-run). `cs_launch.sh --preflight` is the $0 check.
-- `e034136` is deployed; the fix batch is not. Deploy with `cs_sync_deploy.sh
-  <sha>`: it also syncs the checkout the benchmark runs from.
+- Runbooks: 9 Notion pages, loaded by `create_runbook_library.py`.
+  `cs_launch.sh --preflight` is the $0 check.
+- `311a37d` (with the fixes) is deployed; $0 live checks pass: preflight, GitHub
+  tools, recommendations. Deploy with `cs_sync_deploy.sh <sha>`: it also
+  syncs the checkout the benchmark runs from.
 
 ## Active problem
 - **Rehearsal 2 taught the agent its answer**: a Notion page
@@ -84,7 +85,7 @@ Standing rule: batch every open fix, verify offline, then spend.
   `uv sync --frozen --python 3.12 --extra dev --extra temporal --extra
   anthropic`; without the extras 8 tests fail.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- `release.py resolve e034136… --out <file>` → 10 images pinned and verified.
+- CI on `311a37d`: 27 pass, 2 fail by design. `release.py resolve` → 10 images.
 
 ## Known blockers or risks
 - Budget: no paid run without explicit approval; price first. ≈$19.28 spent.
@@ -96,8 +97,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-1. User decides on the learned data; then deploy the fix batch (free) and run
-   the $0 preflight. A paid run needs a price (≈$1.36) and a new approval; watch
-   spend past exit.
+1. User decides on the learned data. A paid run needs a price (≈$1.36) and a new
+   approval; watch spend past exit. Next batch: recommendations API returns
+   `mttr_minutes` as text.
 2. Two labellers fill `label-sheet.html`; join and run `grader_calibration.py`.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
