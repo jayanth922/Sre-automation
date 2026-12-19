@@ -450,6 +450,74 @@ def _sandbox_params_ready(
 _EXECUTED_STATUSES = {"EXECUTED", "OK", "SUCCESS"}
 
 
+async def _publish_run_runbook(
+    state: Any,
+    report: Any,
+    report_payload: Dict[str, Any],
+    *,
+    eligibility: Optional[Dict[str, Any]],
+    human_approved: bool,
+    skill_id: Any = None,
+    execution_context: Any = None,
+) -> None:
+    """Write this run up as a draft runbook, and note where in the report.
+
+    Only a verified recovery becomes a successful exemplar. A blocked, dry-run,
+    failed or unknown outcome may leave a negative postmortem marked as such,
+    never a successful runbook.
+    """
+    if not current_ablation().writes_learned_memory:
+        # A runbook is learned memory too: it is indexed for recall, and the
+        # page itself sits in the tenant's runbook database, where the next
+        # arm's runbook specialist would read this arm's answer.
+        logger.info("🧪 Ablation: learned-memory writes frozen — no runbook generated")
+        report_payload["generated_runbook"] = None
+        return
+
+    from .runbook_generator import input_from_act, write_runbook, write_runbook_generative
+
+    if eligibility is None:
+        from .verified_learning import assess_learning_eligibility
+
+        eligibility = assess_learning_eligibility(
+            act_report=report_payload,
+            verification_outcome=report_payload.get("verification"),
+            live_results=report_payload.get("live_results"),
+            executed=report_payload.get("executed"),
+            human_approved=human_approved,
+        ).to_dict()
+    rb_input = input_from_act(state, report, skill_id=skill_id)
+    if eligibility.get("eligible_for_success"):
+        rb_input.verification_status = "RESOLVED"
+        try:
+            from .model_router import TaskType, route_llm
+
+            rb_llm = route_llm(
+                TaskType.NARRATION,
+                provider=getattr(execution_context, "llm_provider", None),
+                use_fallback=False,
+                router_enabled=getattr(execution_context, "llm_router_enabled", None),
+            )
+            published = await write_runbook_generative(rb_input, rb_llm, execution_context)
+        except Exception:
+            published = await write_runbook(rb_input, execution_context)
+        report_payload["generated_runbook"] = published
+        if published:
+            logger.info(f"📝 ACT: generated verified runbook -> {published}")
+        return
+
+    rb_input.verification_status = str(eligibility.get("outcome_class") or "incomplete")
+    published = await write_runbook(rb_input, execution_context)
+    report_payload["generated_runbook"] = None
+    report_payload["negative_runbook"] = published
+    if published:
+        logger.info(
+            "📝 ACT: wrote negative runbook -> %s (%s)",
+            published,
+            eligibility.get("outcome_class"),
+        )
+
+
 def _promote_incident_memory(
     state: Any,
     report_payload: Dict[str, Any],
@@ -1059,53 +1127,16 @@ async def _act_gate_node(
             logger.warning(f"Incident memory promotion failed (non-fatal): {mem_err}")
             report_payload["stored_incident_memory"] = False
 
-        # Generative runbook: only promote verified recoveries as successful
-        # exemplars. Blocked/dry-run/failed/unknown outcomes may write a negative
-        # postmortem marked as such, never a successful runbook.
         try:
-            from .runbook_generator import input_from_act, write_runbook, write_runbook_generative
-            from .verified_learning import assess_learning_eligibility
-
-            if eligibility is None:
-                eligibility = assess_learning_eligibility(
-                    act_report=report_payload,
-                    verification_outcome=report_payload.get("verification"),
-                    live_results=report_payload.get("live_results"),
-                    executed=report_payload.get("executed"),
-                    human_approved=human_approved,
-                ).to_dict()
-            skill_id = (learning.get("recorded_skill") or {}).get("skill_id")
-            rb_input = input_from_act(state, report, skill_id=skill_id)
-            if eligibility.get("eligible_for_success"):
-                rb_input.verification_status = "RESOLVED"
-                try:
-                    from .model_router import TaskType, route_llm
-
-                    rb_llm = route_llm(
-                        TaskType.NARRATION,
-                        provider=getattr(execution_context, "llm_provider", None),
-                        use_fallback=False,
-                        router_enabled=getattr(execution_context, "llm_router_enabled", None),
-                    )
-                    published = await write_runbook_generative(rb_input, rb_llm, execution_context)
-                except Exception:
-                    published = await write_runbook(rb_input, execution_context)
-                report_payload["generated_runbook"] = published
-                if published:
-                    logger.info(f"📝 ACT: generated verified runbook -> {published}")
-            else:
-                rb_input.verification_status = str(
-                    eligibility.get("outcome_class") or "incomplete"
-                )
-                published = await write_runbook(rb_input, execution_context)
-                report_payload["generated_runbook"] = None
-                report_payload["negative_runbook"] = published
-                if published:
-                    logger.info(
-                        "📝 ACT: wrote negative runbook -> %s (%s)",
-                        published,
-                        eligibility.get("outcome_class"),
-                    )
+            await _publish_run_runbook(
+                state,
+                report,
+                report_payload,
+                eligibility=eligibility,
+                human_approved=human_approved,
+                skill_id=(learning.get("recorded_skill") or {}).get("skill_id"),
+                execution_context=execution_context,
+            )
         except Exception as rb_err:
             logger.warning(f"Runbook generation failed (non-fatal): {rb_err}")
 
@@ -1384,12 +1415,32 @@ def _validated_deeper_agents(recommended_agents: Any) -> List[str]:
     return selected
 
 
+def _agents_without_working_tools(metadata: Any) -> set[str]:
+    """Specialists whose every tool call failed the last time they ran.
+
+    A failed call has already been retried, so asking again minutes later buys
+    the same errors at a specialist's full price. One that got any answer at
+    all, or that never called a tool, is still worth another look.
+    """
+    budgets = (metadata or {}).get("specialist_turn_budgets") or {}
+    return {
+        name
+        for name, budget in budgets.items()
+        if isinstance(budget, dict) and budget.get("all_tools_failed")
+    }
+
+
 def _deeper_investigation_decision(
     analysis: ReflectorAnalysis,
     current_count: int,
     max_depth: int,
+    without_tools: Any = (),
 ) -> tuple[str, List[str]]:
-    selected = _validated_deeper_agents(analysis.recommended_agents)
+    selected = [
+        name
+        for name in _validated_deeper_agents(analysis.recommended_agents)
+        if name not in without_tools
+    ]
     if (
         analysis.requires_deeper_investigation
         and selected
@@ -1502,6 +1553,11 @@ def _make_investigation_swarm_node(
             name: list(items)
             for name, items in (state.get("thought_traces", {}) or {}).items()
         }
+        # Each specialist returns these merged into the state it was handed, so
+        # threading them through the loop keeps what this round measured, what
+        # failed in it and where its evidence is stored.
+        agent_tool_failures = dict(state.get("agent_tool_failures", {}) or {})
+        agents_invoked = list(state.get("agents_invoked", []) or [])
 
         for agent_name in selected:
             logger.info("🤖 %s: Starting deeper investigation", agent_name)
@@ -1522,20 +1578,31 @@ def _make_investigation_swarm_node(
                     f"As the {agent_name}, investigate: {investigation_query}"
                 ),
                 "thought_traces": traces,
+                "agent_tool_failures": agent_tool_failures,
+                "agents_invoked": agents_invoked,
+                "metadata": metadata,
             }
             try:
                 result = await agent_instances[agent_name](agent_state)
             except Exception as exc:
                 logger.error("❌ %s deeper investigation failed: %s", agent_name, exc)
                 agent_results[agent_name] = f"Error: {exc}"
+                agent_tool_failures[agent_name] = [
+                    {"tool": "agent_execution", "error": str(exc)}
+                ]
                 all_traces.update(traces)
                 continue
             if isinstance(result, dict):
                 agent_results.update(result.get("agent_results", {}))
                 all_traces.update(result.get("thought_traces", traces))
+                agent_tool_failures.update(result.get("agent_tool_failures") or {})
+                agents_invoked = list(result.get("agents_invoked") or agents_invoked)
+                metadata = {**metadata, **(result.get("metadata") or {})}
 
         return {
             "agent_results": agent_results,
+            "agent_tool_failures": agent_tool_failures,
+            "agents_invoked": agents_invoked,
             "ooda_phase": "ORIENT",
             "next": "reflector",
             "thought_traces": all_traces,
@@ -1881,11 +1948,18 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
         current_investigation_count = int(
             state.get("investigation_count", 0) or 0
         )
+        without_tools = _agents_without_working_tools(state.get("metadata"))
         next_node, deeper_agents = _deeper_investigation_decision(
             analysis,
             current_investigation_count,
             max_depth,
+            without_tools,
         )
+        if without_tools and analysis.requires_deeper_investigation:
+            logger.info(
+                "ReflectorNode: not re-asking %s; every tool call they made failed",
+                ", ".join(sorted(without_tools)),
+            )
         if next_node == "investigation_swarm":
             logger.info(
                 "🔄 ReflectorNode: Routing to %s for deeper investigation",

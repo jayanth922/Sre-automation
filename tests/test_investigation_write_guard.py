@@ -172,6 +172,17 @@ async def test_the_async_path_refuses_too():
     assert tool.called is False
 
 
+def test_only_an_actual_refusal_is_logged_as_a_warning(caplog):
+    """Every published tool is wrapped, whoever is bound to it, so wrapping one
+    is not a fault. It used to put eleven warnings in every healthy run."""
+    with caplog.at_level("WARNING"):
+        tool = wrap_tool_with_write_guard(FakeTool("create_revert_pr"))
+        assert caplog.records == []
+        with pytest.raises(ToolNotAuthorizedError):
+            tool.invoke({})
+    assert ["Refused create_revert_pr" in r.getMessage() for r in caplog.records] == [True]
+
+
 def test_dry_run_true_is_refused_as_well():
     """`dry_run=True` is the model's claim about its own call, and the model
     is what is being constrained. It can flip that argument as easily as it

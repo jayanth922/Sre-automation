@@ -567,6 +567,38 @@ def test_the_step_ceiling_is_recorded_as_its_own_cut_short_reason(
     assert budgets["cut_short"] == "recursion_limit"
 
 
+@pytest.mark.parametrize(
+    "statuses, all_failed",
+    [
+        (["error", "error"], True),
+        # One answer is enough to make another look worth paying for.
+        (["error", "success"], False),
+        (["success"], False),
+        # It never asked a tool, so nothing is known about whether they work.
+        ([], False),
+    ],
+)
+def test_a_lane_records_when_every_tool_call_it_made_failed(
+    monkeypatch, recursion_capped_lane, statuses, all_failed
+):
+    async def stream(payload, config=None):
+        for number, status in enumerate(statuses):
+            yield {
+                "tools": {
+                    "messages": [
+                        _tool_message(f"tool_{number}", "GitHub client not initialized", status=status)
+                    ]
+                }
+            }
+        yield {"model": {"messages": [_ai_message("Findings.")]}}
+
+    recursion_capped_lane.agent.astream = stream
+    result = _run_lane(recursion_capped_lane)
+
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is all_failed
+
+
 # --- the whole lane, through the timeout that started this ------------------
 
 

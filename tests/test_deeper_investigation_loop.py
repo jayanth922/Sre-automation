@@ -92,6 +92,129 @@ def test_deeper_investigation_reruns_only_the_reflectors_selected_agents():
     assert out["next"] == "reflector"
 
 
+def _budgets(**all_tools_failed):
+    return {
+        "specialist_turn_budgets": {
+            name: {"turns": 2, "all_tools_failed": failed}
+            for name, failed in all_tools_failed.items()
+        }
+    }
+
+
+def test_a_specialist_whose_tools_are_all_down_is_not_paid_for_twice():
+    """The second rehearsal re-dispatched a GitHub specialist that had no
+    working client, at full price, to collect the same errors again."""
+    dead = graph_builder._agents_without_working_tools(
+        _budgets(github_agent=True, kubernetes_agent=False)
+    )
+    assert dead == {"github_agent"}
+    assert graph_builder._deeper_investigation_decision(
+        _analysis(agents=["github", "kubernetes"]), 0, 1, dead
+    ) == ("investigation_swarm", ["kubernetes_agent"])
+    # Nobody left who can read anything: plan with what there is.
+    assert graph_builder._deeper_investigation_decision(
+        _analysis(agents=["github"]), 0, 1, dead
+    ) == ("planner", [])
+
+
+def test_a_specialist_with_no_record_of_failure_can_still_be_asked_again():
+    for metadata in (None, {}, {"specialist_turn_budgets": {"github_agent": {"turns": 1}}}):
+        assert graph_builder._agents_without_working_tools(metadata) == set()
+
+
+def test_the_second_round_keeps_everything_its_specialists_recorded():
+    """It used to merge only the findings, so that round's tool failures,
+    measured values and stored-evidence references never reached the planner."""
+
+    def agent(name, failures):
+        async def run(state):
+            metadata = state["metadata"]
+            return {
+                "agent_results": {**state["agent_results"], name: f"fresh {name}"},
+                "agent_tool_failures": {**state["agent_tool_failures"], name: failures},
+                "agents_invoked": state["agents_invoked"] + [name],
+                "metadata": {
+                    **metadata,
+                    "measured_evidence": {
+                        **metadata.get("measured_evidence", {}),
+                        name: "round two",
+                    },
+                    "evidence_artifact_refs": {
+                        **metadata.get("evidence_artifact_refs", {}),
+                        name: f"artifact-{name}",
+                    },
+                },
+            }
+
+        return run
+
+    node = graph_builder._make_investigation_swarm_node(
+        agent("kubernetes_agent", []),
+        agent("metrics_agent", []),
+        agent("logs_agent", [{"tool": "query_loki", "error": "timed out"}]),
+        agent("github_agent", []),
+    )
+    out = asyncio.run(
+        node(
+            {
+                "metadata": {
+                    "deeper_investigation_agents": ["kubernetes_agent", "logs_agent"],
+                    "measured_evidence": {
+                        "metrics_agent": "round one",
+                        "kubernetes_agent": "round one",
+                    },
+                    "evidence_artifact_refs": {"metrics_agent": "artifact-first"},
+                },
+                "reflector_analysis": _analysis(agents=["kubernetes", "logs"]),
+                "agent_results": {"metrics_agent": "original"},
+                "agent_tool_failures": {"logs_agent": [], "metrics_agent": []},
+                "agents_invoked": ["metrics_agent"],
+                "thought_traces": {},
+                "investigation_count": 0,
+                "current_query": "investigate checkout errors",
+            }
+        )
+    )
+
+    assert out["metadata"]["measured_evidence"] == {
+        "metrics_agent": "round one",
+        "kubernetes_agent": "round two",
+        "logs_agent": "round two",
+    }
+    assert set(out["metadata"]["evidence_artifact_refs"]) == {
+        "metrics_agent",
+        "kubernetes_agent",
+        "logs_agent",
+    }
+    assert out["agent_tool_failures"]["logs_agent"] == [
+        {"tool": "query_loki", "error": "timed out"}
+    ]
+    assert out["agents_invoked"] == ["metrics_agent", "kubernetes_agent", "logs_agent"]
+    assert out["metadata"]["investigation_complete"] is True
+
+
+def test_a_specialist_that_crashes_in_the_second_round_is_recorded_as_failed():
+    async def crash(_state):
+        raise RuntimeError("stream closed")
+
+    node = graph_builder._make_investigation_swarm_node(crash, crash, crash, crash)
+    out = asyncio.run(
+        node(
+            {
+                "metadata": {"deeper_investigation_agents": ["logs_agent"]},
+                "reflector_analysis": _analysis(agents=["logs"]),
+                "agent_results": {},
+                "thought_traces": {},
+                "investigation_count": 0,
+                "current_query": "q",
+            }
+        )
+    )
+    assert out["agent_tool_failures"] == {
+        "logs_agent": [{"tool": "agent_execution", "error": "stream closed"}]
+    }
+
+
 def test_reflector_emits_only_validated_checkpoint_safe_agent_names(monkeypatch):
     analysis = _analysis(agents=["prometheus", "planner", "logs-agent"])
 

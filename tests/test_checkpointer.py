@@ -4,6 +4,7 @@
 import importlib.util
 import asyncio
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -111,3 +112,72 @@ def test_agent_runtime_uses_configured_checkpointer():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_every_stored_model_survives_a_checkpoint_round_trip(monkeypatch):
+    """A type missing from the allowlist comes back as a plain dict, and the
+    run paused for approval resumes without its plan."""
+    pytest.importorskip("langgraph")
+    from langgraph.checkpoint.serde.event_hooks import register_serde_event_listener
+    from pydantic import BaseModel
+
+    from sre_agent import agent_state
+
+    models = [
+        value
+        for value in vars(agent_state).values()
+        if isinstance(value, type)
+        and issubclass(value, BaseModel)
+        and value.__module__ == agent_state.__name__
+    ]
+    assert {"AlertContext", "ReflectorAnalysis", "RemediationPlan", "RemediationAction"} <= {
+        model.__name__ for model in models
+    }
+    serde = checkpointer._memory_saver().serde
+    events = []
+    unregister = register_serde_event_listener(events.append)
+    try:
+        for model in models:
+            stored = serde.dumps_typed({"value": model.model_construct()})
+            assert type(serde.loads_typed(stored)["value"]) is model
+    finally:
+        unregister()
+    assert events == []
+
+
+@dataclass
+class _NotPartOfTheState:
+    value: str
+
+
+def test_a_type_nobody_listed_is_not_rebuilt():
+    pytest.importorskip("langgraph")
+    serde = checkpointer._memory_saver().serde
+    restored = serde.loads_typed(serde.dumps_typed(_NotPartOfTheState("x")))
+    assert not isinstance(restored, _NotPartOfTheState)
+
+
+def test_the_postgres_saver_is_given_the_same_serializer(monkeypatch):
+    aio = pytest.importorskip("langgraph.checkpoint.postgres.aio")
+    seen = {}
+
+    class _Saver:
+        async def setup(self):
+            return None
+
+    class _Context:
+        async def __aenter__(self):
+            return _Saver()
+
+    def from_conn_string(uri, *, serde=None):
+        seen["serde"] = serde
+        return _Context()
+
+    monkeypatch.setattr(aio.AsyncPostgresSaver, "from_conn_string", from_conn_string)
+    monkeypatch.setenv("CHECKPOINTER_POSTGRES_URI", "postgresql://unused")
+    asyncio.run(checkpointer._postgres_saver())
+
+    from sre_agent.agent_state import RemediationPlan
+
+    stored = seen["serde"].dumps_typed(RemediationPlan.model_construct(plan_id="p-1"))
+    assert seen["serde"].loads_typed(stored).plan_id == "p-1"

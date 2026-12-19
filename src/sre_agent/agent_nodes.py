@@ -801,6 +801,7 @@ class BaseAgentNode:
             # Counted across the retry too: a lane that never reaches a tool
             # has not investigated, however long its prose.
             tool_calls_made = 0
+            tool_results_received = 0
             try:
                 timeout_seconds = limits.specialist_timeout_seconds
                 # Stop *starting* a turn the clock cannot finish, instead of
@@ -817,6 +818,7 @@ class BaseAgentNode:
                     nonlocal agent_response  # Fix scope issue - allow access to outer variable
                     nonlocal cut_short_reason
                     nonlocal tool_calls_made
+                    nonlocal tool_results_received
                     nonlocal response_truncated
                     nonlocal final_turn_truncated
                     nonlocal model_text_captured
@@ -984,6 +986,7 @@ class BaseAgentNode:
                                     all_messages.append(msg)
                                     # Log tool executions
                                     if hasattr(msg, "tool_call_id"):
+                                        tool_results_received += 1
                                         tool_name = getattr(msg, "name", "unknown")
                                         tool_call_id = getattr(
                                             msg, "tool_call_id", "unknown"
@@ -1285,6 +1288,10 @@ class BaseAgentNode:
                 "limit": turn_budget.limit,
                 "exhausted": turn_budget.exhausted,
                 "cut_short": cut_short_reason,
+                # Every call it made failed, so it read nothing. The graph does
+                # not pay to send it round again.
+                "all_tools_failed": bool(tool_failures)
+                and len(tool_failures) == tool_results_received,
             }
             artifact_metadata["specialist_turn_budgets"] = specialist_budgets
             state_agent_response = (

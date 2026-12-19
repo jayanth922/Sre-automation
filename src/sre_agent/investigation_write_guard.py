@@ -130,9 +130,7 @@ def wrap_tool_with_write_guard(tool: Any) -> Any:
             _refuse()
         object.__setattr__(tool, "ainvoke", guarded_ainvoke)
 
-    logger.warning(
-        "Tool %s is remediation-only but was handed to an investigating "
-        "specialist; every call will be refused.",
-        tool_name,
-    )
+    # Every tool the servers publish is wrapped, whoever is bound to it, so
+    # reaching here says nothing is wrong. `_refuse` reports a call that is.
+    logger.debug("Tool %s is refused during investigation", tool_name)
     return tool

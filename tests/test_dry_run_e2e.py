@@ -1089,6 +1089,8 @@ def _project_frame() -> str:
 
 @pytest.fixture(params=["litellm", "provider"], ids=["litellm", "anthropic-sdk"])
 def dry_run(request, monkeypatch, tmp_path, server):
+    from langgraph.checkpoint.serde.event_hooks import register_serde_event_listener
+
     h = types.SimpleNamespace(backend=request.param)
     h.network = NetworkGuard()
     h.network.install(monkeypatch)
@@ -1247,7 +1249,14 @@ def dry_run(request, monkeypatch, tmp_path, server):
     h.recorder.reset()
     get_run_trace_recorder().reset()
     try:
-        yield h
+        # Any type the checkpoint serializer was not told of: one it refuses
+        # comes back as a plain dict when the approved run resumes.
+        h.unregistered_types = []
+        unregister = register_serde_event_listener(h.unregistered_types.append)
+        try:
+            yield h
+        finally:
+            unregister()
     finally:
         spend_guard.use_ledger(previous_ledger)
         h.recorder.reset()
@@ -1313,7 +1322,6 @@ async def _stream(graph, graph_input, config, trajectory):
 
 async def _incident(h):
     """Investigate to the approval interrupt, approve, resume; return everything."""
-    from langgraph.checkpoint.memory import MemorySaver
     from langgraph.types import Command
 
     from sre_agent import tracing
@@ -1326,7 +1334,7 @@ async def _incident(h):
         validate_pending_approval,
     )
     from sre_agent.audit_context import set_audit_context
-    from sre_agent.checkpointer import thread_config, thread_id_from_state
+    from sre_agent.checkpointer import _memory_saver, thread_config, thread_id_from_state
     from sre_agent.graph_builder import build_multi_agent_graph
     from sre_agent.incident_status import compute_incident_status
     from sre_agent.model_accounting import get_model_accounting_recorder
@@ -1369,7 +1377,7 @@ async def _incident(h):
     graph = build_multi_agent_graph(
         tools=tools,
         llm_provider="anthropic",
-        checkpointer=MemorySaver(),
+        checkpointer=_memory_saver(),
         execution_context=CONTEXT,
     )
     state = _initial_state(manifest, manifest_id)
@@ -1534,6 +1542,8 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     assert h.network.attempts == []
     assert h.wire.refused == []
     assert h.world.unanswered == []
+    # The paused run came back from its checkpoint with every type intact.
+    assert h.unregistered_types == []
     assert h.api.rejections == [], "a request the Messages API would refuse"
     assert h.api.script_errors == [], "a scripted reply the client's own schema refuses"
 
