@@ -38,6 +38,8 @@ from .runbook_authority import (
     retrieve_runbooks,
     runbook_gap_message,
     runbook_only_remediation,
+    RunbookSourceUnavailable,
+    source_unavailable_verdict,
 )
 from .llm_utils import create_llm_with_error_handling
 from .policy_engine import (
@@ -2099,17 +2101,30 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         content_tool = next(
             (t for t in tools if "get_runbook_content" in getattr(t, "name", "")), None
         )
-        try:
-            retrieved = await retrieve_runbooks(
-                search_tool, content_tool, alert_name, alert_service
+        retrieval_error: Optional[Exception] = None
+        if search_tool is None or content_tool is None:
+            retrieval_error = RunbookSourceUnavailable(
+                "the runbook tools are not available to this investigation"
             )
-        except Exception as e:
-            logger.warning(f"⚠️ Runbook retrieval failed: {e}")
             retrieved = []
+        else:
+            try:
+                retrieved = await retrieve_runbooks(
+                    search_tool, content_tool, alert_name, alert_service
+                )
+            except Exception as e:
+                logger.warning(f"⚠️ Runbook retrieval failed: {e}")
+                retrieval_error = e
+                retrieved = []
         alert_runbooks = [rb for rb, _ in retrieved]
         applicable = {rb.title for rb in applicable_runbooks(alert_runbooks, alert_name)}
         if not applicable:
-            verdict = no_runbook_verdict(alert_runbooks, alert_name or "this alert")
+            # A failed read is not an empty corpus: say which one happened.
+            verdict = (
+                source_unavailable_verdict(alert_name or "this alert", retrieval_error)
+                if retrieval_error is not None
+                else no_runbook_verdict(alert_runbooks, alert_name or "this alert")
+            )
             logger.info(f"📘 PlannerNode: {verdict.reason} Escalating without a plan.")
             return _runbook_gap_result(
                 state,

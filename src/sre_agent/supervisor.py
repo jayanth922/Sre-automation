@@ -108,6 +108,30 @@ def _json_serializer(obj):
     raise TypeError(f"Object of type {obj.__class__.__name__} is not JSON serializable")
 
 
+def _placeable_on_the_clock(observed_at: Any) -> bool:
+    """Can this stamp be placed in a chronology: a timezone-aware instant, or
+    an ISO 8601 interval whose start is one.
+
+    The same reading ``benchmarks.structured_grading._parse_timestamp`` makes.
+    A naive stamp names a wall-clock time in an unknown zone, so it says no
+    more about *when* than a missing one does, and it is kept out of the
+    chronology the same way. On 2026-12-19 one log line stamped
+    "2026-12-19T04:06:40" cost temporal_reasoning its grade over six correctly
+    stamped observations, because the grader gives up on the first entry it
+    cannot place. The evidence itself is kept, stamp and all.
+    """
+    text = str(observed_at or "").strip()
+    if "/" in text:
+        text = text.split("/", 1)[0].strip()
+    if not text:
+        return False
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
 def _observed_at_sort_key(observed_at: Any) -> tuple:
     """Order a derived chronology by real time.
 
@@ -1451,7 +1475,9 @@ User's query: {current_query}
                                     for item in getattr(
                                         reflector_analysis, "evidence", []
                                     )
-                                    if item.observed_at
+                                    if _placeable_on_the_clock(
+                                        item.observed_at
+                                    )
                                 ),
                                 key=lambda item: _observed_at_sort_key(
                                     item.observed_at

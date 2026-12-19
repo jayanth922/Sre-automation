@@ -318,6 +318,14 @@ COOLDOWN_SEC = 30
 # so an alert the last fault caused has had its chance to fire. 0 disables.
 QUIESCE_SEC = int(os.getenv("BENCH_QUIESCE_SEC", "420"))
 QUIESCE_POLL_SEC = 15
+# How long each trial settles before teardown closes its incident: its jobs
+# cancelled, its incident still open, until no alert is firing or pending.
+# Closing first left the trial's own alert, still firing on its rate window,
+# nothing to fold into: on 2026-12-19 Alertmanager's re-send opened 2af97188,
+# a second paid investigation of the fault the trial had just cleaned up.
+# Same default as the campaign quiesce, for the same rate-window reason.
+# 0 restores close-at-once.
+TRIAL_SETTLE_SEC = int(os.getenv("BENCH_TRIAL_SETTLE_SEC", str(QUIESCE_SEC)))
 # How long a trial holds its alert after injection, waiting for the scenario's
 # probe to read failing. A rule fires only once its condition holds, and a
 # five-minute rate() needs minutes of the fault inside its window to get there.
@@ -1585,6 +1593,49 @@ async def _quiesce_campaign(
         await asyncio.sleep(poll_seconds)
 
 
+async def _settle_trial(
+    client: httpx.AsyncClient,
+    jwt: _Token,
+    creds,
+    meta: dict[str, Any],
+    *,
+    started_at: datetime,
+    known_before: set[str],
+    budget_seconds: Optional[float] = None,
+    poll_seconds: float = QUIESCE_POLL_SEC,
+) -> None:
+    """Quiesce one trial while its own incident stays open.
+
+    Teardown has to close the trial's incident before the next scenario fires
+    (see `_release_incident`), but closing it while its alert is still firing
+    takes away the only thing a re-send could fold into: dedup matches open
+    incidents only. The fault is already cleaned up by now, yet the rule's rate
+    window keeps it firing for minutes, and each re-send then opens a fresh
+    paid investigation that either runs into the next trial or is cancelled at
+    campaign end after it has spent.
+
+    So the campaign quiesce runs here first, scoped to this trial: it cancels
+    every job started since the trial began (this incident's included, so the
+    wait costs nothing) and closes any other incident the trial caused, but it
+    leaves this trial's incident open. A cancelled job does not resolve its
+    incident, so re-sends keep folding into it until the alerts clear.
+    """
+    budget = TRIAL_SETTLE_SEC if budget_seconds is None else budget_seconds
+    keep = set(known_before)
+    if meta.get("incident_id"):
+        keep.add(str(meta["incident_id"]))
+    for note in await _quiesce_campaign(
+        client,
+        jwt,
+        creds,
+        started_at=started_at,
+        known_before=keep,
+        budget_seconds=budget,
+        poll_seconds=poll_seconds,
+    ):
+        meta["notes"].append(note.replace("quiesce:", "settle:", 1))
+
+
 def _folded_alert_count(events) -> int:
     """Foreign alerts absorbed into this trial's incident while it ran.
 
@@ -1730,6 +1781,7 @@ async def _run_trial(
     meta["notes"] = []
     await _settle_open_incidents(client, jwt, creds, meta["notes"])
     known = await _incident_ids(client, jwt, creds)
+    trial_started_at = datetime.now(timezone.utc)
     tracker = RecoveryOracleTracker(spec.recovery_probe, datetime.now(timezone.utc))
     await _observe_oracle(client, oracle_client, tracker, baseline=True)
 
@@ -1866,6 +1918,10 @@ async def _run_trial(
             await fault_adapter.cleanup(client, leases)
         elif manual_fault_started:
             await _await_manual_cleanup(spec)
+        await _settle_trial(
+            client, jwt, creds, meta,
+            started_at=trial_started_at, known_before=known,
+        )
         await _release_incident(
             client, jwt, meta.get("incident_id"), creds, meta["notes"]
         )
@@ -2041,6 +2097,9 @@ def _report(scores) -> None:
         f"{agg['structured_complete']} complete / "
         f"{agg['structured_incomplete']} incomplete / "
         f"{agg['structured_failed']} failed"
+        # Only a resolved run is structurally graded; an unresolved one stays
+        # NOT_APPLICABLE, so 0/0/0 over unresolved runs is not "no failures".
+        f"  (resolved runs only: {agg['resolved']} of {agg['runs']})"
     )
     print(
         "  Oracle MTTR mean/med.: "

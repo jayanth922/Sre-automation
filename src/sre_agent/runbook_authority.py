@@ -120,6 +120,10 @@ class RunbookVerdict:
     branch: Optional[str] = None
     unprescribed: Tuple[str, ...] = field(default_factory=tuple)
     reason: str = ""
+    # The runbooks could not be read at all, so nothing is known about
+    # whether one covers this alert. Kept apart from "none covers it" because
+    # the operator's next step differs: fix the source, not write a runbook.
+    source_unavailable: bool = False
 
     @property
     def reference(self) -> Optional[str]:
@@ -229,6 +233,21 @@ def no_runbook_verdict(runbooks: Sequence[Runbook], alert_name: str) -> RunbookV
     return RunbookVerdict(authorized=False, reason=reason)
 
 
+class RunbookSourceUnavailable(RuntimeError):
+    """The runbook source could not be searched, so no runbook can be judged."""
+
+
+def source_unavailable_verdict(alert_name: str, error: Any) -> RunbookVerdict:
+    detail = str(error or "").strip() or "unknown error"
+    if detail.lower().startswith("runbook source unavailable:"):
+        detail = detail.split(":", 1)[1].strip()
+    return RunbookVerdict(
+        authorized=False,
+        reason=f"The runbooks for {alert_name} could not be checked: {detail}.",
+        source_unavailable=True,
+    )
+
+
 def authorize_plan(
     actions: Sequence[Any], runbooks: Sequence[Runbook], alert_name: str
 ) -> RunbookVerdict:
@@ -282,6 +301,14 @@ def authorize_plan(
 
 def runbook_gap_message(verdict: RunbookVerdict) -> str:
     """What the operator is told when the runbooks do not cover the fix."""
+    if verdict.source_unavailable:
+        return (
+            f"{verdict.reason} Automated remediation is not possible: Sentinel only "
+            "carries out fixes a runbook prescribes, and it could not read the "
+            "runbooks. The diagnosis has been escalated for a human to resolve. "
+            "This says nothing about whether a runbook exists: restore the "
+            "cluster's runbook source (its Notion credentials and database) first."
+        )
     return (
         f"{verdict.reason} Automated remediation is not possible: Sentinel only "
         "carries out fixes a runbook prescribes. The diagnosis has been escalated "
@@ -335,6 +362,10 @@ async def retrieve_runbooks(
     if service:
         args["service"] = service
     found = _tool_json(await _call(search_tool, args))
+    if isinstance(found, dict) and (found.get("source_unavailable") or found.get("error")):
+        # An error is not an empty result: reading it as "no runbook" told an
+        # operator to write a runbook that already existed.
+        raise RunbookSourceUnavailable(str(found.get("error") or "runbook source unavailable"))
     hits = found.get("results", []) if isinstance(found, dict) else []
     runbooks: List[Tuple[Runbook, str]] = []
     for hit in hits[:limit]:

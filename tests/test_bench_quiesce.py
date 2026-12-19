@@ -197,3 +197,84 @@ def test_zero_budget_disables_the_guard(runner):
         post = get
 
     assert _quiesce(runner, _Untouchable(), budget=0) == []
+
+
+def _settle(runner, cluster, meta, *, known_before=(), budget=60.0):
+    asyncio.run(
+        runner._settle_trial(
+            cluster,
+            _FakeToken(),
+            _Creds(),
+            meta,
+            started_at=STARTED,
+            known_before=set(known_before),
+            budget_seconds=budget,
+            poll_seconds=0,
+        )
+    )
+
+
+def test_trial_settles_with_its_own_incident_open_to_absorb_refires(runner):
+    """2026-12-19: teardown closed 8a52ef17 while CheckoutHighErrorRate still
+    fired, and the re-send opened 2af97188, a second paid investigation.
+    Settling first cancels the trial's job but keeps its incident open, so
+    dedup folds the re-sends until the alerts clear; only then is it closed."""
+    cluster = _Cluster(
+        incidents=[
+            {"id": "pre-existing-0", "status": "investigating"},
+            {"id": "trial-own-0001", "status": "investigated"},
+            {"id": "cascade-000002", "status": "investigating"},
+        ],
+        jobs=[
+            {"id": "job-old-00", "incident_id": "pre-existing-0", "status": "running", "created_at": _at(-5)},
+            {"id": "job-own-01", "incident_id": "trial-own-0001", "status": "running", "created_at": _at(1)},
+            {"id": "job-cas-02", "incident_id": "cascade-000002", "status": "running", "created_at": _at(9)},
+        ],
+        alerts=[1, 1, 0],
+    )
+    meta = {"incident_id": "trial-own-0001", "notes": []}
+    _settle(runner, cluster, meta, known_before={"pre-existing-0"})
+    # The trial's own incident is still open for dedup; its job is stopped.
+    assert cluster.incidents["trial-own-0001"]["status"] == "investigated"
+    assert "job-own-01" in cluster.cancelled
+    assert cluster.jobs["job-own-01"]["status"] == "cancelled"
+    # What the trial caused elsewhere is closed, as at campaign end.
+    assert cluster.resolved == ["cascade-000002"]
+    # Nothing from before the trial is touched.
+    assert cluster.jobs["job-old-00"]["status"] == "running"
+    assert any(n.startswith("teardown: closed incident cascade") for n in meta["notes"])
+    assert not any("quiesce:" in n or "stopped after" in n for n in meta["notes"])
+
+
+def test_trial_settle_reports_a_budget_that_ran_out(runner):
+    cluster = _Cluster(
+        incidents=[{"id": "trial-own-0001", "status": "investigated"}],
+        jobs=[],
+        alerts=[1],
+    )
+    meta = {"incident_id": "trial-own-0001", "notes": []}
+    _settle(runner, cluster, meta, budget=0.000001)
+    assert cluster.incidents["trial-own-0001"]["status"] == "investigated"
+    assert any(n.startswith("settle: stopped after") for n in meta["notes"])
+
+
+def test_trial_settle_can_be_switched_off(runner):
+    cluster = _Cluster(
+        incidents=[{"id": "cascade-000002", "status": "investigating"}],
+        jobs=[{"id": "job-cas-02", "incident_id": "cascade-000002", "status": "running", "created_at": _at(9)}],
+        alerts=[1],
+    )
+    meta = {"incident_id": None, "notes": []}
+    _settle(runner, cluster, meta, budget=0)
+    assert cluster.resolved == [] and cluster.cancelled == [] and meta["notes"] == []
+
+
+def test_run_trial_settles_before_it_closes_its_incident(runner):
+    """The order is the fix: close first and the re-send has nothing to fold into."""
+    import inspect
+
+    body = inspect.getsource(runner._run_trial)
+    tail = body[body.rindex("finally:"):]
+    assert "_settle_trial(" in tail
+    assert tail.index("fault_adapter.cleanup(") < tail.index("_settle_trial(")
+    assert tail.index("_settle_trial(") < tail.index("_release_incident(")

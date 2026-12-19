@@ -130,7 +130,9 @@ def test_sample_timestamp_is_none_when_there_is_no_sample(result):
 
 @pytest.mark.parametrize(
     "value",
-    ["2025-09-23T02:32:08Z", "2025-09-23T02:32:08+00:00", "1758594728", 1758594728, "5m"],
+    # "now" is what the investigation guard tells a model to pass for the
+    # current value, so it must not come back flagged as unparseable.
+    ["2025-09-23T02:32:08Z", "2025-09-23T02:32:08+00:00", "1758594728", 1758594728, "5m", "now", "NOW"],
 )
 def test_coercion_reports_no_problem_for_forms_it_understands(value):
     resolved, reason = prom._coerce_with_reason(value)

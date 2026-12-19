@@ -215,6 +215,37 @@ def test_evidence_without_a_stamp_stays_out_of_the_chronology(monkeypatch):
     assert len(evaluation["timeline"]) == 3
 
 
+def test_a_stamp_without_a_timezone_stays_out_of_the_chronology(monkeypatch):
+    """2026-12-19: one log line stamped "2026-12-19T04:06:40" (no zone) made
+    the grader give up on six correctly stamped observations. A wall-clock
+    time in an unknown zone cannot be placed; the evidence list keeps the
+    claim."""
+    evidence = list(_OUT_OF_ORDER) + [
+        EvidenceReference(
+            source="loki",
+            reference='{app="checkout-service"} |= "ERROR"',
+            claim="ERROR logs emitted after the rollout",
+            observed_at="2026-09-22T22:58:00",
+        ),
+        EvidenceReference(
+            source="kubernetes",
+            reference="events",
+            claim="an unreadable stamp",
+            observed_at="shortly after the deploy",
+        ),
+    ]
+
+    evaluation = _emitted_benchmark_evaluation(monkeypatch, evidence)
+
+    assert len(evaluation["evidence"]) == 5
+    assert [entry["observed_at"] for entry in evaluation["timeline"]] == [
+        "2026-09-22T22:51:23Z",
+        "2026-09-22T22:57:23Z",
+        "2026-09-22T22:57:44Z",
+    ]
+    assert _temporal(evaluation).state == "PASS"
+
+
 def test_an_interval_stamp_sorts_by_its_start():
     """A rate is observed over a window, not at an instant, and ISO 8601
     spells that "<start>/<end>". It belongs on the clock at its start."""

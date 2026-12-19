@@ -316,6 +316,45 @@ def test_with_no_runbook_for_the_alert_the_model_is_never_asked(monkeypatch, oom
     assert result["approval_status"] == "APPROVED"
 
 
+def test_an_unreadable_runbook_source_is_not_reported_as_a_missing_runbook(monkeypatch):
+    """2026-12-19: the cluster had no Notion credentials, search came back
+    empty, and the operator was told no runbook addressed the alert and to go
+    and write one, though the runbook existed. A failed read must say so."""
+    monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
+    seen = _model(monkeypatch, [])
+
+    def search(args):
+        return json.dumps({
+            "query": args.get("query"), "count": 0, "results": [],
+            "error": "Runbook source unavailable: no Notion credentials are configured "
+                     "for this cluster (relayed or static)",
+            "source_unavailable": True,
+        })
+
+    tools = [_Tool("search_runbooks", search), _Tool("get_runbook_content", lambda a: "{}")]
+    result = asyncio.run(
+        graph_builder._planner_node(_state("CheckoutHighErrorRate", "checkout-service"), tools)
+    )
+    plan = result["remediation_plan"]
+
+    assert seen["prompts"] == []
+    assert [(a.action_type, a.target) for a in plan.actions] == [("escalate", "checkout-service")]
+    assert plan.runbook_gap.startswith(
+        "The runbooks for CheckoutHighErrorRate could not be checked: no Notion credentials"
+    )
+    assert "No runbook addresses" not in plan.runbook_gap
+    assert "write or update a runbook" not in plan.runbook_gap
+    assert "restore the cluster's runbook source" in plan.runbook_gap
+
+
+def test_a_planner_without_runbook_tools_says_it_could_not_check(monkeypatch):
+    monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
+    _model(monkeypatch, [])
+    result = asyncio.run(graph_builder._planner_node(_state(), []))
+    gap = result["remediation_plan"].runbook_gap
+    assert gap.startswith("The runbooks for CheckoutServiceOOMKilled could not be checked")
+
+
 def test_the_approval_message_leads_with_the_gap():
     text = format_approval_request(
         {

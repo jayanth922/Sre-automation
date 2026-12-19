@@ -375,3 +375,21 @@ def test_create_without_policy_leaves_the_deployment_default():
     )
     assert created.environment is None
     assert created.approval_ttl_minutes is None
+
+
+def test_the_meridian_metrics_profile_is_complete_and_measures_severity():
+    """Without a profile the 2026-12-19 rehearsal graded its incident UNKNOWN."""
+    import json
+    from pathlib import Path
+
+    from sre_agent import metrics_profile
+
+    path = Path(__file__).resolve().parents[1] / "examples" / "meridian" / "deployment" / "metrics-config.json"
+    raw = path.read_text()
+    profile = metrics_profile.resolve(raw, namespace="meridian")
+    for key in metrics_profile.REQUIRED_KEYS + metrics_profile.SEVERITY_KEYS:
+        assert profile.get(key), key
+    assert metrics_profile.slo_target(profile) == 0.99
+    saturation = metrics_profile.q_sev_saturation(profile, "checkout-service")
+    assert "$service" not in saturation and 'job="checkout-service"' in saturation
+    assert all(isinstance(v, str) for v in json.loads(raw).values())

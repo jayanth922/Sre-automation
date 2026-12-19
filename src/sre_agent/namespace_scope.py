@@ -77,7 +77,11 @@ class InvestigationQueryScopeError(ValueError):
 def _parse_query_time(value: Any, *, now: datetime) -> datetime:
     text = str(value or "").strip()
     if not text:
-        raise InvestigationQueryScopeError("an explicit time value is required")
+        raise InvestigationQueryScopeError(
+            "an explicit time value is required: pass the alert's start time "
+            '(RFC3339 or unix seconds), a relative offset such as "10m", or '
+            '"now" for the current value'
+        )
     if text.lower() == "now":
         return now
     relative = _RELATIVE_TIME.fullmatch(text.lower())
@@ -191,7 +195,8 @@ def _enforce_investigation_query_scope(
         if not (alert_name or runbook_id or (service and incident_type)):
             raise InvestigationQueryScopeError(
                 "search_runbooks requires an exact alert name/runbook id or "
-                "both affected service and incident type"
+                "both affected service and incident type: pass alert_name set to "
+                "the firing alert's name (a free-text query alone is too broad)"
             )
     elif tool_name == "list_pods":
         if not str(args.get("label_selector") or "").strip():

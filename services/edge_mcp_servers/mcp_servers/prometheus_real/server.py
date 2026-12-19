@@ -164,6 +164,10 @@ def _coerce_with_reason(
         return datetime.fromtimestamp(float(value), tz=timezone.utc), None
     if isinstance(value, str):
         s = value.strip()
+        # The investigation guard asks for an explicit time and offers "now"
+        # for the current value; it must not then read as an unparseable one.
+        if s.lower() == "now":
+            return datetime.now(timezone.utc), None
         # Relative shorthand: "5m", "1h", "30s", "2h30m"
         if s and s[0] != "-" and s[-1] in {"s", "m", "h", "d"}:
             try:
@@ -313,10 +317,11 @@ async def get_metric(query: str, time: str = None) -> str:
     
     Args:
         query: PromQL query string (e.g., 'cpu_usage{namespace="production"}')
-        time: RFC3339 timestamp or unix timestamp. Omit it ONLY when you want
-            the value right now. When you are reconstructing an incident that
-            has already passed, pass the incident's timestamp — without it you
-            get the value NOW, which is not evidence about that window.
+        time: RFC3339 timestamp, unix timestamp, a relative offset such as
+            "10m", or "now". Always pass it: an investigation refuses a call
+            without it. When you are reconstructing an incident that has
+            already passed, pass the incident's timestamp — "now" reads the
+            value NOW, which is not evidence about that window.
 
     The result always carries `evaluated_at`: the instant the returned sample is
     stamped with. A value can then never be read as describing a moment it does
@@ -470,9 +475,10 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     Args:
         service: Service name to query
         namespace: Namespace (optional)
-        time: RFC3339 or unix timestamp. Omit it only for "right now" — when
-            reconstructing a past incident, pass its timestamp. The result
-            carries `query_scope.evaluated_at` saying which instant you got.
+        time: RFC3339 or unix timestamp, a relative offset such as "10m",
+            or "now". Always pass it: an investigation refuses a call without
+            it. When reconstructing a past incident, pass its timestamp. The
+            result carries `query_scope.evaluated_at` saying which instant you got.
     """
     client = get_prom_client()
     if not client:
