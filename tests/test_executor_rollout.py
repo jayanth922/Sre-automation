@@ -306,6 +306,10 @@ def load_executor_server(monkeypatch):
         ("guardrails", guardrails),
     ):
         monkeypatch.setitem(sys.modules, name, module)
+    # Imports `rollout`, so it loads once that name resolves.
+    monkeypatch.setitem(
+        sys.modules, "preconditions", _load("executor_preconditions", "preconditions.py")
+    )
     monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "meridian")
     spec = importlib.util.spec_from_file_location("executor_real_server", _EXECUTOR_DIR / "server.py")
     module = importlib.util.module_from_spec(spec)

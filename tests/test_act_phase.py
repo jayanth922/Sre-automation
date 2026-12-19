@@ -7,6 +7,7 @@ doubles that mimic the shape of AgentState / RemediationPlan / RemediationAction
 """
 
 import asyncio
+import json
 import logging
 import sys
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from sre_agent.act_phase import (  # noqa: E402
     verify_live,
 )
 from sre_agent.approval_flow import compute_action_hash  # noqa: E402
+from tests.write_bindings import bind_plan  # noqa: E402
 from sre_agent.execution_context import ExecutionContext  # noqa: E402
 from sre_agent.severity_engine import Severity, classify_severity  # noqa: E402
 from sre_agent.skill_store import InMemorySkillStore  # noqa: E402
@@ -133,7 +135,8 @@ def _measured_results(**overrides: Any) -> Dict[str, Any]:
 def _state(alert, plan=None, results=None, confidence=0.9):
     return {
         "alert_context": alert,
-        "remediation_plan": plan,
+        # As the graph's binding node leaves it: every write bound.
+        "remediation_plan": bind_plan(plan, service=alert.labels.get("service", "")),
         "reflector_analysis": FakeReflector(confidence),
         "agent_results": results if results is not None else _measured_results(),
         "incident_id": None,
@@ -421,7 +424,9 @@ def test_report_is_serializable():
     report = _build(_state(alert, plan))
     d = report.to_dict()
     assert isinstance(d, dict) and d["plan_present"] is True
-    assert d["action_reports"][0]["parameters"] == {}
+    assert json.loads(json.dumps(d))["action_reports"][0]["parameters"] == (
+        d["action_reports"][0]["parameters"]
+    )
 
 
 def test_rebuilt_dry_run_report_has_stable_approval_hash():

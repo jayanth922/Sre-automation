@@ -19,14 +19,23 @@ from sre_agent.executor import (  # noqa: E402
     classify_live_response,
     live_tool_for_action,
 )
+from tests.write_bindings import bound  # noqa: E402
 
 
 @dataclass
 class FakeAction:
+    """A write as the graph's binding node leaves it: bound to observed state.
+
+    A no-op for reads, notifications and config changes no tool can make.
+    """
+
     action_type: str
     target: str = "checkout-service"
     parameters: Dict[str, Any] = field(default_factory=dict)
     rollback_plan: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        self.parameters = bound(self.action_type, self.target, self.parameters)
 
 
 def test_build_command_restart():
@@ -115,8 +124,13 @@ def test_live_execution_is_not_implemented_in_phase0():
 
 
 def test_rollback_command_for_scale():
+    # Scales back to the count it was approved from, and only from the count
+    # it set: an autoscaler that moved it since is not overridden.
     rb = build_rollback_command(FakeAction("scale", parameters={"replicas": 4}))
-    assert rb is not None and "replicas=<previous>" in rb
+    assert rb == (
+        "kubectl scale deployment/checkout-service --current-replicas=4 "
+        "--replicas=2 -n demo-app"
+    )
 
 
 # ── Live path (aexecute) ────────────────────────────────────────────────────

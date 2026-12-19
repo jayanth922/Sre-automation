@@ -82,17 +82,17 @@ def test_a_stringified_actions_list_is_still_a_plan():
 def test_the_memory_limit_survives_a_stringified_parameters_object():
     """This is the field that decides whether anything can run.
 
-    `live_tool_for_action` resolves `config_change` to `patch_resource_limits`
-    only by finding memory/cpu inside `parameters`. A str there resolves to no
-    tool, and the executor reports that as a capability gap — the platform
-    blaming itself for a quoting artifact.
+    `executor_tool_for_action` resolves `config_change` to
+    `patch_resource_limits` only by finding memory/cpu inside `parameters`. A
+    str there resolves to no tool, and the executor reports that as a
+    capability gap — the platform blaming itself for a quoting artifact.
     """
-    from sre_agent.executor import live_tool_for_action
+    from sre_agent.executor import executor_tool_for_action
 
     action = _plan().actions[1]
 
     assert action.parameters == {"memory": "256Mi"}
-    assert live_tool_for_action(action) == "patch_resource_limits"
+    assert executor_tool_for_action(action) == "patch_resource_limits"
 
 
 def test_a_stringified_list_of_strings_is_decoded_too():

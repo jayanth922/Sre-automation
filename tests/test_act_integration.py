@@ -35,6 +35,7 @@ try:
         _prepare_approval_node,
         _sandbox_params_ready,
     )
+    from tests.write_bindings import bind_plan
 except Exception as exc:  # pragma: no cover - env-dependent
     pytest.skip(f"full runtime stack unavailable: {exc}", allow_module_level=True)
 
@@ -196,8 +197,11 @@ def _plan(action_type, target, risk="low", rollback=None, parameters=None):
 
 
 def _state(plan, alert):
+    labels = getattr(alert, "labels", None) or {}
     return {
-        "alert_context": alert, "remediation_plan": plan,
+        # As the graph's binding node leaves it: every write bound.
+        "alert_context": alert,
+        "remediation_plan": bind_plan(plan, service=labels.get("service", "")),
         "agent_results": {"metrics_agent": "ok"}, "reflector_analysis": None,
         "incident_id": None, "metadata": {},
     }

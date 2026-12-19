@@ -10,7 +10,8 @@ operator-controlled envelope:
 
 - only an explicit allow-list of action types may run,
 - only inside an allow-list of namespaces (default: the demo namespace),
-- never scale a deployment below a floor (scale-to-0 / outage guard).
+- never scale a deployment below a floor (scale-to-0 / outage guard),
+- never write without naming the state the write was approved against.
 
 All limits are environment variables so the operator — not the LLM — owns them.
 Pure stdlib, so this is unit-testable without a cluster.
@@ -30,14 +31,24 @@ ALLOWED_ACTIONS = {
     "patch_deployment_env",
     "recreate_pod",
     # Read-only. Allow-listed like the rest so the envelope stays one list, but
-    # they mutate nothing — see get_deployment_config and get_rollout_state in
-    # server.py.
+    # they mutate nothing — see get_deployment_config, get_rollout_state and
+    # get_pod_state in server.py.
     "get_deployment_config",
     "get_rollout_state",
+    "get_pod_state",
 }
 
-# A pod-template-hash: the identity a rollback names its target by.
+# A pod-template-hash: the identity a rollback names its target by, and the
+# template every other pod-template write must still find.
 _TEMPLATE_HASH_RE = re.compile(r"^[a-z0-9]{1,63}$")
+
+# Writes that change the pod template, so are bound to the one they replace.
+_TEMPLATE_WRITES = {"restart", "patch_resource_limits", "patch_deployment_env"}
+
+# The apiserver assigns every object an RFC 4122 UID.
+_UID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
+)
 
 # Environment variables whose *name* says they carry a credential. The agent
 # rewrites runtime behaviour (feature flags, fault-injection toggles, log
@@ -154,9 +165,33 @@ def guardrail_check(action: str, namespace: str, params: Dict[str, Any] | None =
                 f"refusing to scale to {r}: below the minimum-replicas floor "
                 f"({floor}); scale-to-0 / outage guard"
             )
+        expected = params.get("expected_replicas")
+        if isinstance(expected, bool) or not isinstance(expected, int) or expected < 0:
+            return False, (
+                "scale requires expected_replicas (the count it was approved to "
+                "scale from); an unconditional scale is not supported"
+            )
 
     if action == "patch_deployment_env":
-        return check_env_payload(params.get("env"))
+        ok, reason = check_env_payload(params.get("env"))
+        if not ok:
+            return False, reason
+
+    if action in _TEMPLATE_WRITES:
+        expected_hash = params.get("expected_template_hash")
+        if not isinstance(expected_hash, str) or not _TEMPLATE_HASH_RE.match(expected_hash):
+            return False, (
+                f"{action} requires expected_template_hash (the pod-template-hash "
+                "it was approved against); an unconditional write is not supported"
+            )
+
+    if action == "recreate_pod":
+        uid = params.get("expected_uid")
+        if not isinstance(uid, str) or not _UID_RE.match(uid):
+            return False, (
+                "recreate_pod requires expected_uid (the pod incarnation it was "
+                "approved to delete)"
+            )
 
     if action == "rollback":
         return check_rollback_binding(

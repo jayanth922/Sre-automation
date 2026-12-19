@@ -28,16 +28,22 @@ from sre_agent.policy_gate import (
     Reversibility,
 )
 from sre_agent.severity_engine import Severity
+from tests.write_bindings import bound
 
 
 @dataclass
 class FakeAction:
+    """A write as the graph's binding node leaves it: bound to observed state."""
+
     action_type: str = "restart"
     target: str = "checkout-service"
     parameters: Dict[str, Any] = field(
         default_factory=lambda: {"namespace": "demo-app"}
     )
     rollback_plan: str = "roll back"
+
+    def __post_init__(self) -> None:
+        self.parameters = bound(self.action_type, self.target, self.parameters)
 
 
 class FakeStore:

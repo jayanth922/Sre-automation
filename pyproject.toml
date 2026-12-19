@@ -80,6 +80,9 @@ dependencies = [
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
+    # The fake apiserver in tests/test_write_preconditions.py applies the
+    # executor's RFC 6902 patches with it, so a failed `test` op really fails.
+    "jsonpatch>=1.33",
     "black>=23.0.0",
     "mypy>=1.5.0",
     "types-PyYAML>=6.0",

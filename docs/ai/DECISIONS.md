@@ -2521,3 +2521,52 @@ that into a check that either passes or names the container that differs.
 - BuildKit's built-in provenance: it is unsigned.
 - Building on the target host: it reproduces nothing, and needs the source
   and toolchain wherever the service runs.
+
+## Every cluster write is bound to the state its approver saw (2026-12-18)
+
+**Decision.** Between planning and approval, `write_preconditions.py` reads
+from the executor what each write would change and records it in
+`parameters.precondition`: the live pod-template-hash for a restart, a
+resource-limit patch or an env patch, plus the values a patch replaces; the
+replica count a scale starts from; the UID and controller of the pod a
+recreation deletes. The approval request shows it and the approval hash covers
+it (`observed_at` excluded). At execution the executor re-reads and writes only
+while it still holds. Template writes use a JSON patch that tests
+`resourceVersion`, and a scale tests `/spec/replicas`. A pod delete carries the
+UID as the apiserver's own precondition. Drift writes nothing and escalates as
+`state_drift`. An end state that already holds writes nothing and counts as
+executed.
+
+**Reason.** Rollback was the only write bound to what its approver saw. A
+restart approved on one template restarted whatever had been deployed since. A
+scale approved at 3 replicas overrode the autoscaler's 5. A limit or env change
+landed on a template nobody had reviewed. A recreation deleted whichever pod
+held the name. "The approved action" has to mean the action on the approved
+state, or the approval proves nothing.
+
+**Consequences.**
+- A write that cannot be bound is blocked as a missing capability, with the
+  reason. Causes: an unreadable cluster, a paused rollout, a template no
+  ReplicaSet matches, an absent container, an env key sourced from a ConfigMap
+  or Secret, or an unowned pod.
+- One plan cannot bind a second template write, or a second scale, to the same
+  deployment: the first moves it. It must be planned separately. An exact
+  repeat binds identically, and the act phase runs it once.
+- A pod recreation keeps the pod the plan names, where other writes are
+  rewritten onto the alert's service. The binder requires that the alerted
+  service owns the pod, by exact owner name: ReplicaSet
+  `<service>-<pod-template-hash>`, or a StatefulSet or DaemonSet named after
+  the service.
+- The inverse of a bound template write is a rollback to the bound template.
+  The inverse of a bound scale is `kubectl scale --current-replicas`. Neither
+  is "undo to whatever is previous".
+- A 422 on an object that did not move is the write's own error. Only a moved
+  object earns a re-read, and at most 3.
+
+**Rejected alternatives.**
+- Strategic-merge patches with a re-read before them: the gap between the read
+  and the write stays open.
+- Server-side apply with field managers: it does not refuse a write when
+  someone else changed the field after approval.
+- Binding to `metadata.generation` or `resourceVersion` alone: status churn
+  and unrelated edits would refuse writes the approver would still want.

@@ -34,9 +34,10 @@ from .policy_gate import AutonomyDecision, decide
 from .redis_state_store import get_state_store
 from .rollback_binding import bound_rollback
 from .severity_engine import Severity
+from .write_preconditions import scope_mismatch as write_scope_mismatch
 
 # Rejections that leave nothing written but the plan's premise broken: the
-# deployment is not in the state a rollback was approved against, or cannot be
+# cluster is not in the state a write was approved against, or cannot be
 # shown to be. Later actions were planned on that state too, so the caller
 # stops the plan for a human rather than carrying on.
 ESCALATING_REJECTIONS = frozenset({"state_drift", "rollout_state_unavailable"})
@@ -462,6 +463,13 @@ async def _authorize_and_execute_unclassified(
                 # still pre-claim, and a retry re-reads the same settled state.
                 await _persist_audit_event(execution_context, settled, approved=approved)
                 return settled
+        else:
+            # Every other bound write is re-read by the executor itself, inside
+            # one compare-and-swap; here it need only address the object it was
+            # bound to.
+            mismatch = write_scope_mismatch(action)
+            if mismatch:
+                raise MutationRejected("scope_mismatch", mismatch)
         # From this point onward an exception cannot prove whether the atomic
         # claim was installed. Retrying could therefore turn a missing action
         # into a misleading duplicate, even before the external call begins.
@@ -497,9 +505,9 @@ async def _authorize_and_execute_unclassified(
                 "the idempotency claim remains active"
             ) from exc
         if result.remote_status == "STATE_DRIFT":
-            # The executor re-read the deployment after the check above and
-            # found it moved: it wrote nothing, and the refusal is the same
-            # one the gateway would have made a moment later.
+            # The executor re-read the object the write was bound to and found
+            # it moved (for a rollback, after the check above): it wrote
+            # nothing, and the plan built on that state stops for a human.
             raise MutationRejected("state_drift", result.detail)
         return result
 

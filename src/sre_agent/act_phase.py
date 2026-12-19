@@ -68,6 +68,7 @@ from .policy_gate import (
     diagnosed_memory_leak,
     unfit_remedy_reason,
 )
+from .write_preconditions import addresses_pod
 from .severity_engine import (
     EvidenceLink,
     IncidentSignals,
@@ -1069,7 +1070,13 @@ def build_live_action_requests(
             ).encode("utf-8")
         ).hexdigest()
         live_action = action
-        if canonical_service and action_payload["action_type"] in EXECUTOR_TOOL_MAP:
+        # A pod recreation keeps the pod it names: no pod is called after its
+        # service, and binding proved this one belongs to it.
+        if (
+            canonical_service
+            and action_payload["action_type"] in EXECUTOR_TOOL_MAP
+            and not addresses_pod(action)
+        ):
             live_action = _with_target(action, canonical_service)
 
         # A plan that names the same mutation twice applies it twice. The

@@ -31,6 +31,7 @@ from sre_agent.executor import (
     approval_effect,
     describe_approval_effects,
 )
+from tests.write_bindings import bound
 
 
 def _held(action_type: str, **parameters) -> dict:
@@ -38,7 +39,7 @@ def _held(action_type: str, **parameters) -> dict:
         "action_type": action_type,
         "target": "payment-service",
         "namespace": "meridian",
-        "parameters": parameters,
+        "parameters": bound(action_type, "payment-service", parameters, namespace="meridian"),
         "decision": "requires_approval",
         "reversibility": "reversible",
         "reason": "held for approval",
@@ -64,9 +65,17 @@ def test_an_action_in_no_dispatch_map_is_reported_as_unexecutable():
     assert approval_effect("code_fix") == EFFECT_NO_CAPABILITY
 
 
-def test_kubernetes_mutations_are_cluster_changes():
+def test_kubernetes_mutations_change_the_cluster_only_once_they_are_bound():
+    """Unbound, approving a restart, scale or pod recreation runs nothing: it
+    has no state it was approved against, and the gateway refuses it."""
     for action_type in ("restart", "scale", "recreate_pod"):
-        assert approval_effect(action_type) == EFFECT_CLUSTER_CHANGE, action_type
+        params = bound(action_type, "payment-service")
+        assert approval_effect(action_type, params) == EFFECT_CLUSTER_CHANGE, action_type
+        assert approval_effect(action_type) == EFFECT_NO_CAPABILITY, action_type
+        assert (
+            approval_effect(action_type, {"precondition": {"unbound_reason": "x"}})
+            == EFFECT_NO_CAPABILITY
+        ), action_type
 
 
 def test_a_rollback_changes_the_cluster_only_once_it_is_bound():
@@ -86,12 +95,17 @@ def test_github_actions_change_the_repository_not_the_cluster():
 
 def test_a_config_change_with_a_real_surface_is_a_cluster_change():
     """The only tool behind patch/config_change moves cpu/memory limits or env."""
-    assert approval_effect("config_change", {"memory": "512Mi"}) == EFFECT_CLUSTER_CHANGE
-    assert approval_effect("patch", {"cpu": "500m"}) == EFFECT_CLUSTER_CHANGE
-    assert (
-        approval_effect("config_change", {"env": {"PROVIDER_DOWN": "false"}})
-        == EFFECT_CLUSTER_CHANGE
-    )
+    for action_type, params in (
+        ("config_change", {"memory": "512Mi"}),
+        ("patch", {"cpu": "500m"}),
+        ("config_change", {"env": {"PROVIDER_DOWN": "false"}}),
+    ):
+        assert (
+            approval_effect(action_type, bound(action_type, "payment-service", params))
+            == EFFECT_CLUSTER_CHANGE
+        ), params
+        # The surface alone is not enough: it must be bound to the template.
+        assert approval_effect(action_type, params) == EFFECT_NO_CAPABILITY, params
 
 
 def test_a_config_change_naming_no_supported_surface_cannot_run():

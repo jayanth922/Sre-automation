@@ -29,6 +29,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from .execution_context import (
@@ -37,6 +38,12 @@ from .execution_context import (
     require_operator_mcp_endpoint,
 )
 from .rollback_binding import bound_rollback, rollback_command, unbound_reason
+from .write_preconditions import (
+    binds,
+    bound_precondition,
+    precondition_args,
+)
+from .write_preconditions import unbound_reason as precondition_unbound_reason
 
 logger = logging.getLogger(__name__)
 
@@ -136,15 +143,22 @@ def live_tool_for_action(action: Any) -> Optional[str]:
     sufficient: a ``patch``/``config_change`` with no cpu, memory or env field
     behind it — a ConfigMap rewrite, a change described only in prose — has no
     tool, and a rollback has one only once it is bound to the revision it
-    restores. Naming either as a capability gap is the honest failure.
+    restores. Every other write has one only once it is bound to the state it
+    would change. Naming any of these as a capability gap is the honest failure.
     """
     tool_name = executor_tool_for_action(action)
+    params = getattr(action, "parameters", None)
     if tool_name == "rollback_deployment":
         # A rollback runs only against the target read from the deployment's
         # history before approval. Without that binding it would be "undo to
         # whatever is previous when this runs" — see `rollback_binding`.
-        if bound_rollback(getattr(action, "parameters", None)) is None:
+        if bound_rollback(params) is None:
             return None
+    elif binds(tool_name) and bound_precondition(tool_name, params) is None:
+        # Likewise a restart, scale, config patch or pod recreation: without
+        # the state it was approved against, it would act on whatever the
+        # cluster had become — see `write_preconditions`.
+        return None
     return tool_name
 
 
@@ -209,16 +223,8 @@ def approval_effect(action_type: Any, parameters: Any = None) -> str:
         return EFFECT_REPO_CHANGE
     if name not in EXECUTOR_TOOL_MAP:
         return EFFECT_NO_CAPABILITY
-    if name == "rollback" and bound_rollback(parameters) is None:
-        return EFFECT_NO_CAPABILITY
-    if name in _CONFIG_INTENT_ACTIONS:
-        params = parameters if isinstance(parameters, dict) else {}
-        if _find_resource_field(params, "memory") or _find_resource_field(params, "cpu"):
-            return EFFECT_CLUSTER_CHANGE
-        if _find_env_map(params):
-            return EFFECT_CLUSTER_CHANGE
-        return EFFECT_NO_CAPABILITY
-    return EFFECT_CLUSTER_CHANGE
+    tool = live_tool_for_action(SimpleNamespace(action_type=name, parameters=parameters))
+    return EFFECT_NO_CAPABILITY if tool is None else EFFECT_CLUSTER_CHANGE
 
 
 def describe_approval_effects(action_reports: Any) -> str:
@@ -267,6 +273,17 @@ def missing_capability_reason(action_type: str, parameters: Any = None) -> str:
             "runs only against the ReplicaSet it restores and the template it "
             "replaces, both read from the deployment's history before approval; "
             "Sentinel never runs a relative 'undo to the previous revision'."
+        )
+    tool = executor_tool_for_action(
+        SimpleNamespace(action_type=action_type, parameters=parameters)
+    )
+    if binds(tool):
+        return (
+            f"not bound to the state it would change: "
+            f"{precondition_unbound_reason(parameters)}. A {action_type} runs only "
+            "against the template, replica count or pod read from the cluster "
+            "before approval; Sentinel never writes to whatever the cluster has "
+            "become since."
         )
     return (
         f"no automation capability: '{action_type}' names neither a cpu/memory "
@@ -343,7 +360,10 @@ def build_command(action: Any) -> str:
     if action_type == "restart":
         return f"kubectl rollout restart deployment/{target} -n {ns}"
     if action_type == "scale":
-        return f"kubectl scale deployment/{target} --replicas={_replicas(action)} -n {ns}"
+        binding = bound_precondition("scale_deployment", getattr(action, "parameters", None))
+        # kubectl's own precondition flag: refuse unless the count is still this.
+        current = f" --current-replicas={binding['expected_replicas']}" if binding else ""
+        return f"kubectl scale deployment/{target}{current} --replicas={_replicas(action)} -n {ns}"
     if action_type == "rollback":
         binding = bound_rollback(getattr(action, "parameters", None))
         if binding is None:
@@ -384,10 +404,12 @@ def build_command(action: Any) -> str:
 
 
 def build_rollback_command(action: Any) -> Optional[str]:
-    """Best-effort inverse command, for the audit trail and Phase-1 rollback."""
+    """The bound inverse command, for the audit trail, or None when there is none.
+
+    Every inverse carries a precondition of its own, so it too refuses a
+    deployment that has moved on since; an unbound write has no inverse.
+    """
     action_type = str(getattr(action, "action_type", "")).lower()
-    target = str(getattr(action, "target", "")) or "<unknown-target>"
-    ns = _namespace(action)
     if action_type == "rollback":
         # The inverse of a bound rollback is the same rollback with the two
         # templates swapped — and the same precondition, so it too refuses a
@@ -402,14 +424,34 @@ def build_rollback_command(action: Any) -> Optional[str]:
                 "expected_template_hash": binding["to_template_hash"],
             }
         )
+    params = getattr(action, "parameters", None)
     if action_type in ("restart", "config_change", "patch"):
-        # `kubectl set env` and `set resources` both cut a new ReplicaSet
-        # revision, so rollout undo is a true inverse for them as well. The
-        # executor MCP additionally returns the exact prior values it
-        # overwrote (`prior_env`), which the audit trail keeps.
-        return f"kubectl rollout undo deployment/{target} -n {ns}"
+        # Each of these cuts a new ReplicaSet revision, so the inverse is a
+        # bound rollback to the template the write was approved against — not
+        # `rollout undo`, which restores whatever is "previous" when it runs.
+        # The executor additionally returns the exact prior values it
+        # overwrote (`prior_env`, `prior_limits`), which the audit trail keeps.
+        binding = bound_precondition(executor_tool_for_action(action), params)
+        if binding is None:
+            return None
+        # The template the write creates has no hash until its ReplicaSet exists.
+        return rollback_command(
+            {
+                "deployment": binding["deployment"],
+                "namespace": binding["namespace"],
+                "to_template_hash": binding["expected_template_hash"],
+                "expected_template_hash": "<the template this write creates>",
+            }
+        )
     if action_type == "scale":
-        return f"kubectl scale deployment/{target} --replicas=<previous> -n {ns}"
+        binding = bound_precondition("scale_deployment", params)
+        if binding is None:
+            return None
+        return (
+            f"kubectl scale deployment/{binding['deployment']} --current-replicas="
+            f"{_replicas(action)} --replicas={binding['expected_replicas']} "
+            f"-n {binding['namespace']}"
+        )
     # A read has no inverse; returning a command here would imply it changed
     # something. (`recreate_pod` likewise — the controller recreates the pod.)
     return None
@@ -569,6 +611,8 @@ def _live_args(action: Any) -> Dict[str, Any]:
             # Only when there is no resource change: `live_tool_for_action`
             # prefers the resource tool, and sending env to it would be ignored.
             args["env"] = _find_env_map(params)
+    # The state the write was approved against; the executor refuses without it.
+    args.update(precondition_args(executor_tool_for_action(action), params))
     if action_type in READ_ONLY_ACTIONS:
         # A read takes no dry_run: there is nothing to not-do.
         args.pop("dry_run", None)
@@ -652,8 +696,9 @@ def classify_live_response(response: Any) -> tuple[str, str]:
     if remote_status in _ERROR_STATUSES:
         return "ERROR", detail
     if remote_status == "ALREADY_AT_TARGET":
-        # A bound rollback whose target was already live: the state it was
-        # approved to reach holds, and nothing was written to reach it.
+        # A bound write whose end state already held (the rollback target was
+        # live, the replica count already set, the pod already replaced): the
+        # state it was approved to reach holds, and nothing was written.
         return "EXECUTED", f"no write: already on the approved target; {detail}"
     if remote_status in _REFUSAL_STATUSES or applied is False:
         return "REFUSED", detail

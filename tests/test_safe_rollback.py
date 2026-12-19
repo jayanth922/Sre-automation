@@ -47,6 +47,7 @@ from sre_agent.rollback_binding import (
     rollback_command,
     select_rollback_target,
 )
+from sre_agent.write_preconditions import bind_preconditions
 
 CONTEXT = ExecutionContext(
     organization_id="11111111-1111-1111-1111-111111111111",
@@ -145,7 +146,9 @@ def _state(*actions):
 
 
 def _bind(state, caller):
+    """What the graph's binding node does: rollbacks first, then every other write."""
     state.update(asyncio.run(bind_rollbacks(state, tool_caller=caller)))
+    state.update(asyncio.run(bind_preconditions(state, tool_caller=caller)))
     return state
 
 
@@ -282,7 +285,11 @@ def test_a_template_write_earlier_in_the_plan_leaves_the_rollback_unbound(server
     edge = Edge(server, api)
     state = _bind(_state(_action("restart"), _action()), edge)
     assert "rewrites deployment/checkout's template first" in _binding(state, 1)["unbound_reason"]
-    assert edge.calls == []
+    # The restart itself is bound to the live template, from the one read;
+    # nothing is read for the rollback that would follow it.
+    assert edge.tools() == ["get_rollout_state"]
+    restart = state["remediation_plan"].actions[0].parameters["precondition"]
+    assert restart["expected_template_hash"] == edge.responses[0][1]["current_template_hash"]
 
 
 def test_target_selection_refuses_a_paused_or_undated_history():

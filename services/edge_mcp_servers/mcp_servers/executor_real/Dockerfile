@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY mcp_servers/executor_real/guardrails.py .
 COPY mcp_servers/executor_real/rollout.py .
+COPY mcp_servers/executor_real/preconditions.py .
 COPY mcp_servers/executor_real/server.py .
 COPY mcp_auth.py .
 COPY relay_credentials.py .

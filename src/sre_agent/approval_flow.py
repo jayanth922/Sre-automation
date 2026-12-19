@@ -225,6 +225,59 @@ def _rollback_binding_lines(rep: Dict[str, Any]) -> List[str]:
     ]
 
 
+def _precondition_lines(rep: Dict[str, Any]) -> List[str]:
+    """The cluster state a restart, scale, config patch or pod recreation is
+    bound to, and what it overwrites. The approval hash covers exactly this;
+    any other state at execution is refused as drift."""
+    from types import SimpleNamespace
+
+    from sre_agent.executor import _redact_env_value, executor_tool_for_action
+    from sre_agent.write_preconditions import bound_precondition
+
+    parameters = rep.get("parameters")
+    tool = executor_tool_for_action(
+        SimpleNamespace(action_type=str(rep.get("action_type") or "").lower(), parameters=parameters)
+    )
+    binding = bound_precondition(tool, parameters)
+    if binding is None:
+        return []
+
+    def unset(value: Any) -> str:
+        return "unset" if value is None else str(value)
+
+    if tool == "scale_deployment":
+        return [
+            f"    ↳ runs only while deployment/{binding['deployment']} asks for "
+            f"{binding['expected_replicas']} replicas; any other count is refused as drift"
+        ]
+    if tool == "recreate_pod":
+        owner = binding.get("owner") or {}
+        return [
+            f"    ↳ deletes only pod incarnation `{binding['expected_uid']}` "
+            f"({owner.get('kind')}/{owner.get('name')} recreates it); "
+            "a pod already replaced is left alone"
+        ]
+    revision = binding.get("expected_revision")
+    label = f"revision {revision}, " if revision is not None else ""
+    lines = [
+        f"    ↳ runs only while deployment/{binding['deployment']} is on template "
+        f"`{binding['expected_template_hash']}` ({label}"
+        f"{_images_text(binding.get('expected_images'))}); any other is refused as drift"
+    ]
+    if "prior_limits" in binding:
+        overwritten = ", ".join(
+            f"{key} {unset(value)}" for key, value in sorted(binding["prior_limits"].items())
+        )
+        lines.append(f"    ↳ replaces container `{binding['container']}` limits: {overwritten}")
+    if "prior_env" in binding:
+        overwritten = ", ".join(
+            f"{key}={_redact_env_value(key, value) if value is not None else '(unset)'}"
+            for key, value in sorted(binding["prior_env"].items())
+        )
+        lines.append(f"    ↳ replaces container `{binding['container']}` env: {overwritten}")
+    return lines
+
+
 def format_approval_request(
     report_payload: Dict[str, Any],
     expires_at: datetime,
@@ -321,6 +374,7 @@ def format_approval_request(
         )
         lines.append(f"{line}: {reason}" if reason else line)
         lines += _rollback_binding_lines(rep)
+        lines += _precondition_lines(rep)
     if len(reports) > max_actions:
         lines.append(f"… and {len(reports) - max_actions} more.")
 
@@ -1442,6 +1496,7 @@ async def decide_action_approval(
     await notify_authorized(on_authorized, approval_request_id)
 
     from langgraph.types import Command
+
     from .redis_state_store import get_state_store
 
     state_store = get_state_store()

@@ -128,31 +128,39 @@ async def _rollback_binding_node(
     state: AgentState,
     execution_context: Any = None,
 ) -> Dict[str, Any]:
-    """Bind each planned rollback to the revision it restores and replaces.
+    """Bind each planned write to the cluster state its approver will see.
 
     Between `severity_telemetry` and `approval_prepare`, so the approval
-    request — and the approval hash — carry the target template and the one
-    it expects to replace, read from the deployment's history now, not
-    resolved as "the previous revision" whenever the rollback finally runs.
-    The binding lives in the plan, so act_gate's rebuild of the report reads
-    the same one. A rollback that cannot be bound is blocked in the report,
-    with the reason. See `rollback_binding`.
+    request — and the approval hash — carry what each write was read against:
+    a rollback's target template and the one it replaces, not "the previous
+    revision" whenever it finally runs (`rollback_binding`); a restart's or a
+    config patch's current template, a scale's starting replica count, a pod's
+    UID (`write_preconditions`). The bindings live in the plan, so act_gate's
+    rebuild of the report reads the same ones. A write that cannot be bound is
+    blocked in the report, with the reason.
     """
-    from .rollback_binding import bind_rollbacks
+    from .rollback_binding import _replace, bind_rollbacks
+    from .write_preconditions import bind_preconditions
+
+    async def bind(tool_caller: Any = None) -> Dict[str, Any]:
+        update = await bind_rollbacks(state, execution_context, tool_caller=tool_caller)
+        staged = _replace(state, **update) if update else state
+        more = await bind_preconditions(staged, execution_context, tool_caller=tool_caller)
+        return {**update, **more}
 
     try:
-        return await bind_rollbacks(state, execution_context)
+        return await bind()
     except Exception as exc:
         # Never fall through with the planner's own parameters: a binding the
-        # model wrote is not evidence. Unbind every rollback instead.
-        logger.exception("Rollback binding failed; every rollback stays unbound")
+        # model wrote is not evidence. Unbind every write instead.
+        logger.exception("Write binding failed; every bound write stays unbound")
         # Python unbinds `exc` when the except block ends; keep the message.
         reason = str(exc)
 
         async def _unavailable(tool_name: str, args: Dict[str, Any]) -> Any:
-            raise RuntimeError(f"rollback binding failed: {reason}")
+            raise RuntimeError(f"write binding failed: {reason}")
 
-        return await bind_rollbacks(state, execution_context, tool_caller=_unavailable)
+        return await bind(tool_caller=_unavailable)
 
 
 async def _prepare_approval_node(

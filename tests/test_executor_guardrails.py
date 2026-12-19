@@ -26,6 +26,10 @@ _spec.loader.exec_module(guardrails)
 
 guardrail_check = guardrails.guardrail_check
 
+# What a write is approved against: a template, a replica count, a pod UID.
+TEMPLATE = {"expected_template_hash": "abc123"}
+POD = {"expected_uid": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
@@ -40,7 +44,7 @@ def _clean_env(monkeypatch):
 
 
 def test_restart_in_allowed_namespace_ok():
-    ok, _ = guardrail_check("restart", "demo-app")
+    ok, _ = guardrail_check("restart", "demo-app", TEMPLATE)
     assert ok is True
 
 
@@ -60,7 +64,7 @@ def test_scale_to_zero_refused():
 
 
 def test_scale_above_floor_ok():
-    ok, _ = guardrail_check("scale", "demo-app", {"replicas": 3})
+    ok, _ = guardrail_check("scale", "demo-app", {"replicas": 3, "expected_replicas": 2})
     assert ok is True
 
 
@@ -71,18 +75,18 @@ def test_scale_missing_replicas_refused():
 
 def test_custom_namespace_allow_list(monkeypatch):
     monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "prod-a, prod-b")
-    assert guardrail_check("restart", "prod-a")[0] is True
-    assert guardrail_check("restart", "demo-app")[0] is False
+    assert guardrail_check("restart", "prod-a", TEMPLATE)[0] is True
+    assert guardrail_check("restart", "demo-app", TEMPLATE)[0] is False
 
 
 def test_custom_min_replicas_floor(monkeypatch):
     monkeypatch.setenv("EXECUTOR_MIN_REPLICAS", "2")
-    assert guardrail_check("scale", "demo-app", {"replicas": 1})[0] is False
-    assert guardrail_check("scale", "demo-app", {"replicas": 2})[0] is True
+    assert guardrail_check("scale", "demo-app", {"replicas": 1, "expected_replicas": 3})[0] is False
+    assert guardrail_check("scale", "demo-app", {"replicas": 2, "expected_replicas": 3})[0] is True
 
 
 def test_recreate_pod_in_allowed_namespace_ok():
-    ok, _ = guardrail_check("recreate_pod", "demo-app")
+    ok, _ = guardrail_check("recreate_pod", "demo-app", POD)
     assert ok is True
 
 
@@ -95,7 +99,7 @@ def test_env_patch_with_plain_flags_ok():
     ok, _ = guardrail_check(
         "patch_deployment_env",
         "demo-app",
-        {"env": {"LOG_LEVEL": "debug", "SLOW_QUERY_RATE": "0"}},
+        {"env": {"LOG_LEVEL": "debug", "SLOW_QUERY_RATE": "0"}, **TEMPLATE},
     )
     assert ok is True
 
@@ -152,14 +156,14 @@ def test_value_length_cap(monkeypatch):
         "patch_deployment_env", "demo-app", {"env": {"A": "123456789"}}
     )[0] is False
     assert guardrail_check(
-        "patch_deployment_env", "demo-app", {"env": {"A": "1234"}}
+        "patch_deployment_env", "demo-app", {"env": {"A": "1234"}, **TEMPLATE}
     )[0] is True
 
 
 def test_operator_narrowing_allow_list(monkeypatch):
     monkeypatch.setenv("EXECUTOR_ALLOWED_ENV_KEYS", "LOG_LEVEL, SLOW_QUERY_RATE")
     assert guardrail_check(
-        "patch_deployment_env", "demo-app", {"env": {"LOG_LEVEL": "debug"}}
+        "patch_deployment_env", "demo-app", {"env": {"LOG_LEVEL": "debug"}, **TEMPLATE}
     )[0] is True
     ok, reason = guardrail_check(
         "patch_deployment_env", "demo-app", {"env": {"CACHE_TTL": "60"}}
@@ -177,6 +181,33 @@ def test_env_patch_still_namespace_scoped():
 def test_read_only_config_dump_is_allow_listed():
     assert guardrail_check("get_deployment_config", "demo-app")[0] is True
     assert guardrail_check("get_deployment_config", "kube-system")[0] is False
+
+
+
+@pytest.mark.parametrize(
+    "action, params",
+    [
+        ("restart", {}),
+        ("patch_resource_limits", {}),
+        ("patch_deployment_env", {"env": {"LOG_LEVEL": "debug"}}),
+        ("restart", {"expected_template_hash": "Not-A-Hash"}),
+        ("scale", {"replicas": 3}),
+        ("scale", {"replicas": 3, "expected_replicas": "2"}),
+        ("scale", {"replicas": 3, "expected_replicas": True}),
+        ("recreate_pod", {}),
+        ("recreate_pod", {"expected_uid": "checkout-7d9f-abcde"}),
+    ],
+)
+def test_a_write_that_names_no_approved_state_is_refused(action, params):
+    """An unconditional write does whatever the cluster has become since the
+    approval, so the edge refuses it even if the agent side were bypassed."""
+    ok, reason = guardrail_check(action, "demo-app", params)
+    assert ok is False and "requires expected_" in reason
+
+
+def test_pod_reads_are_allow_listed_and_namespace_scoped():
+    assert guardrail_check("get_pod_state", "demo-app")[0] is True
+    assert guardrail_check("get_pod_state", "kube-system")[0] is False
 
 
 if __name__ == "__main__":
