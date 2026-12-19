@@ -254,6 +254,11 @@ async def create_cluster(
         llm_base_url=cluster.llm_base_url or None,
         llm_api_key=cluster.llm_api_key or None,
         llm_router_enabled=bool(cluster.llm_router_enabled),
+        # Operational policy, as update_cluster stores it. ClusterCreate has
+        # accepted both since they were added, and dropping them here left a
+        # cluster created as production unlabelled and on the default TTL.
+        environment=cluster.environment or None,
+        approval_ttl_minutes=cluster.approval_ttl_minutes or None,
     )
     if db_cluster.llm_provider:
         from sre_agent.cluster_context import resolve_authorized_llm

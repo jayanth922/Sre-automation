@@ -346,3 +346,32 @@ def test_create_with_routing_on_stores_no_model():
     )
     assert created.llm_router_enabled is True
     assert created.llm_model is None
+
+
+def test_create_stores_operational_policy():
+    """environment and approval_ttl_minutes survive create, not only update."""
+    from backend import crud, schemas
+
+    db = _Session()
+    created, _token = asyncio.run(
+        crud.create_cluster(
+            db,
+            schemas.ClusterCreate(
+                name="prod", environment="production", approval_ttl_minutes=30
+            ),
+            uuid.uuid4(),
+        )
+    )
+    assert created.environment == "production"
+    assert created.approval_ttl_minutes == 30
+
+
+def test_create_without_policy_leaves_the_deployment_default():
+    from backend import crud, schemas
+
+    db = _Session()
+    created, _token = asyncio.run(
+        crud.create_cluster(db, schemas.ClusterCreate(name="plain"), uuid.uuid4())
+    )
+    assert created.environment is None
+    assert created.approval_ttl_minutes is None

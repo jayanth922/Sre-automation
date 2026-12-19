@@ -77,6 +77,13 @@ if [ ! -f "$EDGE_DIR/.env" ] && [ -f "$EDGE_DIR/.env.example" ]; then
     echo -e "${GREEN}✅ services/edge_mcp_servers/.env created.${NC}"
     echo -e "${YELLOW}   Set a real GITHUB_TOKEN (and GITHUB_REPO) in services/edge_mcp_servers/.env before continuing.${NC}"
 fi
+# Both files hold secrets this script generates or syncs. A plain cp takes the
+# caller's umask, and a Codespace's default ACL makes that 0666, so set the
+# mode explicitly, also on files an earlier run left open.
+chmod 600 "$repo_root/.env"
+if [ -f "$EDGE_DIR/.env" ]; then
+    chmod 600 "$EDGE_DIR/.env"
+fi
 
 # Sync by current value, not by whether the file above was just created --
 # if this .env was created on an earlier run before the root MCP_SERVICE_TOKEN
