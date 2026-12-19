@@ -10,8 +10,12 @@ import pytest
 
 from sre_agent.execution_context import ExecutionContext
 from sre_agent.audit_context import clear_audit_context, set_audit_context
-from sre_agent.mcp_tool_wrapper import wrap_tool_with_namespace_scope
+from sre_agent.mcp_tool_wrapper import (
+    require_scoped_time_arguments,
+    wrap_tool_with_namespace_scope,
+)
 from sre_agent.namespace_scope import (
+    SCOPED_TIME_ARGUMENTS,
     InvestigationQueryScopeError,
     NamespaceScopeError,
     assert_action_namespace,
@@ -231,6 +235,112 @@ def test_a_too_wide_commit_search_is_told_not_to_ask_again():
         )
     assert "never allowed" in str(refused.value)
     assert "first" not in str(refused.value)
+
+
+def test_a_commit_search_without_a_start_says_what_to_do_with_an_empty_window():
+    """Rehearsal 4 (2026-12-19): after an empty window the specialist called
+    `list_commits` with no `since` at all, and was told only that a time value
+    was required, which reads as "try a wider one"."""
+    with pytest.raises(InvestigationQueryScopeError) as refused:
+        enforce_tool_arguments(
+            "list_commits", {}, _context(), investigation_scope=True
+        )
+    message = str(refused.value)
+    assert message.startswith("list_commits requires `since`")
+    assert "three hours" in message
+    assert "report it rather than searching again" in message
+
+
+_IN_WINDOW = {"start_time": "2026-09-19T09:55:00Z", "end_time": "2026-09-19T10:05:00Z"}
+_SCOPED_TIME_CALLS = {
+    "query_logs": {"logql": '{app="checkout-service"} |= "error"', **_IN_WINDOW},
+    "analyze_log_patterns": {"logql": '{app="checkout-service"}', **_IN_WINDOW},
+    "get_error_logs": {"app": "checkout-service", **_IN_WINDOW},
+    "get_metric": {
+        "query": 'up{service="checkout-service"}',
+        "time": "2026-09-19T10:00:00Z",
+    },
+    "get_metric_range": {"query": 'up{service="checkout-service"}', **_IN_WINDOW},
+    "get_golden_signals": {
+        "service": "checkout-service",
+        "time": "2026-09-19T10:00:00Z",
+    },
+    "list_commits": {
+        "since": "2026-09-19T08:00:00Z",
+        "until": "2026-09-19T10:00:00Z",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "tool_name,argument",
+    [(tool, arg) for tool, args in SCOPED_TIME_ARGUMENTS.items() for arg in args],
+)
+def test_every_argument_the_schema_marks_required_is_one_the_scope_refuses_without(
+    tool_name, argument
+):
+    """The schema mark is a promise about the scope check. Each one must hold:
+    a call is accepted with the argument and refused without it."""
+    call = _SCOPED_TIME_CALLS[tool_name]
+    enforce_tool_arguments(tool_name, dict(call), _context(), investigation_scope=True)
+    without = {k: v for k, v in call.items() if k != argument}
+    with pytest.raises(InvestigationQueryScopeError, match="require"):
+        enforce_tool_arguments(tool_name, without, _context(), investigation_scope=True)
+
+
+def _mcp_shaped_tool(name: str, schema: dict):
+    """A tool built the way langchain_mcp_adapters builds one: the server's
+    JSON schema as a dict `args_schema`."""
+    from langchain_core.tools import StructuredTool
+
+    async def call(**kwargs):
+        return kwargs
+
+    return StructuredTool(
+        name=name,
+        description="",
+        args_schema=schema,
+        coroutine=call,
+        response_format="content",
+    )
+
+
+def test_the_model_is_told_up_front_which_time_arguments_it_must_send():
+    """Rehearsal 4 (2026-12-19): Prometheus declares `time` optional, the model
+    left it out, and each refusal cost a turn of a lane's small budget."""
+    server_schema = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}, "time": {"type": "string"}},
+        "required": ["query"],
+    }
+    tool = _mcp_shaped_tool("get_metric", server_schema)
+
+    wrap_tool_with_namespace_scope(tool, _context())
+
+    assert tool.args_schema["required"] == ["query", "time"]
+    assert tool.args_schema["properties"] == server_schema["properties"]
+    # The server's own listing may share this dict; it is never edited.
+    assert server_schema["required"] == ["query"]
+
+
+def test_only_arguments_the_server_declares_are_marked():
+    tool = _mcp_shaped_tool(
+        "list_commits",
+        {"type": "object", "properties": {"repo": {"type": "string"}}},
+    )
+    require_scoped_time_arguments(tool)
+    assert "required" not in tool.args_schema
+
+
+def test_tools_without_a_time_bound_keep_their_schema():
+    schema = {
+        "type": "object",
+        "properties": {"since": {"type": "string"}},
+        "required": [],
+    }
+    tool = _mcp_shaped_tool("list_pods", schema)
+    require_scoped_time_arguments(tool)
+    assert tool.args_schema is schema
 
 
 def test_deterministic_verification_is_not_subject_to_specialist_query_gate():

@@ -78,7 +78,10 @@ _STATUS_FACTS: Dict[str, StatusFacts] = {
     ),
     "remediation_in_progress": StatusFacts(
         phase="remediating",
-        happening="the approved remediation is executing right now",
+        happening=(
+            "a remediation is executing right now, or has been applied and "
+            "is being verified"
+        ),
         command=None,
         command_effect="",
     ),

@@ -551,13 +551,10 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
             source_prefix="platform_telemetry",
         )
 
-    for key, value in measured.items():
-        if value is None:
-            links.append(evidence(key, None, source="missing", unknown=True))
-        elif not any(link.field == key and not link.unknown for link in links):
-            links.append(evidence(key, value, source="alert_labels_or_annotations"))
-
     # Named service from labels is one affected service — not agent_result keys.
+    # Settled before the missing-value pass below, which otherwise recorded
+    # `affected_services` twice in one decision: first "missing", then 1 from
+    # this label (rehearsal 4, 2026-12-19).
     if measured["affected_services"] is None and service:
         measured["affected_services"] = 1
         links.append(
@@ -567,6 +564,12 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
                 source=f"alert_label:service={service}",
             )
         )
+
+    for key, value in measured.items():
+        if value is None:
+            links.append(evidence(key, None, source="missing", unknown=True))
+        elif not any(link.field == key and not link.unknown for link in links):
+            links.append(evidence(key, value, source="alert_labels_or_annotations"))
 
     reflector = _get(state, "reflector_analysis")
     confidence = _as_float(_get(reflector, "confidence"))

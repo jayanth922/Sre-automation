@@ -1173,3 +1173,27 @@ def test_another_lane_handed_the_same_runbook_is_still_retried(
 
     assert len(seen) == 2
     assert budgets["cut_short"] == "no_tool_calls"
+
+
+def test_a_call_our_policy_refused_is_not_logged_as_a_tool_failure():
+    """Rehearsal 4 (2026-12-19): every scope refusal was logged at WARNING as
+    a "Real tool failure", which reads as a broken Prometheus or GitHub when
+    nothing outside the agent had failed."""
+    import logging
+
+    level, line = agent_nodes.tool_failure_log_line(
+        "Metrics Agent",
+        "get_metric",
+        "toolu_1",
+        "an explicit time value is required",
+        call_not_run=True,
+    )
+    assert level == logging.INFO
+    assert "Real tool failure" not in line
+    assert "refused before it ran: get_metric (id: toolu_1)" in line
+
+    level, line = agent_nodes.tool_failure_log_line(
+        "Metrics Agent", "get_metric", "toolu_2", "connection reset", call_not_run=False
+    )
+    assert level == logging.WARNING
+    assert "Real tool failure: get_metric (id: toolu_2): connection reset" in line

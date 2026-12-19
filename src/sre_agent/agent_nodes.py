@@ -332,6 +332,32 @@ def _cut_short_reason(
 _EVIDENCE_DIGEST_HEADER = "Evidence collected before this lane "
 
 
+def tool_failure_log_line(
+    agent: str,
+    tool_name: str,
+    tool_call_id: Any,
+    detail: str,
+    *,
+    call_not_run: bool,
+) -> tuple:
+    """``(level, message)`` for one failed tool call in a specialist lane.
+
+    A call our own scope or policy refused never reached the tool, so it is
+    logged as that, at INFO. Rehearsal 4 (2026-12-19) logged two such refusals
+    as WARNING "Real tool failure", which reads as an outage in a log search.
+    """
+    if call_not_run:
+        return (
+            logging.INFO,
+            f"{agent} - Tool call refused before it ran: {tool_name} "
+            f"(id: {tool_call_id}): {detail}",
+        )
+    return (
+        logging.WARNING,
+        f"{agent} - Real tool failure: {tool_name} (id: {tool_call_id}): {detail}",
+    )
+
+
 def _tool_result_text(content: Any) -> str:
     """A tool result's own text, without the content-block envelope.
 
@@ -1125,8 +1151,16 @@ class BaseAgentNode:
                                             if msg.additional_kwargs.get(CALL_NOT_RUN):
                                                 failure["kind"] = CALL_NOT_RUN
                                             tool_failures.append(failure)
-                                            logger.warning(
-                                                f"{self.name} - Real tool failure: {tool_name} (id: {tool_call_id}): {content_preview}"
+                                            logger.log(
+                                                *tool_failure_log_line(
+                                                    self.name,
+                                                    tool_name,
+                                                    tool_call_id,
+                                                    content_preview,
+                                                    call_not_run=bool(
+                                                        failure.get("kind")
+                                                    ),
+                                                )
                                             )
 
                 logger.info(

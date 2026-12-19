@@ -418,6 +418,70 @@ async def test_alertmanager_resolution_uses_the_external_clear_contract(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_clear_while_our_write_is_verified_is_evidence_not_a_close(
+    monkeypatch,
+):
+    """Rehearsal 4 (2026-12-19): the approved rollback cleared the alert, and
+    the webhook closed the incident as an external clear and ran the
+    external-clear side effects, 23 seconds before verification confirmed the
+    fix. Once a write is applied the incident reads in-progress, and a
+    clear then changes no status and fires no external-clear side effect."""
+    from backend import crud
+    from sre_agent import approval_flow
+    from sre_agent.api.v1 import alerts
+
+    incident = _Incident(models.IncidentStatus.REMEDIATION_IN_PROGRESS)
+    cluster = type(
+        "_Cluster", (), {"id": uuid.uuid4(), "org_id": uuid.uuid4()}
+    )()
+    events: list[dict] = []
+
+    async def find_incident(*_a, **_kw):
+        return incident
+
+    async def must_not_run(*_a, **_kw):
+        raise AssertionError("a clear during verification is not external")
+
+    async def timeline(_db, _incident_id, **kwargs):
+        events.append(kwargs)
+
+    class _Db:
+        async def execute(self, _stmt):
+            raise AssertionError("a clear during verification writes no status")
+
+        async def commit(self):
+            raise AssertionError("nothing to commit")
+
+    monkeypatch.setattr(crud, "find_active_incident_by_title", find_incident)
+    monkeypatch.setattr(crud, "create_incident_timeline_event", timeline)
+    monkeypatch.setattr(
+        approval_flow, "fire_external_alert_clear_side_effects", must_not_run
+    )
+
+    result = await alerts._reconcile_resolved_alert(
+        _Db(),
+        cluster,
+        {
+            "alertname": "CheckoutHighErrorRate",
+            "service": "checkout-service",
+            "labels": {"alertname": "CheckoutHighErrorRate"},
+        },
+    )
+
+    assert result["matched"] is True
+    assert result["mark_resolved"] is False
+    assert result["awaiting_verification"] is True
+    assert result["new_status"] == "remediation_in_progress"
+    assert incident.status == models.IncidentStatus.REMEDIATION_IN_PROGRESS
+    (event,) = events
+    assert event["event_type"] == "alert_resolved"
+    assert "cleared externally" not in event["content"]
+    assert "verification decides" in event["content"]
+    assert event["payload"]["awaiting_verification"] is True
+    assert event["payload"]["mark_resolved"] is False
+
+
+@pytest.mark.asyncio
 async def test_only_the_resolved_status_claim_winner_runs_clear_side_effects(
     monkeypatch,
 ):

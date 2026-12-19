@@ -175,7 +175,7 @@ def test_the_condition_is_reconciled_once_every_series_has_cleared(webhook):
     call, store = webhook
     tracking = store.open(
         "[inventory-service] InventorySlowQueries",
-        status=models.IncidentStatus.REMEDIATION_IN_PROGRESS,
+        status=models.IncidentStatus.AWAITING_APPROVAL,
     )
 
     result = call([_alert("resolved", query=f"q-{i}") for i in range(7)])

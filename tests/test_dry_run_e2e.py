@@ -820,15 +820,18 @@ class Incidents:
         self.status = "INVESTIGATING"
         self.guard_entries = 0
         self.guarded_writes = 0
+        self.applied_reports: List[bool] = []
         self._lock: Optional[asyncio.Lock] = None
 
     @contextlib.asynccontextmanager
     async def mutation_guard(self, incident_id, context):
-        """``_incident_mutation_guard``: the row stays locked through the write."""
-        from sre_agent.mutation_gateway import MutationRejected
+        """``_incident_mutation_guard``: the row stays locked through the write,
+        and the gateway reports back whether the write was applied, which is
+        what moves the incident in-progress before the lock is let go."""
+        from sre_agent.mutation_gateway import MutationRejected, _WriteOutcome
 
         if not incident_id:
-            yield
+            yield _WriteOutcome()
             return
         self._lock = self._lock or asyncio.Lock()
         async with self._lock:
@@ -840,8 +843,12 @@ class Incidents:
                     "incident_resolved", "The source alert cleared before this write could start"
                 )
             before = len(self.cluster.patches)
-            yield
+            outcome = _WriteOutcome()
+            yield outcome
             self.guarded_writes += len(self.cluster.patches) - before
+            self.applied_reports.append(outcome.applied)
+            if outcome.applied and self.status in {"INVESTIGATING", "AWAITING_APPROVAL"}:
+                self.status = "REMEDIATION_IN_PROGRESS"
 
     async def is_resolved(self, *, incident_id, cluster_id):
         assert (str(incident_id), str(cluster_id)) == (INCIDENT, CLUSTER)
@@ -1572,6 +1579,10 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     assert len(h.temporal.starts) == 1
     assert h.temporal.activities == ["execute_live_action_activity"]
     assert (h.incidents.guard_entries, h.incidents.guarded_writes) == (1, 1)
+    # The applied rollback is reported as applied, so an alert that clears
+    # while it is verified reads as evidence, not an external close.
+    assert h.incidents.applied_reports == [True]
+    assert h.incidents.status == "REMEDIATION_IN_PROGRESS"
     assert len(h.cluster.patches) == 1 and h.cluster.image == GOOD
     assert h.audits == [("EXECUTED", True)]
     [live] = run.act_report["live_results"]

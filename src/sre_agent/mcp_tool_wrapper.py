@@ -836,10 +836,39 @@ def _split_tool_call(payload: Any) -> tuple[Optional[Mapping[str, Any]], Any]:
     return None, payload
 
 
+def require_scoped_time_arguments(tool: Any) -> Any:
+    """Mark the time arguments the investigation scope refuses to go without
+    as required in the JSON schema the model is given.
+
+    MCP servers declare them optional (Prometheus and GitHub default them), so
+    the model sometimes left them out and only learned otherwise from a
+    refusal, which costs a turn. Only arguments the schema already declares
+    are marked, and the schema is copied, never edited in place: the same dict
+    may back the MCP session's own tool listing.
+    """
+    from .namespace_scope import SCOPED_TIME_ARGUMENTS
+
+    wanted = SCOPED_TIME_ARGUMENTS.get(getattr(tool, "name", ""), ())
+    schema = getattr(tool, "args_schema", None)
+    if not wanted or not isinstance(schema, Mapping):
+        return tool
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return tool
+    required = list(schema.get("required") or [])
+    missing = [arg for arg in wanted if arg in properties and arg not in required]
+    if missing:
+        object.__setattr__(
+            tool, "args_schema", {**schema, "required": required + missing}
+        )
+    return tool
+
+
 def wrap_tool_with_namespace_scope(tool: Any, context: Any) -> Any:
     """Enforce the execution context on namespaced MCP tool inputs."""
     from .namespace_scope import enforce_tool_arguments
 
+    require_scoped_time_arguments(tool)
     tool_name = getattr(tool, "name", "unknown_tool")
     original_invoke = getattr(tool, "invoke", None)
     original_ainvoke = getattr(tool, "ainvoke", None)

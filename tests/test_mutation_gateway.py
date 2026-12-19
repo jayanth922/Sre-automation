@@ -265,6 +265,152 @@ def test_incident_lock_is_held_through_the_external_write(monkeypatch):
     assert session.active is False
 
 
+class _InFlightSession:
+    """An incident lock that records the status write the gateway makes."""
+
+    def __init__(self, incident, order, *, fail_update=False):
+        self.incident = incident
+        self.order = order
+        self.fail_update = fail_update
+        self.active = False
+        self.updates = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    async def __aenter__(self):
+        self.active = True
+        return self
+
+    async def __aexit__(self, *_exc):
+        self.active = False
+        return False
+
+    async def execute(self, stmt):
+        if type(stmt).__name__ == "Update":
+            assert self.active, "the status must move while the lock is held"
+            self.order.append("status")
+            if self.fail_update:
+                raise RuntimeError("database went away")
+            self.updates.append(stmt.compile().params)
+            return SimpleNamespace(rowcount=1)
+        incident = self.incident
+
+        class _Result:
+            @staticmethod
+            def scalar_one_or_none():
+                return incident
+
+        return _Result()
+
+    async def commit(self):
+        self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
+
+
+def _in_flight_run(monkeypatch, status, caller, *, fail_update=False):
+    from backend import database
+    import sre_agent.mutation_gateway as gateway
+
+    monkeypatch.setattr(gateway, "get_state_store", lambda: FakeStore())
+    monkeypatch.setattr(gateway, "decide", lambda *_a, **_kw: _fresh())
+    monkeypatch.setattr(gateway, "_persist_audit_event", _no_audit)
+    incident_id = uuid.uuid4()
+    incident = SimpleNamespace(
+        id=incident_id, cluster_id=CONTEXT.cluster_id, status=status
+    )
+    order = []
+    session = _InFlightSession(incident, order, fail_update=fail_update)
+    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: session)
+
+    async def recorded_caller(tool, args):
+        order.append("write")
+        return await caller(tool, args)
+
+    gate = MutationGateContext(
+        decision="autonomous", severity=Severity.SEV3, incident_id=str(incident_id)
+    )
+    result = asyncio.run(
+        authorize_and_execute(
+            FakeAction(), gate, CONTEXT, recorded_caller, None, f"in-flight-{status}"
+        )
+    )
+    return result, session, order
+
+
+async def _applied(_tool, _args):
+    return {"status": "OK", "applied": True}
+
+
+def test_an_applied_write_moves_the_incident_in_progress_inside_its_lock(
+    monkeypatch,
+):
+    """Rehearsal 4 (2026-12-19): the approved rollback cleared the alert while
+    the incident still read `awaiting_approval`, so the webhook closed it as an
+    external clear. The status now moves with the write, under the same lock
+    the clear has to wait for."""
+    from backend import models
+
+    result, session, order = _in_flight_run(
+        monkeypatch, models.IncidentStatus.AWAITING_APPROVAL, _applied
+    )
+
+    assert result.status == "EXECUTED"
+    assert order == ["write", "status"]
+    (params,) = session.updates
+    assert params["status"] == models.IncidentStatus.REMEDIATION_IN_PROGRESS
+    # Compare-and-set on the status the lock read, never a blind overwrite.
+    assert models.IncidentStatus.AWAITING_APPROVAL in params.values()
+    assert session.commits == 1
+    assert session.active is False
+
+
+def test_a_write_that_errored_leaves_the_incident_status_alone(monkeypatch):
+    from backend import models
+
+    async def lost(_tool, _args):
+        raise RuntimeError("connection lost after dispatch")
+
+    result, session, order = _in_flight_run(
+        monkeypatch, models.IncidentStatus.AWAITING_APPROVAL, lost
+    )
+
+    assert result.status == "ERROR"
+    assert order == ["write"]
+    assert session.updates == []
+
+
+def test_a_failed_remediation_is_not_moved_back_in_progress(monkeypatch):
+    from backend import models
+
+    result, session, order = _in_flight_run(
+        monkeypatch, models.IncidentStatus.REMEDIATION_FAILED, _applied
+    )
+
+    assert result.status == "EXECUTED"
+    assert order == ["write"]
+    assert session.updates == []
+
+
+def test_a_lost_status_write_never_fails_the_applied_mutation(monkeypatch):
+    """The write already happened; failing here would make it look failed and
+    retry-unsafe. The cost of a lost status write is the old behaviour."""
+    from backend import models
+
+    result, session, order = _in_flight_run(
+        monkeypatch,
+        models.IncidentStatus.INVESTIGATING,
+        _applied,
+        fail_update=True,
+    )
+
+    assert result.status == "EXECUTED"
+    assert order == ["write", "status"]
+    assert session.commits == 0
+    assert session.rollbacks == 1
+
+
 def test_policy_mutation_between_plan_and_execute_hard_blocks(monkeypatch):
     import sre_agent.mutation_gateway as gateway
 

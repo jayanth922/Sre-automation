@@ -74,14 +74,41 @@ class InvestigationQueryScopeError(ValueError):
     """A read was too broad to be useful or economical for one incident."""
 
 
-def _parse_query_time(value: Any, *, now: datetime) -> datetime:
+# The time arguments `_enforce_investigation_query_scope` refuses a call
+# without. The tool wrapper marks them required in the schema the model is
+# given, so the model learns this from the tool definition rather than from a
+# refusal that costs one of its few turns: rehearsal 4 (2026-12-19) spent a
+# metrics turn on `get_metric` without `time` and a GitHub turn on
+# `list_commits` without `since`.
+SCOPED_TIME_ARGUMENTS: Mapping[str, tuple[str, ...]] = {
+    "query_logs": ("start_time", "end_time"),
+    "analyze_log_patterns": ("start_time", "end_time"),
+    "get_error_logs": ("start_time", "end_time"),
+    "get_metric": ("time",),
+    "get_metric_range": ("start_time", "end_time"),
+    "get_golden_signals": ("time",),
+    "list_commits": ("since",),
+}
+
+_MISSING_TIME = (
+    "an explicit time value is required: pass the alert's start time "
+    '(RFC3339 or unix seconds), a relative offset such as "10m", or '
+    '"now" for the current value'
+)
+_MISSING_COMMIT_SINCE = (
+    "list_commits requires `since`: the start of a window of at most three "
+    "hours that ends at the alert (RFC3339, unix seconds, or a relative "
+    'offset such as "2h"). If a window you already read held no commits, '
+    "that is your finding: report it rather than searching again."
+)
+
+
+def _parse_query_time(
+    value: Any, *, now: datetime, missing: str = _MISSING_TIME
+) -> datetime:
     text = str(value or "").strip()
     if not text:
-        raise InvestigationQueryScopeError(
-            "an explicit time value is required: pass the alert's start time "
-            '(RFC3339 or unix seconds), a relative offset such as "10m", or '
-            '"now" for the current value'
-        )
+        raise InvestigationQueryScopeError(missing)
     if text.lower() == "now":
         return now
     relative = _RELATIVE_TIME.fullmatch(text.lower())
@@ -112,9 +139,10 @@ def _require_bounded_window(
     end_key: str = "end_time",
     max_window: timedelta = MAX_INVESTIGATION_WINDOW,
     advice: str = "Query the alert window first.",
+    missing_start: str = _MISSING_TIME,
 ) -> None:
     now = datetime.now(timezone.utc)
-    start = _parse_query_time(args.get(start_key), now=now)
+    start = _parse_query_time(args.get(start_key), now=now, missing=missing_start)
     end = _parse_query_time(args.get(end_key), now=now)
     window = end - start
     if window.total_seconds() < 0:
@@ -194,6 +222,7 @@ def _enforce_investigation_query_scope(
                 "at the alert, and if it holds no commits, report that as your "
                 "finding."
             ),
+            missing_start=_MISSING_COMMIT_SINCE,
         )
         args["limit"] = min(_positive_int(args.get("limit"), 20), 20)
     elif tool_name == "list_pull_requests":

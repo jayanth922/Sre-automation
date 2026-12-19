@@ -991,7 +991,12 @@ async def _reconcile_resolved_alert(
                 f"series for `{alert['alertname']}` after a missed resolved "
                 "notification. "
                 if reconciliation_source == "prometheus_rule_recovery"
-                else f"Alert `{alert['alertname']}` cleared externally. "
+                else (
+                    f"Alert `{alert['alertname']}` cleared while a Sentinel "
+                    "remediation was being verified. "
+                    if decision.awaiting_verification
+                    else f"Alert `{alert['alertname']}` cleared externally. "
+                )
             )
             + f"{decision.reason}."
             + (
@@ -999,8 +1004,13 @@ async def _reconcile_resolved_alert(
                 if decision.masked_failed_remediation
                 else ""
             )
-            + " This closes the source-alert lifecycle only; it does not prove "
-            "that a Sentinel remediation succeeded."
+            + (
+                " The incident stays open: live verification decides whether "
+                "the fix worked, and the clear alone does not prove it."
+                if decision.awaiting_verification
+                else " This closes the source-alert lifecycle only; it does "
+                "not prove that a Sentinel remediation succeeded."
+            )
         ),
         payload={
             "alertname": alert["alertname"],
@@ -1008,6 +1018,7 @@ async def _reconcile_resolved_alert(
             "new_status": str(decision.new_status) if decision.new_status else None,
             "mark_resolved": decision.mark_resolved,
             "masked_failed_remediation": decision.masked_failed_remediation,
+            "awaiting_verification": decision.awaiting_verification,
             "ends_at": alert.get("ends_at") or None,
             "labels": alert.get("labels") or {},
             "reconciliation_source": reconciliation_source,
@@ -1031,6 +1042,7 @@ async def _reconcile_resolved_alert(
         "new_status": str(decision.new_status) if decision.new_status else None,
         "mark_resolved": decision.mark_resolved,
         "masked_failed_remediation": decision.masked_failed_remediation,
+        "awaiting_verification": decision.awaiting_verification,
         "reason": decision.reason,
     }
 

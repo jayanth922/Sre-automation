@@ -30,7 +30,7 @@ is_active_incident_status = _ar.is_active_incident_status
         ("investigating", True, False, "resolved"),
         ("investigated", True, False, "resolved"),
         ("awaiting_approval", True, False, "resolved"),
-        ("remediation_in_progress", True, False, "resolved"),
+        ("remediation_in_progress", False, False, "remediation_in_progress"),
         ("verification_unknown", True, False, "resolved"),
         ("remediation_failed", False, True, "remediation_failed"),
         ("resolved", False, False, None),
@@ -48,6 +48,30 @@ def test_reconcile_resolved_alert(status, mark_resolved, masked, new_status):
         assert decision.reason == "alert_cleared_but_remediation_failed"
     else:
         assert decision.matched is True
+    assert decision.awaiting_verification is (status == "remediation_in_progress")
+
+
+def test_a_clear_during_a_verified_write_is_left_to_verification():
+    """Rehearsal 4 (2026-12-19): our approved rollback cleared the alert while
+    it was being verified, and the clear closed the incident as external. A
+    write has been applied by the time the status reads in-progress, so the
+    clear is evidence for verification, not a verdict."""
+    decision = reconcile_resolved_alert("remediation_in_progress")
+    assert decision.matched is True
+    assert decision.mark_resolved is False
+    assert decision.new_status == "remediation_in_progress"
+    assert decision.masked_failed_remediation is False
+    assert decision.awaiting_verification is True
+    assert decision.reason == "alert_cleared_during_remediation"
+
+
+def test_a_crash_during_a_verified_write_is_still_recorded_as_a_crash():
+    decision = reconcile_resolved_alert(
+        "remediation_in_progress", workload_crashed=True
+    )
+    assert decision.mark_resolved is False
+    assert decision.cleared_by_workload_crash is True
+    assert decision.awaiting_verification is False
 
 
 def test_active_status_helper():

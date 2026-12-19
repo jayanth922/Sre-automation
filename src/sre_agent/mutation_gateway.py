@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -41,6 +42,24 @@ from .write_preconditions import scope_mismatch as write_scope_mismatch
 # shown to be. Later actions were planned on that state too, so the caller
 # stops the plan for a human rather than carrying on.
 ESCALATING_REJECTIONS = frozenset({"state_drift", "rollout_state_unavailable"})
+
+logger = logging.getLogger(__name__)
+
+# Statuses an applied write moves to `remediation_in_progress`. Until then an
+# alert clear means the problem went away without us; after it, the clear may
+# be our own fix taking effect, which only verification can tell apart.
+# `remediation_failed` and `verification_unknown` are left alone: each already
+# has its own clear rule, and both keep a human in charge.
+_IN_FLIGHT_FROM = frozenset(
+    {"open", "investigating", "investigated", "awaiting_approval"}
+)
+
+
+@dataclass
+class _WriteOutcome:
+    """Set by the gateway inside the incident lock once a write is applied."""
+
+    applied: bool = False
 
 
 class MutationRejected(PermissionError):
@@ -226,9 +245,17 @@ async def _incident_mutation_guard(
     The incident row remains locked through the external write. If recovery
     committed first, the mutation is refused; if execution acquired the lock
     first, the clear is serialized after that already-authorized write.
+
+    A write that was applied moves the incident to `remediation_in_progress`
+    before the lock is released, so the clear that write causes is read as
+    what it may be -- our own fix taking effect -- and left to verification.
+    In rehearsal 4 (2026-12-19) the incident still read `awaiting_approval`
+    when the approved rollback cleared the alert, so the webhook closed it as
+    "cleared externally" and fired the external-clear side effects 23 seconds
+    before verification confirmed the fix.
     """
     if not incident_id:
-        yield
+        yield _WriteOutcome()
         return
 
     from sqlalchemy import select
@@ -262,7 +289,46 @@ async def _incident_mutation_guard(
                 "incident_resolved",
                 "The source alert cleared before this write could start",
             )
-        yield
+        outcome = _WriteOutcome()
+        yield outcome
+        if outcome.applied:
+            await _mark_remediation_in_progress(db, incident)
+
+
+async def _mark_remediation_in_progress(db: Any, incident: Any) -> None:
+    """Compare-and-set the locked incident to `remediation_in_progress`.
+
+    Never raises: the write has already happened, and failing to record the
+    status must not turn it into a failed (and retry-unsafe) mutation. The
+    cost of a failure is the old behaviour, logged.
+    """
+    from sqlalchemy import update
+
+    from backend import models
+
+    status = getattr(incident.status, "value", incident.status)
+    if str(status) not in _IN_FLIGHT_FROM:
+        return
+    try:
+        await db.execute(
+            update(models.Incident)
+            .where(
+                models.Incident.id == incident.id,
+                models.Incident.status == incident.status,
+            )
+            .values(status=models.IncidentStatus.REMEDIATION_IN_PROGRESS)
+        )
+        await db.commit()
+    except Exception:
+        logger.exception(
+            "incident %s: a write was applied but its status could not be "
+            "moved to remediation_in_progress",
+            incident.id,
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 async def _persist_audit_event(
@@ -446,7 +512,7 @@ async def _authorize_and_execute_unclassified(
     _verify_scope(action, execution_context)
     async with _incident_mutation_guard(
         _field(gate_decision, "incident_id"), execution_context
-    ):
+    ) as write_outcome:
         if not idempotency_key or not str(idempotency_key).strip():
             raise MutationRejected(
                 "invalid_idempotency_key", "A non-empty idempotency key is required"
@@ -462,6 +528,9 @@ async def _authorize_and_execute_unclassified(
                 # Nothing was claimed or written; an audit failure here is
                 # still pre-claim, and a retry re-reads the same settled state.
                 await _persist_audit_event(execution_context, settled, approved=approved)
+                # Already on the approved target: the fix is in effect, and
+                # verification follows as it would after a write.
+                write_outcome.applied = settled.status == "EXECUTED"
                 return settled
         else:
             # Every other bound write is re-read by the executor itself, inside
@@ -509,6 +578,7 @@ async def _authorize_and_execute_unclassified(
             # it moved (for a rollback, after the check above): it wrote
             # nothing, and the plan built on that state stops for a human.
             raise MutationRejected("state_drift", result.detail)
+        write_outcome.applied = result.status == "EXECUTED"
         return result
 
 
