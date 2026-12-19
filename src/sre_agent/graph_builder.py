@@ -1886,6 +1886,21 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     - Errors: Are error rates elevated?
     - Saturation: Are resources (CPU, memory, disk) saturated?
 
+    Three claims these diagnoses kept getting wrong. Each needs its reading:
+    - Onset. A log result marked partial_result holds only the newest lines,
+      so its oldest line is not when anything began. Take an onset from
+      first_match_in_window (and its note), or from a metric range; if
+      neither was read, the onset is an unknown.
+    - Exclusions. Ruling a cause out ("no CPU or memory pressure", "dependency
+      healthy") needs a reading that shows it. A query with no_data, a
+      saturation block with measured=false, or a signal nobody queried
+      measured nothing: put it under unknowns, never in the chain or the
+      evidence as normal.
+    - The alert's threshold. The alert context's alert_rule is the condition
+      that fired the alert, and its description gives the value when it
+      fired. A runbook threshold says when to act or when a fix worked; never
+      write that crossing it fired the alert, unless alert_rule says so.
+
     Return your analysis in JSON format matching ReflectorAnalysis schema.
     """
 

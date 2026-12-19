@@ -319,3 +319,19 @@ def test_the_reflector_gets_its_own_output_ceiling(monkeypatch):
     assert seen["max_tokens"] == investigation_limits().reflection_max_output_tokens
     assert seen["max_tokens"] > 4096
     assert seen["include_raw"] is True
+
+
+def test_the_prompt_demands_a_reading_for_onset_exclusions_and_the_alert_threshold(reflector):
+    """Rehearsal labels (2026-12-19): a truncated log query's oldest line taken
+    as the onset, saturation called normal with no series behind it, and the
+    runbook's 0.45 credited with firing an alert whose rule fires above 0.10."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    prompt = " ".join(" ".join(prompts[0]).split())
+    assert "Take an onset from first_match_in_window" in prompt
+    assert "saturation block with measured=false" in prompt
+    assert "never in the chain or the evidence as normal" in prompt
+    assert "alert_rule is the condition that fired the alert" in prompt

@@ -1729,6 +1729,20 @@ async def _run_graph_impl(
                 # here would cancel it.
                 logger.warning(f"Runbook enrichment skipped: {runbook_err}")
 
+        # The rule's own condition, so a runbook threshold is never mistaken
+        # for the one that fired the alert. Same degrade-don't-raise contract.
+        if not effective_annotations.get("alert_rule"):
+            try:
+                from .context_builder import resolve_alert_rule
+
+                alert_rule = await resolve_alert_rule(
+                    tools, alert_name=alert_name, labels=effective_labels
+                )
+                if alert_rule:
+                    effective_annotations["alert_rule"] = alert_rule
+            except Exception as rule_err:
+                logger.warning(f"Alert rule enrichment skipped: {rule_err}")
+
         try:
             built_alert_context = AlertContext(
                 alert_name=alert_name,

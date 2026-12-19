@@ -133,6 +133,8 @@ def _format_alert_block(alert_context: Any) -> str:
             lines.append(f"summary: {annotations['summary']}")
         if annotations.get("description"):
             lines.append(f"description: {annotations['description']}")
+        if annotations.get("alert_rule"):
+            lines.append(f"alert rule (what fired it): {annotations['alert_rule']}")
     labels = data.get("labels") or {}
     if isinstance(labels, dict) and labels:
         compact = ", ".join(f"{k}={v}" for k, v in list(labels.items())[:8])
@@ -483,6 +485,10 @@ def build_specialist_task_brief(
         payload_lines.append(f"- summary: {annotations['summary']}")
     if annotations.get("description"):
         payload_lines.append(f"- description: {annotations['description']}")
+    if annotations.get("alert_rule"):
+        payload_lines.append(
+            f"- alert rule (what fired it): {annotations['alert_rule']}"
+        )
     if label_hints:
         payload_lines.append(f"- key labels: {', '.join(label_hints)}")
     if other_labels:

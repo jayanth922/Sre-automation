@@ -1,0 +1,346 @@
+"""Saturation must be measured before it is ruled out, and the alert's own rule
+must reach the agent.
+
+Five rehearsal diagnoses (2026-12-19) were labeled against the rubric. Three
+called CPU and memory "normal" when every saturation query had matched nothing:
+`get_golden_signals` averaged `container_cpu_usage_seconds_total`, a cAdvisor
+series this cluster never scrapes, and handed back a bare `[]`. Three credited
+the runbook's 0.45 acting threshold with firing CheckoutHighErrorRate, whose
+rule fires above 0.10; the agent never saw the rule.
+"""
+
+import asyncio
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+_MCP = Path(__file__).resolve().parents[1] / "services" / "edge_mcp_servers" / "mcp_servers"
+
+if "prometheus_api_client" not in sys.modules:
+    try:
+        importlib.import_module("prometheus_api_client")
+    except ModuleNotFoundError:
+        _stub = types.ModuleType("prometheus_api_client")
+        _stub.PrometheusConnect = MagicMock()
+        sys.modules["prometheus_api_client"] = _stub
+
+_spec = importlib.util.spec_from_file_location(
+    "prometheus_real_saturation", _MCP / "prometheus_real" / "server.py"
+)
+prom = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(prom)
+
+from sre_agent import act_phase  # noqa: E402
+from sre_agent.agent_state import AlertContext  # noqa: E402
+from sre_agent.context_builder import (  # noqa: E402
+    ContextBuilder,
+    render_alert_rule,
+    resolve_alert_rule,
+)
+from sre_agent.narrative import build_specialist_task_brief  # noqa: E402
+
+INCIDENT_UNIX = 1797660299.0
+
+
+def _sample(value):
+    return [{"metric": {}, "value": [INCIDENT_UNIX, str(value)]}]
+
+
+def _client(answer):
+    """A Prometheus client whose answer depends only on the query text."""
+    client = MagicMock()
+    client.queries = []
+
+    def custom_query(query, params=None):
+        client.queries.append(query)
+        return answer(query)
+
+    client.custom_query.side_effect = custom_query
+    client.custom_query_range.side_effect = lambda query, *a, **k: answer(query)
+    return client
+
+
+def _golden(answer, **kwargs):
+    client = _client(answer)
+    with patch.object(prom, "get_prom_client", return_value=client):
+        payload = json.loads(
+            asyncio.run(
+                prom.get_golden_signals(
+                    service="checkout-service", time="2026-12-19T06:04:59Z", **kwargs
+                )
+            )
+        )
+    return payload, client.queries
+
+
+# --------------------------------------------------------------------------
+# An empty result says it measured nothing.
+# --------------------------------------------------------------------------
+
+
+def test_an_empty_instant_query_is_marked_no_data():
+    with patch.object(prom, "get_prom_client", return_value=_client(lambda q: [])):
+        payload = json.loads(
+            asyncio.run(prom.get_metric(query='up{job="x"}', time="now"))
+        )
+    assert payload["no_data"] is True
+    assert "not evidence that the signal was normal" in payload["no_data_note"]
+
+
+def test_a_query_with_a_series_claims_nothing_about_absence():
+    with patch.object(prom, "get_prom_client", return_value=_client(lambda q: _sample(1))):
+        payload = json.loads(
+            asyncio.run(prom.get_metric(query='up{job="x"}', time="now"))
+        )
+    assert "no_data" not in payload
+
+
+def test_an_empty_range_query_is_marked_no_data():
+    with patch.object(prom, "get_prom_client", return_value=_client(lambda q: [])):
+        payload = json.loads(
+            asyncio.run(
+                prom.get_metric_range(
+                    query='up{job="x"}',
+                    start_time="2026-12-19T06:00:00Z",
+                    end_time="2026-12-19T06:10:00Z",
+                )
+            )
+        )
+    assert payload["no_data"] is True
+
+
+# --------------------------------------------------------------------------
+# Saturation is read from a series that exists, or declared unmeasured.
+# --------------------------------------------------------------------------
+
+
+def _meridian(query):
+    """Meridian: no cAdvisor, no namespace label on service scrapes; the
+    service's own process metrics, scraped at <svc>.<ns>.svc, and KSM limits."""
+    if query.startswith("sum(rate(process_cpu_seconds_total") and "instance=~" in query:
+        return _sample(0.031)
+    if query.startswith("sum(process_resident_memory_bytes") and "instance=~" in query:
+        return _sample(61_000_000)
+    if 'resource="cpu"' in query:
+        return _sample(0.5)
+    if 'resource="memory"' in query:
+        return _sample(268_435_456)
+    return []
+
+
+def test_saturation_falls_back_to_the_services_own_process_metrics():
+    payload, _ = _golden(_meridian, namespace="meridian")
+    saturation = payload["saturation"]
+
+    assert saturation["measured"] is True
+    cpu = saturation["cpu_cores"]
+    assert cpu["query"].startswith("sum(rate(process_cpu_seconds_total{")
+    assert cpu["value"]["result"][0]["value"][1] == "0.031"
+    assert cpu["tried_without_data"][0].startswith(
+        "sum(rate(container_cpu_usage_seconds_total{"
+    )
+    assert saturation["memory_bytes"]["value"]["result"][0]["value"][1] == "61000000"
+    assert saturation["cpu_limit_cores"]["value"]["result"][0]["value"][1] == "0.5"
+    assert "compare cpu_cores with cpu_limit_cores" in saturation["note"]
+
+
+def test_a_cluster_with_no_usage_series_says_saturation_is_unknown():
+    payload, _ = _golden(lambda q: [], namespace="meridian")
+    saturation = payload["saturation"]
+
+    assert saturation["measured"] is False
+    assert saturation["note"].startswith("NOT MEASURED")
+    assert "not observed to be normal" in saturation["note"]
+    for reading in ("cpu_cores", "memory_bytes", "cpu_limit_cores", "memory_limit_bytes"):
+        assert saturation[reading]["no_data"] is True
+    assert payload["latency"]["no_data"] is True
+
+
+def test_every_saturation_query_stays_inside_the_tenant_namespace():
+    _, queries = _golden(lambda q: [], namespace="meridian")
+    saturation_queries = [q for q in queries if "cpu" in q or "memory" in q]
+    assert len(saturation_queries) == 8
+    for query in saturation_queries:
+        assert 'namespace="meridian"' in query or "[.]meridian[.]svc" in query, query
+
+
+def test_container_cpu_is_a_rate_over_real_containers_not_an_average_counter():
+    _, queries = _golden(lambda q: [], namespace="meridian")
+    container = [q for q in queries if "container_cpu_usage_seconds_total" in q]
+    assert container == [
+        'sum(rate(container_cpu_usage_seconds_total{pod=~"checkout-service.*",'
+        'container!="",container!="POD",namespace="meridian"}[5m]))'
+    ]
+
+
+def test_raw_cores_and_bytes_never_fill_the_severity_engines_fraction():
+    """The severity engine reads `saturation` as 0-1 utilization."""
+    payload, _ = _golden(_meridian, namespace="meridian")
+    assert "saturation" not in act_phase._walk_metrics(payload)
+
+
+# --------------------------------------------------------------------------
+# The alert rule: read from Prometheus, carried to every specialist.
+# --------------------------------------------------------------------------
+
+RULES = {
+    "status": "success",
+    "data": {
+        "groups": [
+            {
+                "name": "meridian.rules",
+                "rules": [
+                    {
+                        "type": "alerting",
+                        "name": "CheckoutHighErrorRate",
+                        "query": '(\n  sum by(service) (rate(http_errors_total{service="checkout-service"}[5m]))\n  /\n  sum by(service) (rate(http_requests_total{service="checkout-service"}[5m]))\n) > 0.10',
+                        "duration": 120,
+                        "labels": {"severity": "critical", "service": "checkout-service"},
+                        "annotations": {"summary": "High error rate on checkout-service"},
+                        "health": "ok",
+                        "state": "firing",
+                        "alerts": [{"value": "3.728e-01"}],
+                    },
+                    {"type": "alerting", "name": "CheckoutHighLatency", "query": "x > 1.5"},
+                    {"type": "recording", "name": "CheckoutHighErrorRate", "query": "y"},
+                ],
+            }
+        ]
+    },
+}
+
+ALERT_LABELS = {
+    "alertname": "CheckoutHighErrorRate",
+    "severity": "critical",
+    "service": "checkout-service",
+}
+
+
+def _rule_lookup(payload):
+    response = MagicMock()
+    response.json.return_value = payload
+    response.raise_for_status.return_value = None
+    return patch("requests.get", return_value=response)
+
+
+def test_get_alert_rule_returns_only_the_named_alerting_rule(monkeypatch):
+    monkeypatch.setenv("PROMETHEUS_URL", "http://prometheus:9090")
+    with _rule_lookup(RULES):
+        payload = json.loads(asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate")))
+
+    assert payload["found"] == 1
+    rule = payload["rules"][0]
+    assert rule["expr"].endswith("> 0.10")
+    assert rule["for"] == "2m"
+    # Bounded: the active alert instances are not part of a definition.
+    assert "alerts" not in rule
+
+
+@pytest.mark.parametrize(
+    "seconds,written", [(0, "0s"), (120, "2m"), (3600, "1h"), (90, "90s"), ("bad", "bad")]
+)
+def test_rule_duration_reads_as_it_was_written(seconds, written):
+    assert prom._format_duration(seconds) == written
+
+
+def _tool_answer():
+    with _rule_lookup(RULES):
+        with patch.dict("os.environ", {"PROMETHEUS_URL": "http://prometheus:9090"}):
+            return asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate"))
+
+
+def test_the_rule_renders_as_the_condition_that_fired_the_alert():
+    line = render_alert_rule(_tool_answer(), ALERT_LABELS)
+    assert line == (
+        "fires once it has held for 2m: ( sum by(service) "
+        '(rate(http_errors_total{service="checkout-service"}[5m])) / sum by(service) '
+        '(rate(http_requests_total{service="checkout-service"}[5m])) ) > 0.10'
+    )
+
+
+def test_the_rule_arrives_through_an_mcp_content_block_envelope():
+    blocks = [{"type": "text", "text": _tool_answer()}]
+    assert render_alert_rule(blocks, ALERT_LABELS).endswith("> 0.10")
+
+
+def test_a_rule_whose_labels_the_alert_lacks_did_not_fire_it():
+    labels = {**ALERT_LABELS, "service": "payment-service"}
+    assert render_alert_rule(_tool_answer(), labels) is None
+
+
+def test_disagreeing_rules_render_nothing_rather_than_a_guess():
+    two = {
+        "rules": [
+            {"expr": "a > 0.10", "for": "2m", "labels": {}},
+            {"expr": "a > 0.30", "for": "2m", "labels": {}},
+        ]
+    }
+    assert render_alert_rule(json.dumps(two), ALERT_LABELS) is None
+
+
+@pytest.mark.parametrize("raw", ['{"rules":[],"error":"PROMETHEUS_URL not set"}', "", None])
+def test_no_rule_renders_nothing(raw):
+    assert render_alert_rule(raw, ALERT_LABELS) is None
+
+
+class FakeTool:
+    def __init__(self, name, handler):
+        self.name = name
+        self._handler = handler
+        self.calls = []
+
+    async def ainvoke(self, args):
+        self.calls.append(args)
+        return self._handler(args)
+
+
+def test_resolve_alert_rule_asks_for_the_alerts_own_rule():
+    answer = _tool_answer()
+    tool = FakeTool("get_alert_rule", lambda args: answer)
+    line = asyncio.run(
+        resolve_alert_rule([tool], alert_name="CheckoutHighErrorRate", labels=ALERT_LABELS)
+    )
+    assert tool.calls == [{"alert_name": "CheckoutHighErrorRate"}]
+    assert line.endswith("> 0.10")
+
+
+def test_a_failing_rule_lookup_degrades_to_no_rule():
+    def boom(args):
+        raise RuntimeError("prometheus down")
+
+    tool = FakeTool("get_alert_rule", boom)
+    assert (
+        asyncio.run(resolve_alert_rule([tool], alert_name="CheckoutHighErrorRate"))
+        is None
+    )
+    assert asyncio.run(resolve_alert_rule([], alert_name="CheckoutHighErrorRate")) is None
+
+
+def test_the_local_path_enriches_the_alert_with_its_rule():
+    answer = _tool_answer()
+    builder = ContextBuilder([FakeTool("get_alert_rule", lambda args: answer)])
+    context = asyncio.run(
+        builder.enrich_alert_context({"labels": ALERT_LABELS, "annotations": {}})
+    )
+    assert context.annotations["alert_rule"].endswith("> 0.10")
+
+
+def test_every_specialist_brief_carries_the_alert_rule():
+    alert = AlertContext(
+        alert_name="CheckoutHighErrorRate",
+        severity="critical",
+        labels=ALERT_LABELS,
+        annotations={
+            "description": "checkout-service error rate is 37.28% over the last 5 minutes.",
+            "alert_rule": "fires once it has held for 2m: (errors / requests) > 0.10",
+        },
+    )
+    brief = build_specialist_task_brief(
+        specialist_role="metrics_agent", objective="investigate", alert_context=alert
+    )
+    assert "alert rule (what fired it): fires once it has held for 2m" in brief

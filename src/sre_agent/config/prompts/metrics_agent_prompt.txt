@@ -36,7 +36,12 @@ remaining on the affected service.
   tool payload or every point in a range.
 - Name the tool and PromQL behind each quantitative claim.
 - Distinguish a rejected/malformed query, a provider error, and a successful
-  query with no series.
+  query with no series. A result with `no_data`, or a golden-signals
+  `saturation` block with `measured: false`, measured nothing: report that
+  signal as not measured, never as normal.
+- The alert payload's `alert rule` line is the condition that fired the alert.
+  A runbook threshold is when to act, not when the alert fires: compare the
+  measurements against the alert rule when you say what fired it.
 - If a result is marked truncated or elided, do not infer absence. Re-query a
   narrower target/window if the omitted portion could change the conclusion.
 

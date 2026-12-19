@@ -86,9 +86,63 @@ def _partial_result(fetched: int, limit: int, shown: int) -> dict:
                 if limit_reached
                 else f" ({fetched} lines matched in all)."
             )
-            + " To find the first occurrence, query a window that ends earlier."
+            + " The first matching line in the window is `first_match_in_window`."
         )
     return result
+
+
+def _iso_ns(ns: int) -> str:
+    """A Loki nanosecond stamp as RFC3339 to the millisecond, in UTC."""
+    seconds, rest = divmod(int(ns), 1_000_000_000)
+    moment = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S") + f".{rest // 1_000_000:03d}Z"
+
+
+def _first_match(
+    logql: str, logs: list, limit_reached: bool, start_ns: int, end_ns: int
+) -> dict:
+    """When this query's first matching line in its window was logged.
+
+    The answer is newest first, so once it stops at its limit its oldest line
+    is only where the cut fell. Two rehearsals (2026-12-19) still reported that
+    line as when errors began, with the PARTIAL notice in hand. A notice asks
+    the reader to run a second query; this runs it, so the onset arrives as a
+    field instead of as an inference. A first match at the window's own start
+    says nothing about onset either: the window may have opened mid-incident.
+    """
+    if not logs:
+        return {}
+    if limit_reached:
+        first_ns = _one_line_time(logql, start_ns, end_ns, "forward")
+    else:
+        first_ns = min(int(entry["timestamp"]) for entry in logs)
+    searched_from = _iso_ns(start_ns)
+    if first_ns is None:
+        return {
+            "first_match_in_window": None,
+            "searched_from": searched_from,
+            "first_match_note": (
+                "UNKNOWN: the oldest-first lookup failed, so when matching lines "
+                "began is not known. The oldest line shown is NOT the first."
+            ),
+        }
+    first = _iso_ns(first_ns)
+    if first_ns - start_ns <= _COVERAGE_SLACK_NS:
+        note = (
+            f"The first match ({first}) is within a minute of the window start "
+            f"({searched_from}), so matching lines may have begun before it. "
+            "Query a window that starts earlier before naming an onset."
+        )
+    else:
+        note = (
+            f"No line matched from {searched_from} until {first}: this is the "
+            "first matching line in the window."
+        )
+    return {
+        "first_match_in_window": first,
+        "searched_from": searched_from,
+        "first_match_note": note,
+    }
 
 
 def _log_text(message: str) -> str:
@@ -434,11 +488,15 @@ def _fetch_logs(
     # undistinguished, a typo reads as positive evidence of silence - which
     # is how trial 6's logs lane concluded the service was quiet from five
     # queries that could never have matched. Decide which case this is.
+    kept = logs[:bounded_limit]
     return {
-        "logs": logs[:bounded_limit],
+        "logs": kept,
         "limit": bounded_limit,
         "streams_matched": streams_matched,
         "diagnosis": {} if logs else _diagnose_empty_result(logql, start_ns, end_ns),
+        "first_match": _first_match(
+            logql, kept, len(kept) >= bounded_limit, start_ns, end_ns
+        ),
     }
 
 
@@ -464,7 +522,10 @@ def query_logs(
     
     Returns:
         JSON string with query results, newest lines first. `partial_result` is
-        present when older matching lines were left out.
+        present when older matching lines were left out. `first_match_in_window`
+        is when the first matching line in the window was logged, found by an
+        oldest-first lookup when the result was cut: take an onset from it, never
+        from the oldest line shown.
     """
     logger.info(f"Querying Loki: {logql}")
 
@@ -477,6 +538,7 @@ def query_logs(
             "streams_matched": fetched["streams_matched"],
             # Before the lines: a reader that cuts a long answer cuts its end.
             **_partial_result(len(logs), fetched["limit"], capped["logs_returned"]),
+            **fetched["first_match"],
             **capped,
             **fetched["diagnosis"],
         }
@@ -561,7 +623,8 @@ def analyze_log_patterns(
         pattern matched (its first group, if any) over every line analyzed;
         `sample_matches` is at most 10 of them. In `top_patterns`, `#` stands for
         an id or address. `partial_result` is present when older lines were left
-        out.
+        out; `first_match_in_window` is when the first matching line in the
+        window was logged, whether or not the result was cut.
     """
     logger.info(f"Analyzing log patterns: {logql}")
 
@@ -597,6 +660,7 @@ def analyze_log_patterns(
         "pattern": pattern,
         "total_logs": len(logs),
         **_partial_result(len(logs), fetched["limit"], len(logs)),
+        **fetched["first_match"],
         "pattern_matches": len(matched),
         "match_counts": [
             {"match": text, "count": count} for text, count in match_counts.most_common(20)

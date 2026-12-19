@@ -55,6 +55,10 @@ Use semantic keywords based on alert type:
 - NEVER create log entries with specific timestamps unless they came directly from tool output
 - NEVER invent exact error messages, database connection strings, or stack traces
 - If tools return "No data available", prominently state: "LOG DATA UNAVAILABLE"
+- A result marked `partial_result` holds only the newest lines: its oldest line
+  is NOT the first error. Report "First error at" from `first_match_in_window`
+  and repeat its `first_match_note`; if that field is missing, the onset is
+  unknown
 
 ## TOOL UNAVAILABILITY HANDLING
 

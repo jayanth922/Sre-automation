@@ -100,6 +100,78 @@ def _cap_vector_result(result: Any) -> Dict[str, Any]:
         payload["series_truncated"] = True
 
 
+NO_DATA_NOTE = (
+    "NO DATA: no series matched this query. That is not a reading of zero and "
+    "not evidence that the signal was normal: the metric or its labels may not "
+    "exist here (list_metric_names shows what does). Report this signal as not "
+    "measured."
+)
+
+
+def _mark_no_data(payload: Dict[str, Any], series: Any) -> Dict[str, Any]:
+    """Say so in the payload when a query matched no series at all.
+
+    An empty `result` reached the agent as `[]`, and three of five rehearsal
+    diagnoses (2026-12-19) turned exactly that into "no CPU or memory
+    pressure". Silence from a metric that does not exist reads the same as a
+    healthy one unless the tool says which it is.
+    """
+    if isinstance(series, list) and not series:
+        payload["no_data"] = True
+        payload["no_data_note"] = NO_DATA_NOTE
+    return payload
+
+
+def _saturation_candidates(
+    service: str, namespace: Optional[str], cpu_metric: str, memory_metric: str
+) -> Dict[str, List[str]]:
+    """PromQL for each saturation reading, best source first.
+
+    cAdvisor's per-container series come first. Not every cluster scrapes it
+    (Meridian scrapes its services and kube-state-metrics, nothing else), so the
+    process metrics every official Prometheus client library exports follow,
+    under the scrape job named for the service. Every candidate stays inside the
+    namespace when one is given: a `namespace` label where the scrape attaches
+    one, else a scrape target addressed as `<service>.<namespace>.svc`.
+    """
+    pods = f'pod=~"{service}.*",container!="",container!="POD"'
+    job = f'job="{service}"'
+    if namespace:
+        pods += f',namespace="{namespace}"'
+        process_scopes = [
+            f'{job},namespace="{namespace}"',
+            f'{job},instance=~"{service}[.]{namespace}[.]svc.*"',
+        ]
+    else:
+        process_scopes = [job]
+    limit_scope = f'pod=~"{service}.*"' + (
+        f',namespace="{namespace}"' if namespace else ""
+    )
+    return {
+        "cpu_cores": [f"sum(rate({cpu_metric}{{{pods}}}[5m]))"]
+        + [f"sum(rate(process_cpu_seconds_total{{{s}}}[5m]))" for s in process_scopes],
+        "memory_bytes": [f"sum({memory_metric}{{{pods}}})"]
+        + [f"sum(process_resident_memory_bytes{{{s}}})" for s in process_scopes],
+        "cpu_limit_cores": [
+            f'sum(kube_pod_container_resource_limits{{resource="cpu",{limit_scope}}})'
+        ],
+        "memory_limit_bytes": [
+            f'sum(kube_pod_container_resource_limits{{resource="memory",{limit_scope}}})'
+        ],
+    }
+
+
+SATURATION_MEASURED_NOTE = (
+    "Raw usage, not a verdict: saturation means usage near a limit, so compare "
+    "cpu_cores with cpu_limit_cores and memory_bytes with memory_limit_bytes. A "
+    "process_* reading covers the process the scrape reached, not every replica."
+)
+SATURATION_UNMEASURED_NOTE = (
+    "NOT MEASURED: no CPU or memory usage series exists for this service under "
+    "any query tried. Saturation is unknown; it was not observed to be normal."
+)
+
+
 def get_prom_client() -> Optional[PrometheusConnect]:
     """
     Get Prometheus client, attempting to initialize if necessary.
@@ -351,7 +423,7 @@ async def get_metric(query: str, time: str = None) -> str:
         else:
             result = await loop.run_in_executor(None, client.custom_query, query)
 
-        payload = _cap_vector_result(result)
+        payload = _mark_no_data(_cap_vector_result(result), result)
         payload.update(
             _evaluation_stamp(
                 result,
@@ -426,7 +498,7 @@ async def get_metric_range(query: str, start_time: str, end_time: str, step: str
             end_dt,
             step,
         )
-        payload = _downsample_range_result(result)
+        payload = _mark_no_data(_downsample_range_result(result), result)
         text = json.dumps(payload, separators=(",", ":"), default=str)
         # Last-resort safety net: even a capped series/points count can be
         # huge if label sets are verbose. Hard-cap the serialized size too.
@@ -469,8 +541,16 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     Metric names are configurable via environment variables:
     - PROM_LATENCY_METRIC: histogram metric for latency (default: http_request_duration_seconds_bucket)
     - PROM_TRAFFIC_METRIC: counter metric for traffic (default: http_requests_total)
-    - PROM_CPU_METRIC: gauge metric for CPU saturation (default: container_cpu_usage_seconds_total)
+    - PROM_CPU_METRIC: per-container CPU-seconds counter (default: container_cpu_usage_seconds_total)
+    - PROM_MEMORY_METRIC: per-container memory gauge (default: container_memory_working_set_bytes)
     - PROM_SERVICE_LABEL: label name for service filtering (default: service)
+
+    Saturation is reported as readings, not a verdict: `cpu_cores`,
+    `memory_bytes` and, where kube-state-metrics runs, the limits they are
+    measured against. When the container metrics do not exist, the service's
+    own process metrics are tried. `saturation.measured` is false when no
+    usage series exists at all, which means saturation is unknown, not normal.
+    A signal whose query matched nothing carries `no_data: true`.
 
     Args:
         service: Service name to query
@@ -490,16 +570,19 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     latency_metric = os.getenv("PROM_LATENCY_METRIC", "http_request_duration_seconds_bucket")
     traffic_metric = os.getenv("PROM_TRAFFIC_METRIC", "http_requests_total")
     cpu_metric = os.getenv("PROM_CPU_METRIC", "container_cpu_usage_seconds_total")
+    memory_metric = os.getenv("PROM_MEMORY_METRIC", "container_memory_working_set_bytes")
     service_label = os.getenv("PROM_SERVICE_LABEL", "service")
 
     namespace_filter = f',namespace="{namespace}"' if namespace else ""
 
-    # Build PromQL queries for Golden Signals
+    # Build PromQL queries for Golden Signals. Saturation is not one of them:
+    # `avg(<cpu-seconds counter>)` averaged a counter (a meaningless number when
+    # it matched) and on a cluster without cAdvisor matched nothing, which the
+    # agent then read as "saturation normal". It is measured below.
     queries = {
         "latency": f'histogram_quantile(0.99, rate({latency_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
         "traffic": f'sum(rate({traffic_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
         "errors": f'sum(rate({traffic_metric}{{{service_label}="{service}",status=~"5.."{namespace_filter}}}[5m]))',
-        "saturation": f'avg({cpu_metric}{{pod=~"{service}.*"{namespace_filter}}})',
     }
 
     # Query all signals
@@ -516,26 +599,61 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
             coerce_error = f"could not parse time={time!r} ({coerce_err})"
             logger.warning(f"Could not coerce time={time!r}: {coerce_err}")
     first_sample: Any = None
+
+    async def run(query: str) -> Any:
+        if time_params:
+            return await loop.run_in_executor(
+                None, lambda: client.custom_query(query, params=time_params)
+            )
+        return await loop.run_in_executor(None, client.custom_query, query)
+
     for signal_name, query in queries.items():
         try:
-            if time_params:
-                result = await loop.run_in_executor(
-                    None, lambda q=query: client.custom_query(q, params=time_params)
-                )
-            else:
-                result = await loop.run_in_executor(None, client.custom_query, query)
+            result = await run(query)
             if first_sample is None and _sample_timestamp(result) is not None:
                 first_sample = result
-            results[signal_name] = {
-                "query": query,
-                "value": _cap_vector_result(result),
-            }
+            results[signal_name] = _mark_no_data(
+                {"query": query, "value": _cap_vector_result(result)}, result
+            )
         except Exception as e:
             logger.warning(f"Failed to query {signal_name}: {e}")
             results[signal_name] = {
                 "query": query,
                 "error": str(e),
             }
+
+    saturation: Dict[str, Any] = {}
+    for reading, candidates in _saturation_candidates(
+        service, namespace, cpu_metric, memory_metric
+    ).items():
+        tried: List[str] = []
+        entry: Dict[str, Any] = {}
+        for query in candidates:
+            try:
+                result = await run(query)
+            except Exception as e:
+                logger.warning(f"Failed to query saturation {reading}: {e}")
+                entry = {"query": query, "error": str(e)}
+                continue
+            if isinstance(result, list) and result:
+                if first_sample is None and _sample_timestamp(result) is not None:
+                    first_sample = result
+                entry = {"query": query, "value": _cap_vector_result(result)}
+                break
+            tried.append(query)
+        if "value" not in entry:
+            entry = _mark_no_data(dict(entry), [])
+        if tried:
+            entry["tried_without_data"] = tried
+        saturation[reading] = entry
+    measured = any(
+        "value" in saturation.get(reading, {}) for reading in ("cpu_cores", "memory_bytes")
+    )
+    results["saturation"] = {
+        "measured": measured,
+        "note": SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE,
+        **saturation,
+    }
 
     results["query_scope"] = _evaluation_stamp(
         first_sample,
@@ -544,6 +662,90 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         coerce_error=coerce_error,
     )
     return json.dumps(results, separators=(",", ":"), default=str)
+
+
+MAX_ALERT_RULES = 5
+
+
+def _format_duration(seconds: Any) -> str:
+    """Prometheus's rule `duration` (seconds) as the `for:` it was written as."""
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return str(seconds)
+    if total <= 0:
+        return "0s"
+    for unit, size in (("h", 3600), ("m", 60)):
+        if total % size == 0:
+            return f"{total // size}{unit}"
+    return f"{total}s"
+
+
+def _alert_rules_named(payload: Any, alert_name: str) -> List[Dict[str, Any]]:
+    """The alerting rules called `alert_name` in a /api/v1/rules answer."""
+    groups = ((payload or {}).get("data") or {}).get("groups") or []
+    found: List[Dict[str, Any]] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        for rule in group.get("rules") or []:
+            if not isinstance(rule, dict) or rule.get("type", "alerting") != "alerting":
+                continue
+            if str(rule.get("name") or "") != alert_name:
+                continue
+            found.append(
+                {
+                    "group": group.get("name"),
+                    "expr": rule.get("query"),
+                    "for": _format_duration(rule.get("duration", 0)),
+                    "labels": rule.get("labels") or {},
+                    "annotations": rule.get("annotations") or {},
+                    "health": rule.get("health"),
+                    "state": rule.get("state"),
+                }
+            )
+    return found[:MAX_ALERT_RULES]
+
+
+@mcp.tool()
+async def get_alert_rule(alert_name: str) -> str:
+    """
+    The alerting rule that raises `alert_name`: its PromQL expression, how
+    long that expression must hold before the alert fires (`for`), and its
+    labels, annotations and health.
+
+    The rule's own comparison is the threshold that fired the alert. A
+    runbook's thresholds say when to act or when a fix has worked; they are not
+    the alert's, and the alert can fire well below them.
+    """
+    prometheus_url = os.getenv("PROMETHEUS_URL")
+    if not prometheus_url:
+        return json.dumps({"alert_name": alert_name, "rules": [], "error": "PROMETHEUS_URL not set"})
+
+    try:
+        import requests
+
+        loop = asyncio.get_event_loop()
+        resp = await loop.run_in_executor(
+            None,
+            lambda: requests.get(
+                f"{prometheus_url.rstrip('/')}/api/v1/rules",
+                params={"type": "alert"},
+                timeout=10,
+            ),
+        )
+        resp.raise_for_status()
+        rules = _alert_rules_named(resp.json(), alert_name)
+    except Exception as e:
+        logger.warning(f"Alert rule lookup failed for {alert_name!r}: {e}")
+        return json.dumps(
+            {"alert_name": alert_name, "rules": [], "error": f"rule lookup failed: {e}"}
+        )
+    return json.dumps(
+        {"alert_name": alert_name, "rules": rules, "found": len(rules)},
+        separators=(",", ":"),
+        default=str,
+    )
 
 
 @mcp.tool()
