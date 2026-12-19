@@ -39,22 +39,19 @@ Standing rule: batch every open fix, verify offline, then spend.
 - New artifact fields need a producer→consumer round-trip test.
 
 ## Completed or verified work
-- Two paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
+- Paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
 - Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs fixed).
 
 ## Active problem
-- PRs #61 and #62 (draft, `action-preconditions` → `ci-images`): CI green
-  except the release-evaluation gate (and the quality gate needing it),
-  failing closed on protected paths until a paired eval bundle exists.
+- PR #62 (draft, → `ci-images`): CI green but the release-evaluation and
+  quality gates (fail closed until a paired eval bundle exists).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` ready except the real
   Anthropic key (Mac `.env` holds a placeholder): release `f10423f` verified,
   k3s + Meridian healthy (error ratio 0), edge MCPs on the k3s kubeconfig,
-  spend rails live and **halted**, 0 incidents. $0 probes from the worker:
-  executor `get_rollout_state` reads revisions [2, 1] (a rollback after the
-  fault binds to 2); metrics and Loki MCPs see checkout. No Slack: a human
-  approves via `cs_approve.py` (same /status → /approve call).
+  spend rails live and **halted**, 0 incidents. $0 probes: executor
+  `get_rollout_state` reads revisions [2, 1]; metrics and Loki see checkout.
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
 
 ## Relevant files
@@ -78,29 +75,36 @@ Standing rule: batch every open fix, verify offline, then spend.
   SUCCESS, 7 cases; 3 seeded rule mutants caught.
 - `tests/test_release_delivery.py` → 53 passed. Live:
   `release.py resolve <sha> --out <file>` → 10 images verified.
-- `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build`.
 
 ## Known blockers or risks
 - Budget: no paid run without explicit approval; price first. ≈$16.60 spent.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
 - Bound writes: reads work live; writes untested.
-- Step-4 batch (free, found at $0): `crud.create_cluster` drops `environment`
-  and `approval_ttl_minutes`; `infra/local/start.sh` copies edge `.env`
-  (secrets) under the caller's umask (0666 on Codespaces); my setup left the
-  cluster without `llm_provider` and the executor allow-list empty (both now
-  set live: anthropic + router, `EXECUTOR_ALLOWED_NAMESPACES=meridian`).
-- Meridian master's checkout is broken (`4ed89b2`, `7a6e223`: ~35% hold 503s,
-  `int(order_id[-1])` 500s). Baseline = master with both reverted, staged.
-- Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
+- Step-4 batch (free, found at $0), committed locally, unpushed: `3f917c0`
+  and `f2ef33b` (`crud.create_cluster` keeps `environment` and
+  `approval_ttl_minutes`; `start.sh` sets both `.env` files 0600). Set live
+  by hand meanwhile: cluster anthropic + router, production, TTL 30;
+  `EXECUTOR_ALLOWED_NAMESPACES=meridian`.
+- **The 25-case judge set is lost**: `reports/judge-calibration/` (built
+  2026-10-16) lived only on a deleted Codespace; not on the Mac, worktrees,
+  stash or `judge-calibration` branch. A rebuild (free) needs grades plus
+  `evidence_artifacts` from new runs; locally only one smoke case remains.
+- Meridian master's checkout is broken (`4ed89b2`, `7a6e223`); baseline =
+  master with both reverted.
+- Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-Session task 2026-12-18 (user-approved steps): 1 PR ✅, 2 Codespace (in
-progress), 3 price + STOP for approval, 4 read results + one fix batch,
+Session task 2026-12-18 (user-approved steps): 1 PR ✅, 2 Codespace (all but
+the key), 3 price + STOP for approval, 4 read results + one fix batch,
 5 lay out the 25 judge cases for labelling.
-Step 2 next: user runs `scratchpad/set_rehearsal_keys.sh` (hidden prompts,
-redeploy); I verify the key at $0 (models list). Step 3 priced: expected $1.50–2.50, ceiling $3/incident,
-$20/day (pre-call reservations). `3f917c0` waits for the step-4 batch.
+**Blocker: no real Anthropic key on the Codespace.** The only one found
+is in the Mac's `.env.local-backup-20260910`; using it needs the user's
+allow, else they run `scratchpad/set_rehearsal_keys.sh`. Then: verify at $0,
+`cs_launch.sh --preflight`, launch. `cs_launch.sh` defaults to harness
+approval (`BENCH_AUTO_APPROVE`, stamped `harness_approved`); `APPROVAL=human`
+waits for `cs_approve.py`. Step 3: expected $1.50–2.50, ceiling
+$3/incident, $20/day (reserved pre-call).
 Remote gh needs `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
-Follow-ups: Helm `ServiceMonitor`/`PrometheusRule`; multiwindow verdicts in
-`api/v1/slos.py`; GHCR retention.
+Follow-ups: Helm `ServiceMonitor`/`PrometheusRule`; `api/v1/slos.py`
+multiwindow verdicts; GHCR retention.
