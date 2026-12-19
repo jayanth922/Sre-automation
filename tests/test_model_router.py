@@ -329,6 +329,12 @@ def test_cached_system_message_noop_when_disabled(monkeypatch):
     assert msg.content == "static system prompt"
 
 
+def test_cached_system_message_skips_a_prefix_no_call_resends(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PROMPT_CACHE_ENABLED", raising=False)
+    msg = model_router.cached_system_message("static system prompt", resent=False)
+    assert msg.content == "static system prompt"
+
+
 def test_cached_system_message_noop_on_empty_content(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_PROMPT_CACHE_ENABLED", raising=False)
     msg = model_router.cached_system_message("")

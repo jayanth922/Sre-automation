@@ -527,13 +527,10 @@ class SupervisorAgent:
         except Exception as alert_err:
             logger.debug(f"Could not format alert block for planner: {alert_err}")
 
-        # Split into a static prefix (the supervisor persona + evidence
-        # policy, byte-identical across every investigation-planning call)
-        # and a dynamic suffix (per-incident memory/alert/query/user data).
-        # When Anthropic prompt caching is enabled, only the static prefix
-        # is tagged with cache_control, so it's billed at the cache-read
-        # rate on every call after the first while the dynamic suffix is
-        # still sent fresh each time.
+        # The supervisor persona and evidence policy, then the per-incident
+        # memory, alert, query and instructions. No cache breakpoint: the plan
+        # is made once per incident, so a write would never be read (see
+        # `model_router.cached_system_message`).
         static_prefix = f"{self.system_prompt}\n{UNTRUSTED_EVIDENCE_POLICY}"
         dynamic_suffix = f"""
 {memory_block}{alert_block}
@@ -564,17 +561,6 @@ User's query: {current_query}
         )
 
         planning_system_message = SystemMessage(content=planning_prompt)
-        if self.llm_provider == "anthropic":
-            from .model_router import cache_control_marker
-
-            marker = cache_control_marker()
-            if marker:
-                planning_system_message = SystemMessage(
-                    content=[
-                        {"type": "text", "text": static_prefix, "cache_control": marker},
-                        {"type": "text", "text": dynamic_suffix},
-                    ]
-                )
 
         plan = await structured_llm.ainvoke(
             [

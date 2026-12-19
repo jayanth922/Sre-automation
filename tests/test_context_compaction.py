@@ -23,20 +23,23 @@ sys.modules[_spec.name] = cc
 _spec.loader.exec_module(cc)
 
 _OVERHEAD = cc._PER_MESSAGE_OVERHEAD_TOKENS
+_DEAREST_TOKENIZER_RATIO = cc.dearest_tokenizer_ratio
 
 
 @pytest.fixture(autouse=True)
 def _deterministic_counting(monkeypatch):
-    """Pin counting to the character heuristic with no safety inflation.
+    """Pin counting to the character heuristic with no inflation.
 
     Token counts are otherwise tokenizer- and version-dependent, which makes
-    exact assertions meaningless. The tokenizer path gets its own tests below.
+    exact assertions meaningless. The tokenizer path and both ratios get their
+    own tests below.
     """
     for key in list(sys.modules["os"].environ):
         if key.startswith("CONTEXT_"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CONTEXT_TOKENIZER", "heuristic")
     monkeypatch.setenv("CONTEXT_TOKEN_SAFETY_RATIO", "1.0")
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", lambda: 1.0)
     cc.reset_tokenizer_cache()
     yield
     cc.reset_tokenizer_cache()
@@ -113,6 +116,35 @@ def test_count_tokens_applies_a_safety_ratio():
         assert cc.count_tokens("a" * 40) == 20
     finally:
         os.environ["CONTEXT_TOKEN_SAFETY_RATIO"] = "1.0"
+
+
+def test_counts_budget_for_the_dearest_tokenizer_a_run_can_reach(monkeypatch):
+    """The router picks the model after the budget is drawn, so the budget
+    assumes the model that spends the most tokens on the same text."""
+    from sre_agent import model_catalog
+
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", _DEAREST_TOKENIZER_RATIO)
+    ratio = cc.dearest_tokenizer_ratio()
+
+    reachable = [*model_catalog.ROUTED_MODELS.values(), "claude-fable-5-1"]
+    assert ratio == max(model_catalog.input_token_ratio(m) for m in reachable) == 1.35
+    assert cc.count_tokens("a" * 400) == 135
+    assert cc.count_tokens("a" * 400, tokenizer_ratio=1.0) == 100  # cl100k units
+
+
+def test_a_history_that_fits_the_old_tokenizer_but_not_the_new_one_is_trimmed(monkeypatch):
+    """Sonnet 5 spends ~1.35x what cl100k_base counts. Budgeting in cl100k
+    units would send this history whole and overfill the window."""
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", _DEAREST_TOKENIZER_RATIO)
+    history = [_msg("system", "s" * 40)] + [
+        _msg("tool" if i % 2 else "ai", "x" * 4000) for i in range(6)
+    ]
+    budget = cc.messages_tokens(history, tokenizer_ratio=1.0) + 50
+
+    fitted, report = cc.fit_to_budget(history, budget)
+
+    assert report.before_tokens > budget and report.changed
+    assert cc.messages_tokens(fitted) <= budget
 
 
 def test_tokenizer_resolution_is_attempted_only_once(monkeypatch):

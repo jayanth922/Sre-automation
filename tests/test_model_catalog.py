@@ -159,6 +159,13 @@ def test_an_unnamed_model_is_reserved_at_the_current_tokenizer():
     assert mc.input_token_ratio(None) == mc.CURRENT_TOKENIZER_RATIO
 
 
+def test_the_dearest_tokenizer_covers_every_model_a_tier_can_reach():
+    """Context budgets are drawn before the router picks, so they assume this."""
+    dearest = mc.dearest_input_token_ratio()
+    assert all(spec.input_token_ratio <= dearest for spec in mc._SPECS)
+    assert dearest == mc.CURRENT_TOKENIZER_RATIO
+
+
 # ── Both transports apply it ─────────────────────────────────────────────────
 
 

@@ -1792,7 +1792,12 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
         if llm_provider == "anthropic":
             from .model_router import cached_system_message
 
-            reflector_system_message = cached_system_message(reflector_system_prompt)
+            # Cached only while another round can follow and re-send it.
+            reflector_system_message = cached_system_message(
+                reflector_system_prompt,
+                resent=int(state.get("investigation_count", 0) or 0)
+                < investigation_limits().reinvestigation_rounds,
+            )
         else:
             reflector_system_message = SystemMessage(content=reflector_system_prompt)
         analysis, truncated = await _ask_reflector(
@@ -2488,12 +2493,9 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             "You are an expert SRE planner. Create safe, actionable "
             f"remediation plans.\n\n{UNTRUSTED_EVIDENCE_POLICY}"
         )
-        if llm_provider == "anthropic":
-            from .model_router import cached_system_message
-
-            planner_system_message = cached_system_message(planner_system_prompt)
-        else:
-            planner_system_message = SystemMessage(content=planner_system_prompt)
+        # One call per incident: a cache breakpoint would be written and never
+        # read (see `cached_system_message`).
+        planner_system_message = SystemMessage(content=planner_system_prompt)
         plan = await structured_llm.ainvoke(
             [
                 planner_system_message,

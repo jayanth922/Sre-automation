@@ -141,6 +141,17 @@ def test_the_reservation_counts_bound_tool_schemas():
     assert with_tools > bare + 500
 
 
+def test_the_reservation_applies_the_tokenizer_ratio_once():
+    """Context budgets count in the dearest tokenizer; the reservation counts in
+    cl100k_base units and scales by the called model's own ratio, not both."""
+    from sre_agent import context_compaction
+
+    batch = [{"role": "user", "content": "x" * 4000}]
+    counted = spend_guard._input_tokens([batch], {})
+    assert counted == context_compaction.messages_tokens(batch, tokenizer_ratio=1.0)
+    assert counted < context_compaction.messages_tokens(batch)
+
+
 def test_a_typo_in_a_cap_never_turns_the_rail_off(monkeypatch):
     monkeypatch.setenv(spend_guard.CAP_INCIDENT_ENV, "3,00")
     monkeypatch.setenv(spend_guard.CAP_DAILY_ENV, "off")

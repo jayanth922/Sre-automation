@@ -698,14 +698,22 @@ def _input_tokens(messages: Iterable[Any], invocation: Dict[str, Any]) -> int:
     except ImportError:
         from sre_agent.context_compaction import count_tokens, messages_tokens
 
+    # In cl100k_base units: `worst_case_micros` scales by the called model's own
+    # tokenizer ratio, so counting in the dearest one here would apply it twice.
+    cl100k = 1.0
     total = 0
     for batch in messages or []:
         # A chat call sends lists of messages; a completion call, prompt strings.
-        total += count_tokens(batch) if isinstance(batch, str) else messages_tokens(list(batch))
+        total += (
+            count_tokens(batch, tokenizer_ratio=cl100k)
+            if isinstance(batch, str)
+            else messages_tokens(list(batch), tokenizer_ratio=cl100k)
+        )
     # Bound tool schemas are sent with every request and billed as input.
     for key in ("tools", "functions"):
         if invocation.get(key):
-            total += count_tokens(json.dumps(invocation[key], sort_keys=True, default=str))
+            schema = json.dumps(invocation[key], sort_keys=True, default=str)
+            total += count_tokens(schema, tokenizer_ratio=cl100k)
     return total
 
 

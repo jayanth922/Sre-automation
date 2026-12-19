@@ -36,7 +36,9 @@ graph state, so tool-failure detection and the stored trace still see every byte
 Token counts are estimates, deliberately conservative. Anthropic's tokenizer is
 not available locally, so this counts with ``tiktoken`` when it is importable
 and falls back to a character heuristic otherwise, then multiplies by a safety
-ratio. An overestimate costs a little context; an underestimate costs the run.
+ratio and by the dearest tokenizer ratio in ``model_catalog``: the router picks
+the model after the budget is drawn. An overestimate costs a little context; an
+underestimate costs the run.
 
 Message-shape-agnostic (LangGraph ``BaseMessage`` or plain dicts) and
 dependency-free apart from the optional tokenizer, so it stays fully testable.
@@ -303,13 +305,32 @@ def token_safety_ratio() -> float:
     return _float_env("CONTEXT_TOKEN_SAFETY_RATIO", DEFAULT_TOKEN_SAFETY_RATIO) or 1.0
 
 
+def dearest_tokenizer_ratio() -> float:
+    """Tokens the dearest model a run can reach spends per ``cl100k_base`` token.
+
+    The router picks the model per call, after this budget is drawn, and
+    Claude 4.7 and later spend about 1.35x the tokens of the older tokenizer
+    ``cl100k_base`` tracks. A history budgeted for the cheaper tokenizer
+    overfills the dearer one's window; the reverse costs a little context.
+    """
+    try:
+        from . import model_catalog
+    except ImportError:  # loaded by file path, outside the package
+        from sre_agent import model_catalog
+    return model_catalog.dearest_input_token_ratio()
+
+
 def estimate_tokens(text: str) -> int:
     """Character heuristic. Kept as the tokenizer-free fallback and baseline."""
     return len(text or "") // _CHARS_PER_TOKEN
 
 
-def count_tokens(text: Any) -> int:
-    """Budget-grade token count for a string: tokenizer if available, then margin."""
+def count_tokens(text: Any, *, tokenizer_ratio: Optional[float] = None) -> int:
+    """Budget-grade token count for a string: tokenizer if available, then margin.
+
+    Counted in the dearest tokenizer a run can reach unless ``tokenizer_ratio``
+    names another; ``1.0`` counts in ``cl100k_base`` units.
+    """
     if text is None:
         return 0
     text = text if isinstance(text, str) else str(text)
@@ -325,7 +346,9 @@ def count_tokens(text: Any) -> int:
         except Exception:  # pragma: no cover - encoder should not throw
             raw = estimate_tokens(text)
 
-    return max(1, int(raw * token_safety_ratio()))
+    if tokenizer_ratio is None:
+        tokenizer_ratio = dearest_tokenizer_ratio()
+    return max(1, int(raw * token_safety_ratio() * tokenizer_ratio))
 
 
 # --------------------------------------------------------------------------
@@ -385,7 +408,7 @@ def _is_tool_result(message: Any) -> bool:
     return _tool_call_id(message) is not None or _role(message) == "tool"
 
 
-def _tool_call_tokens(message: Any) -> int:
+def _tool_call_tokens(message: Any, tokenizer_ratio: Optional[float] = None) -> int:
     """Tool-call arguments cost tokens even though ``content`` is usually empty."""
     calls = _tool_calls(message)
     if not calls:
@@ -394,20 +417,24 @@ def _tool_call_tokens(message: Any) -> int:
         payload = json.dumps(calls, default=str)
     except (TypeError, ValueError):
         payload = str(calls)
-    return count_tokens(payload)
+    return count_tokens(payload, tokenizer_ratio=tokenizer_ratio)
 
 
-def message_tokens(message: Any) -> int:
+def message_tokens(message: Any, *, tokenizer_ratio: Optional[float] = None) -> int:
     """What one message actually costs: text + tool-call payload + framing."""
     return (
-        count_tokens(_content(message))
-        + _tool_call_tokens(message)
+        count_tokens(_content(message), tokenizer_ratio=tokenizer_ratio)
+        + _tool_call_tokens(message, tokenizer_ratio)
         + _PER_MESSAGE_OVERHEAD_TOKENS
     )
 
 
-def messages_tokens(messages: List[Any]) -> int:
-    return sum(message_tokens(m) for m in (messages or []))
+def messages_tokens(
+    messages: List[Any], *, tokenizer_ratio: Optional[float] = None
+) -> int:
+    return sum(
+        message_tokens(m, tokenizer_ratio=tokenizer_ratio) for m in (messages or [])
+    )
 
 
 def _with_content(message: Any, text: str) -> Any:

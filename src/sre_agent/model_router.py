@@ -616,14 +616,21 @@ def cache_control_marker() -> Optional[Dict[str, str]]:
     return {"type": "ephemeral", "ttl": prompt_cache_ttl()}
 
 
-def cached_system_message(content: str):
+def cached_system_message(content: str, *, resent: bool = True):
     """Build a ``SystemMessage`` whose content is tagged for Anthropic prompt
     caching. Only worth calling with prompt text that is identical across
     calls (a static instruction block) — dynamic, per-incident content should
-    stay out of the tagged block or the cache will never hit."""
+    stay out of the tagged block or the cache will never hit.
+
+    ``resent`` says whether a call with this prefix can follow within the TTL.
+    A write costs 1.25x the input rate and a read 0.1x, so a breakpoint pays
+    only when it is read in more than about one call in four. A prefix no call
+    re-sends only adds the write premium: in the 2026-12-18 dry run, Opus's
+    one-shot structured calls wrote 6329, 1181 and 1220 tokens and read none.
+    """
     from langchain_core.messages import SystemMessage
 
-    marker = cache_control_marker()
+    marker = cache_control_marker() if resent else None
     if not marker or not content:
         return SystemMessage(content=content)
     return SystemMessage(content=[{"type": "text", "text": content, "cache_control": marker}])

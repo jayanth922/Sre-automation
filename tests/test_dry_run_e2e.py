@@ -1585,6 +1585,12 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     for lane, turns in lanes.items():
         assert sum(turns[0]["usage"]["cache_creation"].values()) > 0, lane
         assert all(turn["usage"]["cache_read_input_tokens"] > 0 for turn in turns[1:]), lane
+    # A one-shot call pays no cache write nothing would read: the investigation
+    # plan and the remediation plan are made once per incident.
+    for site, call in zip(sites, calls):
+        if site in ("InvestigationPlan", "RemediationPlan"):
+            assert call["breakpoints"] == 0, site
+            assert sum(call["usage"]["cache_creation"].values()) == 0, site
 
     # Spend: every call was reserved before it was sent and settled at no more
     # than its reservation, and the ledger agrees with accounting.

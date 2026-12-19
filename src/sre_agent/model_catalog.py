@@ -247,6 +247,15 @@ def input_token_ratio(model_id: Optional[str]) -> float:
     return CURRENT_TOKENIZER_RATIO if _is_claude(model_id) else 1.0
 
 
+def dearest_input_token_ratio() -> float:
+    """The most tokens any catalogued model spends per ``cl100k_base`` token.
+
+    What a budget drawn before the router picks the model has to assume: an
+    anchor can put any catalogued model behind any tier.
+    """
+    return max(spec.input_token_ratio for spec in _SPECS)
+
+
 def routed_model(line: str) -> str:
     """The pinned model for a line, clamped to the routed lines."""
     if line in ROUTED_MODELS:

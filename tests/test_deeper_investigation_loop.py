@@ -123,6 +123,42 @@ def test_reflector_emits_only_validated_checkpoint_safe_agent_names(monkeypatch)
     ]
 
 
+def test_the_reflector_caches_its_prompt_only_while_another_round_can_follow(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PROMPT_CACHE_ENABLED", raising=False)
+    monkeypatch.delenv("MAX_INVESTIGATION_DEPTH", raising=False)
+    sent = []
+
+    class FakeStructuredLlm:
+        def with_structured_output(self, *args, **kwargs):
+            return self
+
+        async def ainvoke(self, messages):
+            sent.append(messages[0].content)
+            return _analysis(deeper=False)
+
+    from sre_agent import model_router
+
+    monkeypatch.setattr(model_router, "route_llm", lambda *args, **kwargs: FakeStructuredLlm())
+    for count in (0, 1):
+        asyncio.run(
+            graph_builder._reflector_node(
+                {
+                    "agent_results": {"metrics_agent": {"error_rate": 0.2}},
+                    "metadata": {"llm_provider": "anthropic"},
+                    "thought_traces": {},
+                    "investigation_count": count,
+                }
+            )
+        )
+
+    # One reinvestigation round by default: the first reflection can be
+    # followed by another, the second cannot, so its write would never be read.
+    # (Each round also re-asks once for the evidence behind its hypothesis.)
+    first, last = sent[0], sent[-1]
+    assert first[0]["cache_control"] == model_router.cache_control_marker()
+    assert isinstance(last, str)
+
+
 def test_graph_wires_the_reflector_loop_instead_of_claiming_a_dead_branch(monkeypatch):
     # Asserted against the compiled graph rather than the builder's source, so
     # that refactoring the builder cannot break the test while the wiring holds
