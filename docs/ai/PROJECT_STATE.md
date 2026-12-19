@@ -50,7 +50,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 ## Completed or verified work
 - Two paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
 - Stack pushed 2026-12-18: `safe-rollback` (PR #61) → `spend-rails` →
-  `frontend-audit` → `dry-run`; `burn-rate-paging` is committed, unpushed.
+  `frontend-audit` → `dry-run`; `burn-rate-paging` pushed, no PR.
 - Dry run (2026-12-18): alert to runbook-licensed, approved rollback to a
   cleared probe, both model backends, only the edges faked.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs fixed).
@@ -83,7 +83,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes
   (mypy covers the cost and SLO modules; generated files current).
 - `promtool test rules infra/observability/sentinel-slo-rules.test.yaml`:
-  not yet run anywhere (auto mode denies running promtool locally).
+  promtool 3.5.0 → SUCCESS, 7 cases; 3 seeded rule mutants all caught.
 - `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build`.
 
 ## Known blockers or risks
@@ -97,8 +97,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
 
 ## Next bounded task
-Push `burn-rate-paging` (needs the user's word) and confirm the `slo-rules`
-CI job. Then step 4 prep (rebuild executor image, `spend_guard status`, price
-the run; paid run needs approval) or step 6 (free). Free follow-ups: a Helm
+Step 6 (free): CI-built images deployed by digest, no `docker cp`. Then step 4
+prep (`spend_guard status`, price the run; paid run needs approval). CI runs
+only on PRs and master: a PR is needed for the `slo-rules` job. Follow-ups: a Helm
 `ServiceMonitor`/`PrometheusRule`; multiwindow verdicts in `api/v1/slos.py`.
 User: hand-label the 25 judge cases.
