@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -37,6 +38,7 @@ mcp = FastMCP("Loki Logs", host=host, port=port)
 
 MAX_MESSAGE_CHARS = 2000
 MAX_RESPONSE_CHARS = 200_000
+MAX_PATTERN_CHARS = 120
 
 
 def _cap_logs(logs: list, total_count: int) -> dict:
@@ -66,17 +68,55 @@ def _cap_logs(logs: list, total_count: int) -> dict:
         logs_truncated = True
 
 
-_EMPTY_RESULT_KEYS = (
-    "streams_matched",
-    "selector_valid",
-    "empty_result_reason",
-    "invalid_label",
-    "invalid_value",
-    "available_labels",
-    "available_values",
-    "warning",
-    "note",
-)
+def _partial_result(fetched: int, limit: int, shown: int) -> dict:
+    """Say so when a result holds only the newest matching lines.
+
+    Loki answers newest first and stops at the limit. Unmarked, the oldest line
+    of such an answer reads as the first occurrence and its length as a total:
+    the 2026-12-19 rehearsal reported both as facts."""
+    limit_reached = fetched >= limit
+    result: dict = {"limit_reached": limit_reached}
+    if limit_reached or shown < fetched:
+        result["partial_result"] = (
+            f"PARTIAL: this covers only the newest {shown} matching lines. Older "
+            "matching lines were left out, so the oldest one here is NOT the "
+            "first occurrence"
+            + (
+                f" and {fetched} is the limit, NOT a total."
+                if limit_reached
+                else f" ({fetched} lines matched in all)."
+            )
+            + " To find the first occurrence, query a window that ends earlier."
+        )
+    return result
+
+
+def _log_text(message: str) -> str:
+    """The application's own text, out of the container runtime's and the
+    service's JSON envelopes, so lines group by what they say and not by time."""
+    text = message
+    for key in ("log", "message"):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            break
+        if not isinstance(parsed, dict) or not isinstance(parsed.get(key), str):
+            break
+        text = parsed[key].strip()
+    return text
+
+
+# An address, or a token of 6+ characters holding a digit: an order id, a pod
+# hash. A status code or a version is shorter and stays readable.
+_ID_RE = re.compile(r"\d+(?:\.\d+){3}(?::\d+)?|\b(?=[\w-]*\d)[\w-]{6,}")
+
+
+def _clip(text: str) -> str:
+    """Shorten a group key visibly: an unmarked cut invites a guessed ending."""
+    if len(text) <= MAX_PATTERN_CHARS:
+        return text
+    return text[:MAX_PATTERN_CHARS] + "…[cut]"
+
 
 _MATCHER_RE = re.compile(r'(\w+)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"')
 
@@ -275,6 +315,61 @@ def _parse_time(time_str: Optional[str]) -> int:
     return int(datetime.now(timezone.utc).timestamp() * 1e9)
 
 
+def _fetch_logs(
+    logql: str, limit: int, start_time: Optional[str], end_time: Optional[str]
+) -> dict:
+    """Run one query and return every line it fetched, newest first, uncapped."""
+    end_ns = _parse_time(end_time) if end_time else int(
+        datetime.now(timezone.utc).timestamp() * 1e9
+    )
+    start_ns = _parse_time(start_time) if start_time else end_ns - int(
+        1 * 3600 * 1e9
+    )  # Default: last 1 hour
+
+    bounded_limit = min(max(limit, 1), 1000)
+    response = requests.get(
+        LOKI_QUERY_ENDPOINT,
+        params={
+            "query": logql,
+            "start": start_ns,
+            "end": end_ns,
+            "limit": bounded_limit,
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    data = response.json()
+
+    logs = []
+    streams_matched = 0
+    if data.get("status") == "success" and "data" in data:
+        result = data["data"].get("result", [])
+        streams_matched = len(result)
+        for stream in result:
+            for value in stream.get("values", []):
+                # value is [timestamp_ns, log_line]
+                logs.append({
+                    "timestamp": value[0],
+                    "labels": stream.get("stream", {}),
+                    "message": value[1],
+                })
+    # Loki orders lines within a stream only. Across a rollout there are two, and
+    # a cap on the joined list would drop one pod's lines instead of the oldest.
+    logs.sort(key=lambda entry: int(entry["timestamp"]), reverse=True)
+
+    # An empty result is ambiguous: a selector naming a label that does not
+    # exist returns exactly what a genuinely quiet service returns. Left
+    # undistinguished, a typo reads as positive evidence of silence - which
+    # is how trial 6's logs lane concluded the service was quiet from five
+    # queries that could never have matched. Decide which case this is.
+    return {
+        "logs": logs[:bounded_limit],
+        "limit": bounded_limit,
+        "streams_matched": streams_matched,
+        "diagnosis": {} if logs else _diagnose_empty_result(logql, start_ns, end_ns),
+    }
+
+
 @mcp.tool()
 def query_logs(
     logql: str,
@@ -296,62 +391,23 @@ def query_logs(
         end_time: End time (RFC3339, relative, or unix timestamp)
     
     Returns:
-        JSON string with query results
+        JSON string with query results, newest lines first. `partial_result` is
+        present when older matching lines were left out.
     """
     logger.info(f"Querying Loki: {logql}")
 
-    # Parse times
-    end_ns = _parse_time(end_time) if end_time else int(
-        datetime.now(timezone.utc).timestamp() * 1e9
-    )
-    start_ns = _parse_time(start_time) if start_time else end_ns - int(
-        1 * 3600 * 1e9
-    )  # Default: last 1 hour
-
-    # Build Loki query parameters
-    bounded_limit = min(max(limit, 1), 1000)
-    query_params = {
-        "query": logql,
-        "start": start_ns,
-        "end": end_ns,
-        "limit": bounded_limit,
-    }
-
     try:
-        response = requests.get(LOKI_QUERY_ENDPOINT, params=query_params, timeout=30)
-        response.raise_for_status()
-        data = response.json()
-
-        # Parse Loki response
-        logs = []
-        streams_matched = 0
-        if data.get("status") == "success" and "data" in data:
-            result = data["data"].get("result", [])
-            streams_matched = len(result)
-            for stream in result:
-                if "values" in stream:
-                    for value in stream["values"]:
-                        # value is [timestamp_ns, log_line]
-                        logs.append({
-                            "timestamp": value[0],
-                            "labels": stream.get("stream", {}),
-                            "message": value[1],
-                        })
-
+        fetched = _fetch_logs(logql, limit, start_time, end_time)
+        logs = fetched["logs"]
+        capped = _cap_logs(logs, len(logs))
         result = {
             "query": logql,
-            "streams_matched": streams_matched,
-            **_cap_logs(logs[:bounded_limit], len(logs)),
+            "streams_matched": fetched["streams_matched"],
+            # Before the lines: a reader that cuts a long answer cuts its end.
+            **_partial_result(len(logs), fetched["limit"], capped["logs_returned"]),
+            **capped,
+            **fetched["diagnosis"],
         }
-
-        # An empty result is ambiguous: a selector naming a label that does not
-        # exist returns exactly what a genuinely quiet service returns. Left
-        # undistinguished, a typo reads as positive evidence of silence - which
-        # is how trial 6's logs lane concluded the service was quiet from five
-        # queries that could never have matched. Decide which case this is.
-        if not logs:
-            result.update(_diagnose_empty_result(logql, start_ns, end_ns))
-
         return json.dumps(result, separators=(",", ":"))
 
     except requests.exceptions.RequestException as e:
@@ -429,59 +485,60 @@ def analyze_log_patterns(
         end_time: Explicit incident-window end
     
     Returns:
-        JSON string with pattern analysis results
+        JSON string with pattern analysis results. `match_counts` counts what the
+        pattern matched (its first group, if any) over every line analyzed;
+        `sample_matches` is at most 10 of them. In `top_patterns`, `#` stands for
+        an id or address. `partial_result` is present when older lines were left
+        out.
     """
     logger.info(f"Analyzing log patterns: {logql}")
 
-    # Query logs
-    logs_result = query_logs(
-        logql=logql,
-        limit=min(max(limit, 1), 1000),
-        start_time=start_time or "1h",
-        end_time=end_time,
-    )
-    
-    # Parse logs
-    logs_data = json.loads(logs_result)
-    if "error" in logs_data:
-        return logs_result
-    
-    logs = logs_data.get("logs", [])
+    # Count every fetched line. Going through query_logs counted what was left
+    # after its response-size cap, which halves the list until it fits: in the
+    # 2026-12-19 rehearsal five 1000-line queries came back as total_logs=250
+    # with nothing to say so.
+    try:
+        fetched = _fetch_logs(logql, limit, start_time or "1h", end_time)
+    except requests.exceptions.RequestException as e:
+        logger.error(f"Loki API error: {e}")
+        return json.dumps({"error": f"Loki query failed: {str(e)}"})
+    logs = fetched["logs"]
 
-    # Analyze patterns
-    pattern_matches = []
+    # What the pattern matched, counted over every line: its first group when it
+    # has one. Ten samples cannot show that a value is absent; this can.
+    matched = []
+    match_counts: Counter = Counter()
     if pattern:
         pattern_re = re.compile(pattern, re.IGNORECASE)
         for log in logs:
-            if pattern_re.search(log.get("message", "")):
-                pattern_matches.append(log)
+            found = pattern_re.search(log["message"])
+            if found:
+                matched.append(log)
+                match_counts[_clip((found.group(1) if found.re.groups else None) or found.group(0))] += 1
 
-    # Count occurrences
-    message_counts = {}
-    for log in logs:
-        msg = log.get("message", "")
-        # Extract key parts (first 50 chars)
-        key = msg[:50] if len(msg) > 50 else msg
-        message_counts[key] = message_counts.get(key, 0) + 1
-
-    # Get top patterns
-    top_patterns = sorted(message_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+    message_counts = Counter(
+        _clip(_ID_RE.sub("#", _log_text(log["message"]))) for log in logs
+    )
 
     result = {
         "query": logql,
         "pattern": pattern,
         "total_logs": len(logs),
-        "pattern_matches": len(pattern_matches),
-        "top_patterns": [{"message": msg, "count": count} for msg, count in top_patterns],
-        "sample_matches": pattern_matches[:10] if pattern_matches else [],
+        **_partial_result(len(logs), fetched["limit"], len(logs)),
+        "pattern_matches": len(matched),
+        "match_counts": [
+            {"match": text, "count": count} for text, count in match_counts.most_common(20)
+        ],
+        "distinct_matches": len(match_counts),
+        "top_patterns": [
+            {"message": text, "count": count} for text, count in message_counts.most_common(10)
+        ],
+        "sample_matches": _cap_logs(matched[:10], len(matched))["logs"],
+        "streams_matched": fetched["streams_matched"],
+        # An empty result carries its verdict: without it a selector that matched
+        # nothing arrives as a bare total_logs=0 and reads as silence.
+        **fetched["diagnosis"],
     }
-
-    # Carry query_logs' empty-result verdict through. Without this a selector
-    # that matched nothing arrives here as a bare total_logs=0 and reads as
-    # silence - the same laundering the diagnosis exists to prevent.
-    for key in _EMPTY_RESULT_KEYS:
-        if key in logs_data:
-            result[key] = logs_data[key]
 
     return json.dumps(result, separators=(",", ":"))
 

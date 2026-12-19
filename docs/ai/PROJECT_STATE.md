@@ -44,12 +44,12 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
 - Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
-- Earlier Act 1 rehearsals ($1.19, $1.37, $1.32): UNRESOLVED; causes fixed.
+- Three earlier Act 1 rehearsals: UNRESOLVED; causes fixed.
 - **Act 1 rehearsal 2, 2026-12-19 (`e034136`): RESOLVED.** Oracle
   VERIFIED_RECOVERED, root cause and rollback correct, MTTR 1106 s, harness
-  approval, manifest comparable, 10 images pinned, spend ledger $1.357 (trial
-  record $1.354: the gap is fixed in `03945a4`). First live bound write. n=1.
-- Its 12 free bugs are fixed in `b3cd45d`..`849304e`, with tests.
+  approval, manifest comparable, 10 images pinned, $1.357. First live bound
+  write. n=1.
+- Its 12 free bugs are fixed (`b3cd45d`..`849304e`).
 - Runbooks: 9 Notion pages, loaded by `create_runbook_library.py`.
   `cs_launch.sh --preflight` is the $0 check.
 - `311a37d` (with the fixes) is deployed; $0 live checks pass: preflight, GitHub
@@ -66,10 +66,11 @@ Standing rule: batch every open fix, verify offline, then spend.
   confirm the bad env var was new; that bought a $0.43 second round.
 - PR #62 (draft): the release-evaluation contract blocks by design; protected
   paths need a paired eval bundle (≥80 pairs, paid).
-- Judge calibration: the 25-case set is lost. Rebuilt in the main checkout's
-  `reports/judge-calibration-20261219/` (untracked, the only copy): 2 real
-  cases, 7 perturbed. The gate needs 2 independent labellers on ≥20 real cases
-  and kappa ≥0.6.
+- Judge calibration: the 25-case set is lost. 3 real cases in the main
+  checkout's `reports/judge-calibration-20261219-3cases/` (untracked, the only
+  copy), with AI draft labels: FAIL on both criteria, all three. The gate
+  refuses `ai-` labellers; it needs 2 people on ≥20 real cases, kappa ≥0.6.
+- The log tools' partial-result fix is tested offline only, not deployed.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -82,7 +83,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite in CI's env on `849304e`: 3275 passed, 6 skipped. Build it with
+- Full suite in CI's env: 3289 passed, 6 skipped. Build it with
   `uv sync --frozen --python 3.12 --extra dev --extra temporal --extra
   anthropic`; without the extras 8 tests fail.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -98,7 +99,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-1. A paid run needs a price (≈$1.36) and a new approval; watch spend past exit. Next batch: recommendations API returns
-   `mttr_minutes` as text.
-2. Two labellers fill `label-sheet.html`; join and run `grader_calibration.py`.
+1. A paid run needs a price (≈$1.36) and a new approval; watch spend past
+   exit. Next batch: recommendations API returns `mttr_minutes` as text.
+2. Collect real cases; two people label them.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.

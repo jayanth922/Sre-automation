@@ -240,8 +240,8 @@ def test_get_error_logs_builds_a_service_selector_and_carries_the_verdict():
 
 
 def test_analyze_log_patterns_forwards_the_verdict():
-    """It rebuilds its own payload from query_logs' logs list, so without
-    explicit forwarding a broken selector arrives as a bare total_logs=0."""
+    """It builds its own payload, so without explicit forwarding a broken
+    selector arrives as a bare total_logs=0."""
     logql = '{app="inventory-service", namespace="meridian"}'
     with patch.object(server.requests, "get", fake_loki()):
         payload = json.loads(
