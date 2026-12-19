@@ -4,6 +4,8 @@ import asyncio
 import os
 from pathlib import Path
 
+import pytest
+
 from sre_agent import graph_builder
 from sre_agent.agent_state import ReflectorAnalysis
 
@@ -90,6 +92,89 @@ def test_deeper_investigation_reruns_only_the_reflectors_selected_agents():
     assert out["agent_results"]["logs_agent"] == "fresh logs_agent evidence"
     assert out["investigation_count"] == 2
     assert out["next"] == "reflector"
+
+
+def _second_round(first_round, **lanes):
+    """Run one more round in which each lane answers as the real node does:
+    the whole map it was handed, plus its own entry."""
+    briefs = {}
+
+    def agent(name):
+        async def run(state):
+            briefs[name] = state.get("earlier_round_report")
+            report, budget = lanes[name]
+            return {
+                "agent_results": {**state["agent_results"], name: report},
+                "thought_traces": state["thought_traces"],
+                "metadata": {
+                    **state["metadata"], "specialist_turn_budgets": {name: budget}
+                },
+            }
+
+        return run
+
+    node = graph_builder._make_investigation_swarm_node(
+        *(
+            agent(name)
+            for name in ("kubernetes_agent", "metrics_agent", "logs_agent", "github_agent")
+        )
+    )
+    out = asyncio.run(
+        node(
+            {
+                "metadata": {"deeper_investigation_agents": sorted(lanes)},
+                "reflector_analysis": _analysis(agents=sorted(lanes)),
+                "agent_results": first_round,
+                "thought_traces": {},
+                "investigation_count": 1,
+                "current_query": "investigate checkout errors",
+            }
+        )
+    )
+    return out["agent_results"], briefs
+
+
+def test_every_lane_keeps_its_second_round_not_only_the_last_one():
+    """Each lane hands back the whole map, with the others as they stood when
+    the round began, and the last one to finish used to win. Both 2026-12
+    rehearsals paid for second rounds that were thrown away this way."""
+    results, briefs = _second_round(
+        {"kubernetes_agent": "k8s round one", "metrics_agent": "metrics round one"},
+        kubernetes_agent=("k8s round two", {"turns": 3}),
+        metrics_agent=("metrics round two", {"turns": 3}),
+        logs_agent=("logs, first look", {"turns": 2}),
+    )
+
+    assert results["kubernetes_agent"].startswith("k8s round two")
+    assert results["metrics_agent"].startswith("metrics round two")
+    assert results["logs_agent"] == "logs, first look"
+    # The earlier report follows: nobody retracted it.
+    assert "metrics round one" in results["metrics_agent"]
+    # And each lane was shown its own, so it does not measure it all again.
+    assert briefs == {
+        "kubernetes_agent": "k8s round one",
+        "metrics_agent": "metrics round one",
+        "logs_agent": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "report, budget",
+    [
+        ("Still checking the provider.", {"cut_short": "turn_limit"}),
+        ("No data, every query failed.", {"all_tools_failed": True}),
+        ("Error: the model call failed", {}),
+        ("", {}),
+    ],
+)
+def test_a_round_that_did_not_finish_does_not_replace_one_that_did(report, budget):
+    results, _ = _second_round(
+        {"metrics_agent": "payment_provider_up is a constant 1"},
+        metrics_agent=(report, budget),
+    )
+
+    assert results["metrics_agent"].startswith("payment_provider_up is a constant 1")
+    assert report in results["metrics_agent"]
 
 
 def _budgets(**all_tools_failed):

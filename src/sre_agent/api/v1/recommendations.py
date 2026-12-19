@@ -84,7 +84,8 @@ async def _recommendations_response(
 
     total = stats_row.total or 0
     resolved = stats_row.resolved or 0
-    mttr = round((stats_row.avg_secs or 0) / 60, 1)
+    # AVG() arrives as a Decimal, which the API would send as a string.
+    mttr = round(float(stats_row.avg_secs or 0) / 60, 1)
     rate = round(resolved / total * 100, 1) if total > 0 else 0.0
 
     if total == 0:

@@ -86,6 +86,13 @@ for attempt in 1 2; do
     break
   fi
   log "k3s did not stay up on attempt $attempt — see /tmp/k3s.log"
+  # A server on its way out outlives its API by some seconds. Checked too soon
+  # it counts as "already running", and the retry waits for it instead of
+  # starting one.
+  for _ in $(seq 1 30); do
+    k3s_alive || break
+    sleep 1
+  done
 done
 
 if [ "$ready" != true ]; then

@@ -72,7 +72,7 @@ def build_resolution_report(
     # thread was told the memory limit had been raised to 256Mi. It had not;
     # the service was still OOMKilling at 64Mi while the report read like a
     # fix. See `_ACTION_MARKS`.
-    from sre_agent.executor import NON_MUTATING_ACTIONS
+    from sre_agent.executor import NON_MUTATING_ACTIONS, withheld_mutations
 
     def _is_mutating(action: Dict[str, Any]) -> bool:
         return str(action.get("action_type", "")).lower() not in NON_MUTATING_ACTIONS
@@ -128,6 +128,11 @@ def build_resolution_report(
         lines.append("- Held for human approval (higher severity); no autonomous action taken.")
     else:
         lines.append("- No autonomous action was required.")
+    withheld = withheld_mutations(act_report.get("action_reports"))
+    if withheld and not remediation_suppressed:
+        lines.append("")
+        lines.append("**Withheld from the plan:**")
+        lines.extend(f"- 🚫 {item}" for item in withheld)
     lines.append("")
     if verification:
         emoji = "✅" if resolved else ("⚠️" if v_status == "FAILED" else "ℹ️")
@@ -218,6 +223,12 @@ def build_resolution_report(
         next_steps = (
             "Please review — the root cause is code-level and no patch was "
             "produced, so this needs a human to write the fix."
+        )
+    elif withheld:
+        next_steps = (
+            "Please review — the plan's fix was withheld for the reason above, "
+            "so nothing has been repaired. If the reason is wrong, apply the fix "
+            "by hand."
         )
     else:
         next_steps = "Please review — the incident may need manual attention."

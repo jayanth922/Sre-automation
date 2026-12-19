@@ -43,9 +43,16 @@ from sre_agent.agent_nodes import (
     _specialist_recursion_limit,
     _turn_headroom_seconds,
 )
+from sre_agent.agent_state import CALL_NOT_RUN
 from sre_agent.constants import SREConstants
 from sre_agent.investigation_limits import investigation_limits
+from sre_agent.mcp_tool_wrapper import ToolError, ToolExecutionError
 from sre_agent.narrative import build_specialist_task_brief
+from sre_agent.specialist_middleware import (
+    FINAL_TURN_NOTICE,
+    FinalTurnMiddleware,
+    final_turn_signal,
+)
 
 RUNBOOK = """
 ## Remediation
@@ -60,7 +67,11 @@ histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=
 
 def _tool_message(name, content, *, status="success"):
     return SimpleNamespace(
-        tool_call_id=f"call-{name}", name=name, content=content, status=status
+        tool_call_id=f"call-{name}",
+        name=name,
+        content=content,
+        status=status,
+        additional_kwargs={},
     )
 
 
@@ -102,6 +113,28 @@ def test_an_empty_tool_result_is_reported_as_empty_not_omitted():
     digest = _partial_evidence_digest([_tool_message("query_logs", "")])
 
     assert "(empty result)" in digest
+
+
+def test_the_digest_says_what_each_result_answers():
+    """A number is evidence only beside its query, and an MCP result's
+    envelope is not part of what it says."""
+    digest = _partial_evidence_digest(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_metric",
+                        "args": {"query": "min(payment_provider_up)", "time": None},
+                        "id": "call-get_metric",
+                    }
+                ],
+            ),
+            _tool_message("get_metric", [{"type": "text", "text": '{"value": "1"}'}]),
+        ]
+    )
+
+    assert '`get_metric` (query=min(payment_provider_up)): {"value": "1"}' in digest
 
 
 def test_a_long_tool_result_is_truncated_rather_than_dropped():
@@ -491,6 +524,144 @@ def test_the_real_specialist_graph_reaches_the_turn_budget_before_the_backstop(
     with pytest.raises(GraphRecursionError):
         asyncio.run(_run())
     assert turns <= model_turns <= turns + 1
+
+
+class _RecordsPrompts(_NeverStopsInvestigating):
+    """Asks for a tool every turn, and reports once it is told to stop."""
+
+    def _generate(self, messages, *args, **kwargs):
+        _PROMPTS.append([str(message.content) for message in messages])
+        return super()._generate(messages, *args, **kwargs)
+
+
+_PROMPTS: list = []
+
+
+def _real_lane(monkeypatch, replies):
+    """The logs lane as production builds it, around a scripted model."""
+    _PROMPTS.clear()
+
+    async def fake_artifact_metadata(state, **kwargs):
+        return {}, None
+
+    async def fake_emit(*args, **kwargs):
+        return None
+
+    async def fake_narrate(*args, **kwargs):
+        return "a teammate-sounding paraphrase"
+
+    monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", fake_narrate)
+    monkeypatch.setattr(
+        agent_nodes, "_create_llm", lambda *a, **k: _RecordsPrompts(messages=replies)
+    )
+    monkeypatch.setattr(
+        agent_nodes, "_artifact_backed_trace_metadata", fake_artifact_metadata
+    )
+    monkeypatch.setattr(agent_nodes, "emit_timeline_event", fake_emit)
+    return agent_nodes.BaseAgentNode(
+        name="Application Logs Agent",
+        description="reads logs",
+        tools=[probe_cluster, read_pod],
+        llm_provider="anthropic",
+    )
+
+
+@tool
+def read_pod(pod: str) -> str:
+    """Read one pod."""
+    raise ToolExecutionError(
+        ToolError(
+            tool_name="read_pod",
+            error_message=f"{pod}: connection refused",
+            retry_count=3,
+        )
+    )
+
+
+def _asks(name, args, number):
+    return AIMessage(
+        content="", tool_calls=[{"name": name, "args": args, "id": f"call-{number}"}]
+    )
+
+
+def test_a_lane_is_told_when_it_is_on_its_last_turn(monkeypatch):
+    """2026-12-19: three specialists spent their last turn asking for a tool
+    round the limit then dropped, and ended with readings they never reported.
+    Nothing had told them it was the last one."""
+    turns = investigation_limits().specialist_model_turns
+    replies = itertools.chain(
+        (_asks("probe_cluster", {}, i) for i in range(turns - 1)),
+        [AIMessage(content="payment_provider_up was 1 at 08:41.")],
+    )
+
+    result = _run_lane(_real_lane(monkeypatch, replies))
+
+    told = [any(FINAL_TURN_NOTICE in text for text in prompt) for prompt in _PROMPTS]
+    assert told == [False] * (turns - 1) + [True]
+    assert "payment_provider_up was 1" in result["agent_results"]["logs_agent"]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["turns"] == turns and budget["exhausted"] is False
+
+
+def test_two_lanes_sharing_a_graph_do_not_share_the_last_turn(monkeypatch):
+    """One graph serves every incident. The notice belongs to a run."""
+    middleware = FinalTurnMiddleware()
+    request = SimpleNamespace(
+        messages=["q"], override=lambda messages: SimpleNamespace(messages=messages)
+    )
+
+    async def lane(final):
+        with final_turn_signal(lambda: final):
+            await asyncio.sleep(0)
+
+            async def handler(seen):
+                return len(seen.messages)
+
+            return await middleware.awrap_model_call(request, handler)
+
+    async def both():
+        return await asyncio.gather(lane(True), lane(False))
+
+    assert asyncio.run(both()) == [2, 1]
+
+
+def test_a_call_that_never_ran_says_nothing_about_the_tool(monkeypatch):
+    """A mistyped argument is the model's slip. Counted as a tool failure it
+    marked a working specialist dead, and it was never asked again."""
+    lane = _real_lane(
+        monkeypatch,
+        iter(
+            [
+                _asks("read_pod", {"name": "checkout-1"}, 1),
+                AIMessage(content="I could not read the pod."),
+            ]
+        ),
+    )
+    result = _run_lane(lane)
+
+    failures = result["agent_tool_failures"]["logs_agent"]
+    assert [item.get("kind") for item in failures] == [CALL_NOT_RUN]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is False
+
+
+def test_a_tool_that_ran_and_failed_still_counts(monkeypatch):
+    lane = _real_lane(
+        monkeypatch,
+        iter(
+            [
+                _asks("read_pod", {"name": "checkout-1"}, 1),
+                _asks("read_pod", {"pod": "checkout-1"}, 2),
+                AIMessage(content="I could not read the pod."),
+            ]
+        ),
+    )
+    result = _run_lane(lane)
+
+    kinds = [item.get("kind") for item in result["agent_tool_failures"]["logs_agent"]]
+    assert kinds == [CALL_NOT_RUN, None]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is True
 
 
 def test_the_backstop_never_degenerates_on_a_pathological_budget():

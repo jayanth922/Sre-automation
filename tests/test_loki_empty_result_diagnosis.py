@@ -13,6 +13,7 @@ sound selector over a quiet window is reported as genuine silence.
 
 import importlib.util
 import json
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,15 +83,32 @@ def _stream(line="db pool exhausted", level="ERROR"):
     }
 
 
-def fake_loki(streams_for=None, labels=LIVE_LABELS, values=None):
+HOUR_NS = 3600 * 10**9
+
+
+def _hours_ago(hours):
+    return int(time.time() * 1e9) - int(hours * HOUR_NS)
+
+
+def fake_loki(streams_for=None, labels=LIVE_LABELS, values=None, lines_at=None):
     """A stand-in Loki. `streams_for` maps a LogQL query to the streams it
     returns; every other query returns zero streams with HTTP 200 - exactly what
-    the real Loki does for a selector that cannot match."""
+    the real Loki does for a selector that cannot match. `lines_at` holds the
+    times INVENTORY_SELECTOR logged a line, answered for the window asked."""
     streams_for = streams_for or {}
     values = LIVE_VALUES if values is None else values
 
     def _get(url, params=None, timeout=None):
         params = params or {}
+        if (
+            lines_at is not None
+            and url == server.LOKI_QUERY_ENDPOINT
+            and params.get("query") == INVENTORY_SELECTOR
+        ):
+            held = [t for t in lines_at if params["start"] <= t < params["end"]]
+            held.sort(reverse=params.get("direction") != "forward")
+            result = [{"stream": {}, "values": [[str(held[0]), "x"]]}] if held else []
+            return FakeResponse({"status": "success", "data": {"result": result}})
         if url == server.LOKI_QUERY_ENDPOINT:
             result = streams_for.get(params.get("query"), [])
             return FakeResponse({"status": "success", "data": {"result": result}})
@@ -190,13 +208,50 @@ def test_valid_selector_whose_filters_excluded_everything_is_evidence():
 
 
 def test_valid_selector_over_a_quiet_window_is_evidence():
-    with patch.object(server.requests, "get", fake_loki()):
+    """A line from before the window shows the store was already collecting."""
+    with patch.object(server.requests, "get", fake_loki(lines_at=[_hours_ago(5)])):
         payload = json.loads(server.query_logs(logql=INVENTORY_SELECTOR, limit=100))
 
     assert payload["selector_valid"] is True
     assert payload["empty_result_reason"] == "no_lines_in_window"
     assert "IS genuine evidence" in payload["note"]
     assert "warning" not in payload
+
+
+@pytest.mark.parametrize("lines_at", [[], [_hours_ago(0.1)]])
+def test_a_window_from_before_collection_is_not_silence(lines_at):
+    """2026-12-19: Loki had been rebuilt with the cluster and held nothing from
+    before that. It answered for the earlier window with zero lines, and this
+    tool called them genuine evidence that the service had logged nothing."""
+    with patch.object(server.requests, "get", fake_loki(lines_at=lines_at)):
+        payload = json.loads(
+            server.query_logs(
+                logql=INVENTORY_SELECTOR,
+                limit=100,
+                start_time=str(_hours_ago(3) // 10**9),
+                end_time=str(_hours_ago(2) // 10**9),
+            )
+        )
+
+    assert payload["count"] == 0
+    assert payload["empty_result_reason"] == "window_not_collected"
+    assert "Do NOT treat this as evidence" in payload["warning"]
+    assert "note" not in payload
+
+
+def test_a_filtered_miss_over_a_half_collected_window_says_so():
+    started = _hours_ago(0.5)
+    with patch.object(server.requests, "get", fake_loki(lines_at=[started])):
+        payload = json.loads(
+            server.query_logs(
+                logql=f'{INVENTORY_SELECTOR} |~ "ERROR"',
+                limit=100,
+                start_time=str(_hours_ago(1) // 10**9),
+            )
+        )
+
+    assert payload["empty_result_reason"] == "window_partly_uncollected"
+    assert time.strftime("%Y-%m-%dT%H:%M", time.gmtime(started / 1e9)) in payload["warning"]
 
 
 def test_results_carry_no_diagnosis():

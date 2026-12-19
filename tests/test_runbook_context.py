@@ -589,6 +589,36 @@ def test_forwarded_findings_are_re_bounded(monkeypatch):
     assert len(brief) < 4000
 
 
+def test_a_forwarded_report_keeps_the_end_of_every_section():
+    """2026-12-19: the copy of the Prometheus report handed on ended just
+    before the provider reading, and the next specialist called it missing.
+    The query opens a section and the reading closes it, so both are kept."""
+    sections = [
+        f"### Step {n}\nquery_{n} over the window " + "detail " * 150 + f"reading_{n}=1"
+        for n in range(1, 6)
+    ]
+    brief = build_specialist_task_brief(
+        specialist_role="Loki Specialist",
+        objective="Investigate",
+        alert_context={"alert_name": "A", "annotations": {}},
+        prior_findings={"metrics_agent": "\n\n".join(sections)},
+    )
+    for n in range(1, 6):
+        assert f"query_{n}" in brief and f"reading_{n}=1" in brief
+    assert "cut for length, not a gap in the evidence" in brief
+
+
+def test_a_specialist_asked_again_is_shown_its_own_first_report():
+    brief = build_specialist_task_brief(
+        specialist_role="Loki Specialist",
+        objective="Investigate",
+        alert_context={"alert_name": "A", "annotations": {}},
+        own_earlier_report="pool exhausted 412 times by 14:03",
+    )
+    assert "pool exhausted 412 times by 14:03" in brief
+    assert "do not repeat it" in brief
+
+
 def test_no_prior_findings_adds_no_section():
     brief = build_specialist_task_brief(
         specialist_role="Loki Specialist",

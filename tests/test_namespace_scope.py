@@ -2,6 +2,7 @@
 """Tests for R03 cluster-namespace enforcement."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -203,6 +204,33 @@ def test_commit_search_requires_bounded_incident_window_and_small_limit():
             _context(),
             investigation_scope=True,
         )
+
+
+def test_a_commit_search_without_an_end_runs_up_to_now():
+    """2026-12-19: the specialist left `until` out, as GitHub allows, and one
+    of its few turns went on being told to add it."""
+    now = datetime.now(timezone.utc)
+    scoped = enforce_tool_arguments(
+        "list_commits",
+        {"since": (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        _context(),
+        investigation_scope=True,
+    )
+    until = datetime.fromisoformat(scoped["until"].replace("Z", "+00:00"))
+    assert abs((until - now).total_seconds()) < 60
+
+
+def test_a_too_wide_commit_search_is_told_not_to_ask_again():
+    """"Query the alert window first" read as "a wider one is allowed next"."""
+    with pytest.raises(InvestigationQueryScopeError) as refused:
+        enforce_tool_arguments(
+            "list_commits",
+            {"since": "2026-09-18T08:00:00Z"},
+            _context(),
+            investigation_scope=True,
+        )
+    assert "never allowed" in str(refused.value)
+    assert "first" not in str(refused.value)
 
 
 def test_deterministic_verification_is_not_subject_to_specialist_query_gate():

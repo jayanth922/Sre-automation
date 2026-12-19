@@ -170,13 +170,13 @@ def test_the_vocabulary_is_a_closed_deduplicated_list():
     assert all(mode == mode.strip().lower() for mode in FAULT_MODES)
 
 
-def _run_with(agent_results):
+def _run_with(agent_results, metadata=None):
     return asyncio.run(
         graph_builder._reflector_node(
             {
                 "agent_results": agent_results,
                 "alert_context": None,
-                "metadata": {"llm_provider": "openai"},
+                "metadata": {"llm_provider": "openai", **(metadata or {})},
                 "thought_traces": {},
                 "investigation_count": 0,
             }
@@ -204,22 +204,51 @@ def test_metrics_findings_survive_the_infra_prescan(reflector):
 
 
 def test_a_failed_cluster_read_keeps_the_metrics(reflector):
+    """Read from the recorded failures. The old check looked for the words
+    "TOOL UNAVAILABLE" in the report, which nothing in the system writes."""
     answers, prompts = reflector
     answers.append(_analysis(evidence=SOURCED))
 
     _run_with(
         {
-            "kubernetes_agent": "TOOL UNAVAILABLE: list_pods timed out",
+            "kubernetes_agent": "list_pods timed out, so I could not read the pods",
             "metrics_agent": "payment error ratio 0.017 against a 0.10 threshold",
-        }
+        },
+        metadata={
+            "specialist_turn_budgets": {
+                "kubernetes_agent": {"turns": 2, "all_tools_failed": True},
+                "metrics_agent": {"turns": 3, "all_tools_failed": False},
+            }
+        },
     )
 
     prompt = "\n".join(prompts[0])
     assert "payment error ratio 0.017" in prompt
-    assert "list_pods timed out" not in prompt
-    assert "Infrastructure" in prompt and "Metrics" not in prompt.split(
-        "are unavailable:"
-    )[1].splitlines()[0]
+    # What was tried is worth reading too, next to the notice that it failed.
+    assert "list_pods timed out" in prompt
+    notice = prompt.split("so they read nothing:")[1].splitlines()[0]
+    assert notice.strip() == "Infrastructure"
+
+
+def test_a_long_cluster_report_does_not_hide_the_metrics(reflector):
+    """2026-12-19: both reports shared one block capped at 6,000 characters.
+    The Kubernetes report was longer than that, so the reflector never saw the
+    Prometheus one and twice called a measured reading missing."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run_with(
+        {
+            "kubernetes_agent": "pod event line\n" * 600 + "END OF THE CLUSTER REPORT",
+            "metrics_agent": "x" * 5000 + " payment_provider_up is a constant 1",
+            "logs_agent": "y" * 7000 + " END OF THE LOG REPORT",
+        }
+    )
+
+    prompt = "\n".join(prompts[0])
+    assert "payment_provider_up is a constant 1" in prompt
+    assert "END OF THE CLUSTER REPORT" in prompt
+    assert "END OF THE LOG REPORT" in prompt
 
 
 def _cut_off(analysis):

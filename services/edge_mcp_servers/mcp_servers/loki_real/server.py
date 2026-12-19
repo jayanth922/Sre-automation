@@ -153,6 +153,56 @@ def _get_json(url: str, params: dict) -> Optional[dict]:
         return None
 
 
+_COVERAGE_LOOKBACK_NS = int(24 * 3600 * 1e9)
+_COVERAGE_SLACK_NS = int(60 * 1e9)
+
+
+def _one_line_time(selector: str, start_ns: int, end_ns: int, direction: str) -> Optional[int]:
+    """When one line matching `selector` was logged: the first in the range
+    going forward, the last going backward. None if there is none, or no answer."""
+    payload = _get_json(
+        LOKI_QUERY_ENDPOINT,
+        {
+            "start": start_ns,
+            "end": end_ns,
+            "query": selector,
+            "limit": 1,
+            "direction": direction,
+        },
+    )
+    times = [
+        int(value[0])
+        for stream in ((payload or {}).get("data") or {}).get("result") or []
+        for value in stream.get("values") or []
+    ]
+    return min(times) if times else None
+
+
+def _collection_gap(selector: str, start_ns: int, end_ns: int) -> Optional[str]:
+    """What Loki cannot vouch for in this window, or None if it covers it.
+
+    An empty window is silence only if the log store was already collecting. A
+    line from before the window shows that it was. Without one, the window may
+    predate collection: a store rebuilt an hour ago answers for yesterday with
+    the same zero lines as a service that said nothing.
+    """
+    if _one_line_time(selector, start_ns - _COVERAGE_LOOKBACK_NS, start_ns, "backward"):
+        return None
+    now_ns = int(datetime.now(timezone.utc).timestamp() * 1e9)
+    oldest = _one_line_time(selector, start_ns, max(now_ns, end_ns), "forward")
+    if oldest is None:
+        return f"Loki holds no line for {selector} from the 24 hours before this window or since."
+    if oldest <= start_ns + _COVERAGE_SLACK_NS:
+        return None
+    since = datetime.fromtimestamp(oldest / 1e9, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    return (
+        f"The oldest line Loki holds for {selector} is from {since}, after this "
+        "window starts. Anything logged before that was not collected or is gone."
+    )
+
+
 def _diagnose_empty_result(logql: str, start_ns: int, end_ns: int) -> dict:
     """Decide *why* a query came back empty, so the caller never has to guess.
 
@@ -184,6 +234,17 @@ def _diagnose_empty_result(logql: str, start_ns: int, end_ns: int) -> dict:
             LOKI_QUERY_ENDPOINT, {**window, "query": selector, "limit": 1}
         )
         if probe and probe.get("data", {}).get("result"):
+            gap = _collection_gap(selector, start_ns, end_ns)
+            if gap:
+                return {
+                    "selector_valid": True,
+                    "empty_result_reason": "window_partly_uncollected",
+                    "warning": (
+                        f"No line matched, but this window is only partly covered. "
+                        f"{gap} Do NOT treat this as evidence about the time "
+                        "before that."
+                    ),
+                }
             return {
                 "selector_valid": True,
                 "empty_result_reason": "filters_excluded_all_lines",
@@ -253,6 +314,17 @@ def _diagnose_empty_result(logql: str, start_ns: int, end_ns: int) -> dict:
                     "drawing any conclusion from the logs."
                 ),
             }
+
+    gap = _collection_gap(selector, start_ns, end_ns)
+    if gap:
+        return {
+            "selector_valid": True,
+            "empty_result_reason": "window_not_collected",
+            "warning": (
+                f"No line matched, and this window may predate log collection. "
+                f"{gap} Do NOT treat this as evidence that the service was quiet."
+            ),
+        }
 
     return {
         "selector_valid": True,

@@ -15,6 +15,7 @@ from langgraph.types import interrupt
 from .ablation import current_ablation
 from .agent_nodes import (
     _TRUNCATION_FINISH_REASONS,
+    _bounded_agent_result,
     _finish_reason,
     create_github_agent,
     create_kubernetes_agent,
@@ -22,6 +23,7 @@ from .agent_nodes import (
     create_metrics_agent,
     create_runbooks_agent,
     create_single_agent,
+    retain_earlier_round,
 )
 from .agent_state import (
     FAULT_MODES,
@@ -1578,6 +1580,15 @@ def _make_investigation_swarm_node(
                     f"As the {agent_name}, investigate: {investigation_query}"
                 ),
                 "thought_traces": traces,
+                # A specialist returns the whole map it was handed plus its
+                # own entry. Left at the round's starting copy, each one put
+                # every other lane back to its first-round report, so only
+                # the last lane's second round ever survived -- paid for and
+                # thrown away in both 2026-12 rehearsals.
+                "agent_results": agent_results,
+                # Its own first report, or it spends this round's few turns
+                # measuring the same things again.
+                "earlier_round_report": agent_results.get(agent_name),
                 "agent_tool_failures": agent_tool_failures,
                 "agents_invoked": agents_invoked,
                 "metadata": metadata,
@@ -1586,14 +1597,28 @@ def _make_investigation_swarm_node(
                 result = await agent_instances[agent_name](agent_state)
             except Exception as exc:
                 logger.error("❌ %s deeper investigation failed: %s", agent_name, exc)
-                agent_results[agent_name] = f"Error: {exc}"
+                agent_results[agent_name] = retain_earlier_round(
+                    agent_results.get(agent_name), f"Error: {exc}", complete=False
+                )
                 agent_tool_failures[agent_name] = [
                     {"tool": "agent_execution", "error": str(exc)}
                 ]
                 all_traces.update(traces)
                 continue
             if isinstance(result, dict):
-                agent_results.update(result.get("agent_results", {}))
+                latest = (result.get("agent_results") or {}).get(agent_name)
+                budget = (
+                    (result.get("metadata") or {}).get("specialist_turn_budgets") or {}
+                ).get(agent_name) or {}
+                agent_results[agent_name] = retain_earlier_round(
+                    agent_results.get(agent_name),
+                    latest,
+                    complete=not (
+                        str(latest or "").startswith("Error:")
+                        or budget.get("cut_short")
+                        or budget.get("all_tools_failed")
+                    ),
+                )
                 all_traces.update(result.get("thought_traces", traces))
                 agent_tool_failures.update(result.get("agent_tool_failures") or {})
                 agents_invoked = list(result.get("agents_invoked") or agents_invoked)
@@ -1618,6 +1643,10 @@ def _make_investigation_swarm_node(
 
     return investigation_swarm_node
 
+
+# Every runbook this repo ships, whole, with room to spare. The search can also
+# return pages the operator wrote for other alerts, so it does need a limit.
+_RUNBOOK_SEARCH_MAX_CHARS = 24_000
 
 _MISSING_EVIDENCE_DIRECTIVE = (
     "Your previous analysis returned an empty `evidence` list. Produce the "
@@ -1663,6 +1692,17 @@ async def _ask_reflector(structured_llm: Any, messages: List[Any]) -> tuple:
     return parsed, truncated
 
 
+def _lane_evidence(source: str, findings: Any) -> str:
+    """One specialist's report as untrusted evidence, at its own bound.
+
+    `_bounded_agent_result` keeps both ends of an oversized report and says
+    what it left out; the wrapper's default cap keeps only the beginning.
+    """
+    from .prompt_guard import wrap_untrusted
+
+    return wrap_untrusted(source, _bounded_agent_result(findings), max_len=None)
+
+
 async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     """
     ReflectorNode: Reviews findings from evidence agents, identifies discrepancies,
@@ -1703,39 +1743,29 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # difference with nothing to do with the architecture under measurement.
     single_findings = agent_results.get("single_agent")
 
-    # Detect tool failures (ToolError responses). Judged per specialist, so a
-    # cluster read that failed does not also discard the metrics that worked.
-    tool_failures = []
-    if logs_findings and "TOOL UNAVAILABLE" in str(logs_findings):
-        tool_failures.append("Logs")
-        logs_findings = None  # Treat as no data
-    if kubernetes_findings and "TOOL UNAVAILABLE" in str(kubernetes_findings):
-        tool_failures.append("Infrastructure")
-        kubernetes_findings = None
-    if metrics_findings and "TOOL UNAVAILABLE" in str(metrics_findings):
-        tool_failures.append("Metrics")
-        metrics_findings = None
-    if code_findings and "TOOL UNAVAILABLE" in str(code_findings):
-        tool_failures.append("GitHub/Code")
-        code_findings = None
-    if runbooks_findings and "TOOL UNAVAILABLE" in str(runbooks_findings):
-        tool_failures.append("Runbooks")
-        runbooks_findings = None
-    infra_findings = "\n\n".join(
-        f"[{source}]\n{body}"
-        for source, body in (
-            ("kubernetes_agent", kubernetes_findings),
-            ("metrics_agent", metrics_findings),
+    # A lane whose every tool call failed, read from the recorded failures and
+    # not from its prose. Its report still goes in: it says what was tried, and
+    # it may carry the runtime's own probe numbers.
+    without_tools = _agents_without_working_tools(state.get("metadata"))
+    tool_failures = [
+        label
+        for agent_name, label in (
+            ("logs_agent", "Logs"),
+            ("kubernetes_agent", "Infrastructure"),
+            ("metrics_agent", "Metrics"),
+            ("github_agent", "GitHub/Code"),
+            ("runbooks_agent", "Runbooks"),
+            ("single_agent", "All (single investigator)"),
         )
-        if body
-    )
+        if agent_name in without_tools
+    ]
 
     # Build tool status message for prompt
     tool_status = ""
     if tool_failures:
         tool_status = f"""
     ⚠️ TOOL UNAVAILABILITY NOTICE:
-    The following tools failed after retries and are unavailable: {', '.join(tool_failures)}
+    Every tool call these specialists made failed, so they read nothing: {', '.join(tool_failures)}
     
     CRITICAL INSTRUCTION:
     1. Acknowledge the missing data (e.g., "Unable to access GitHub").
@@ -1768,17 +1798,38 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
 
     alert_block = wrap_untrusted("alert", alert_context.model_dump_json()) if alert_context else "No alert context"
-    infra_block = wrap_untrusted("infra_metrics", infra_findings) if infra_findings else "No infrastructure findings available"
-    code_block = wrap_untrusted("github", code_findings) if code_findings else "No code change findings available"
-    logs_block = wrap_untrusted("logs", logs_findings) if logs_findings else "No logs findings available"
+
+    # One block per lane, each at the size its report is already bounded to.
+    # Kubernetes and Prometheus used to share one block under the wrapper's
+    # default cap: on 2026-12-19 the Kubernetes report alone filled it, so the
+    # reflector twice called the payment-provider reading "never reported"
+    # while the Prometheus report that held it sat in state.
+    infra_block = "\n\n".join(
+        _lane_evidence(source, body)
+        for source, body in (
+            ("kubernetes_agent", kubernetes_findings),
+            ("metrics_agent", metrics_findings),
+        )
+        if body
+    ) or "No infrastructure findings available"
+    code_block = (
+        _lane_evidence("github_agent", code_findings)
+        if code_findings
+        else "No code change findings available"
+    )
+    logs_block = (
+        _lane_evidence("logs_agent", logs_findings)
+        if logs_findings
+        else "No logs findings available"
+    )
     runbooks_block = (
-        wrap_untrusted("runbooks", runbooks_findings)
+        _lane_evidence("runbooks_agent", runbooks_findings)
         if runbooks_findings
         else "No runbook findings available"
     )
     single_block = (
         "\n    Combined Investigation Findings (single investigator):\n"
-        f"    {wrap_untrusted('single_investigator', single_findings)}\n"
+        f"    {_lane_evidence('single_agent', single_findings)}\n"
         if single_findings
         else ""
     )
@@ -2045,7 +2096,7 @@ def planner_namespace_scope(cluster_namespace: Any) -> str:
     )
 
 
-def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any, wrap) -> str:
+def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any) -> str:
     """Specialist findings with no synthesis layered over them.
 
     Used only when no reflector analysis exists. The blocks are wrapped as
@@ -2053,16 +2104,15 @@ def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any, wra
     ORIENT stage removes reasoning, never the prompt-injection boundary.
     """
     results = agent_results if isinstance(agent_results, dict) else {}
-    blocks = [
-        f"#### {name}\n{body}" for name, body in sorted(results.items()) if body
-    ]
+    blocks = [_lane_evidence(name, body) for name, body in sorted(results.items()) if body]
     if not blocks and investigation_findings:
-        blocks.append(str(investigation_findings))
+        blocks.append(_lane_evidence("investigation_findings", investigation_findings))
     if not blocks:
         return ""
     return (
         "### UNSYNTHESISED SPECIALIST FINDINGS (no reflector analysis ran)\n"
-        f"{wrap('specialist_findings', chr(10).join(blocks))}\n"
+        + "\n".join(blocks)
+        + "\n"
     )
 
 
@@ -2145,7 +2195,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             reasoning="No analysis available",
         )
         raw_findings = _unsynthesised_evidence(
-            agent_results, state.get("investigation_findings"), wrap_untrusted
+            agent_results, state.get("investigation_findings")
         )
 
     # ---------------------------------------------------------
@@ -2211,7 +2261,12 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         runbook_content = "### RUNBOOKS FOR THIS ALERT (the only permitted fixes)\n"
         for rb, markdown in retrieved:
             if rb.title in applicable:
-                body = wrap_untrusted("mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}")
+                # Whole: the planner may only propose what a branch prescribes,
+                # and the last branch is as binding as the first. Under the
+                # default cap checkout's rollback branch arrived as a heading.
+                body = wrap_untrusted(
+                    "mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}", max_len=None
+                )
                 runbook_content += f"{body}\n\n"
         logger.info(f"✅ PlannerNode: {len(applicable)} runbook(s) address {alert_name}")
 
@@ -2229,7 +2284,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             if search_result and "no runbook found" not in search_result_str.lower():
                 runbook_content = (
                     "### RELEVANT RUNBOOK EVIDENCE\n"
-                    f"{wrap_untrusted('mcp:search_runbooks', search_result_str)}\n\n"
+                    f"{wrap_untrusted('mcp:search_runbooks', search_result_str, max_len=_RUNBOOK_SEARCH_MAX_CHARS)}\n\n"
                 )
                 runbook_reference = "Start from Runbook"
                 logger.info("✅ PlannerNode: Found relevant runbook!")
@@ -2384,6 +2439,9 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         reflector_analysis.model_dump()
         if hasattr(reflector_analysis, "model_dump")
         else reflector_analysis,
+        # Bounded by the reflector's own output ceiling. The default cap kept
+        # under half of it, in alphabetical key order.
+        max_len=None,
     )
     alert_evidence = (
         wrap_untrusted_json(

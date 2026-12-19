@@ -16,7 +16,7 @@ from langchain_core.tools import BaseTool
 from langgraph.errors import GraphRecursionError
 
 from .act_phase import measured_evidence_for_trace
-from .agent_state import AgentState
+from .agent_state import CALL_NOT_RUN, AgentState
 from .audit_context import clear_audit_context, set_audit_context
 from .constants import AgentMetadata
 from .context_compaction import (
@@ -46,6 +46,12 @@ from .runbook_probe import (
     probe_payload,
     probe_runbook_queries,
 )
+from .specialist_middleware import (
+    ContextBudgetMiddleware,
+    FinalTurnMiddleware,
+    ToolErrorMiddleware,
+    final_turn_signal,
+)
 
 # Logging will be configured by the main entry point
 logger = logging.getLogger(__name__)
@@ -59,18 +65,24 @@ _SPECIALIST_ROLE_METADATA_KEY = "sentinel.specialist_role"
 # for, and discarded.
 _TURN_HEADROOM_SECONDS = 30
 # How much of each already-collected tool result survives into the digest a
-# cut-short lane reports.
+# cut-short lane reports, and how much of the call that produced it.
 _PARTIAL_EVIDENCE_TOOL_CHARS = 600
+_PARTIAL_EVIDENCE_ARGS_CHARS = 300
 _PARTIAL_EVIDENCE_MAX_TOOLS = 12
 
 
-def _bounded_agent_result(response: str, max_chars: Optional[int] = None) -> str:
+def _agent_result_max_chars() -> int:
+    try:
+        configured = int(os.getenv("AGENT_RESULT_MAX_CHARS", "12000"))
+    except (TypeError, ValueError):
+        configured = 12000
+    return min(max(configured, 2000), 50000)
+
+
+def _bounded_agent_result(response: Any, max_chars: Optional[int] = None) -> str:
     """Keep active reasoning context bounded; the artifact remains lossless."""
     if max_chars is None:
-        try:
-            max_chars = int(os.getenv("AGENT_RESULT_MAX_CHARS", "12000"))
-        except (TypeError, ValueError):
-            max_chars = 12000
+        max_chars = _agent_result_max_chars()
     max_chars = min(max(int(max_chars), 2000), 50000)
     text = str(response or "")
     if len(text) <= max_chars:
@@ -80,6 +92,44 @@ def _bounded_agent_result(response: str, max_chars: Optional[int] = None) -> str
     head = available // 2
     tail = available - head
     return text[:head] + marker + text[-tail:]
+
+
+_EARLIER_ROUND_LABEL = (
+    "--- This specialist's earlier round, kept because it was already paid for. "
+    "Where the two differ, the text above is newer and is the current reading. ---"
+)
+_UNFINISHED_ROUND_LABEL = (
+    "--- A later round by this specialist stopped before it finished, so the "
+    "report above is still its finding. What the later round adds: ---"
+)
+
+
+def retain_earlier_round(prior: Any, latest: Any, *, complete: bool) -> str:
+    """A specialist's second report without losing its first.
+
+    A second round asks only about what is still unknown, so it answers less
+    than the first and sometimes nothing: it can stop at its turn limit or
+    crash. Replacing the first report with it loses findings nobody retracted.
+    A finished round leads and the earlier one follows; an unfinished one is
+    appended to the report it failed to improve on.
+    """
+    latest_text = str(latest or "").strip()
+    prior_text = str(prior or "").strip()
+    if not prior_text or prior_text.startswith("Error:"):
+        return latest_text
+    if not latest_text:
+        return prior_text
+    if complete:
+        first, label, second = latest_text, _EARLIER_ROUND_LABEL, prior_text
+    else:
+        first, label, second = prior_text, _UNFINISHED_ROUND_LABEL, latest_text
+    # The leading report keeps at least two thirds of the room, and the other
+    # keeps both its ends: cutting the pair as one text would drop the end of
+    # the newer report and the start of the older.
+    room = _agent_result_max_chars() - len(label) - 4
+    second = _bounded_agent_result(second, max(room - len(first), room // 3))
+    first = _bounded_agent_result(first, room - len(second))
+    return _bounded_agent_result(f"{first}\n\n{label}\n\n{second}")
 
 
 def _turn_headroom_seconds(timeout_seconds: int) -> int:
@@ -172,16 +222,14 @@ _TRUNCATED_RETRY_DIRECTIVE = (
 )
 
 # The hard ceiling on everything salvaged for one lane, probe measurement
-# and tool digest together. It sits under narrative._truncate's own 1800-char
-# cap on a finding entering the next lane's brief, so salvage can never be
-# larger than a finding that survives that cap -- it costs no payload an
-# ordinary finding would not have cost. _partial_evidence_digest's own bounds
-# (600 chars x 12 results) are deliberately looser, because on the cut-short
-# paths the digest *is* the whole lane report; here it is an addition to one.
+# and tool digest together. The reflector reads all of it; the next lane's
+# brief re-bounds it with every other forwarded finding (narrative). Up to
+# twelve results share it, each with the query that produced it: at the old
+# 1500 a lane's later measurements were dropped unread.
 # Nothing in this path calls a model: the probe ran before the lane's first
 # turn and the tool results were already on the wire.
-_SALVAGE_MAX_CHARS = 1500
-# Two thirds of it, so a long probe can never crowd the tool results out
+_SALVAGE_MAX_CHARS = 4000
+# A quarter of it, so a long probe can never crowd the tool results out
 # entirely. A real probe block is a few hundred chars.
 _PROBE_SALVAGE_MAX_CHARS = 1000
 
@@ -246,7 +294,10 @@ def _salvaged_evidence(
         parts.append(probe_note)
     if _EVIDENCE_DIGEST_HEADER not in (existing or ""):
         digest = _partial_evidence_digest(
-            messages, reason="stopped without writing a finding"
+            messages,
+            reason="stopped without writing a finding",
+            # Less the digest's own header and the probe above it.
+            max_chars=_SALVAGE_MAX_CHARS - 200 - len("".join(parts)),
         )
         if digest:
             parts.append(digest)
@@ -254,6 +305,9 @@ def _salvaged_evidence(
     # single decisive number, and on 2026-09-23 it was the number the whole
     # incident turned on.
     return _bounded_lines("\n\n".join(parts), _SALVAGE_MAX_CHARS)
+
+
+_STOPPED_MID_ROUND = frozenset({"turn_limit", "soft_deadline"})
 
 
 def _cut_short_reason(
@@ -278,8 +332,43 @@ def _cut_short_reason(
 _EVIDENCE_DIGEST_HEADER = "Evidence collected before this lane "
 
 
+def _tool_result_text(content: Any) -> str:
+    """A tool result's own text, without the content-block envelope.
+
+    MCP results arrive as `[{"type": "text", "text": "..."}]`. Printing that
+    list spends the digest's few hundred characters on quoting.
+    """
+    if isinstance(content, list):
+        return "\n".join(
+            str(block.get("text") or "") if isinstance(block, dict) else str(block)
+            for block in content
+        ).strip()
+    return str(content or "").strip()
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " …[truncated]"
+
+
+def _tool_calls_by_id(messages: List[Any]) -> Dict[str, str]:
+    """What each tool call asked, keyed by the id its result carries."""
+    calls: Dict[str, str] = {}
+    for msg in messages:
+        for call in getattr(msg, "tool_calls", None) or []:
+            args = ", ".join(
+                f"{key}={value}"
+                for key, value in (call.get("args") or {}).items()
+                if value not in (None, "")
+            )
+            calls[str(call.get("id"))] = args
+    return calls
+
+
 def _partial_evidence_digest(
-    messages: List[Any], *, reason: str = "was cut short"
+    messages: List[Any],
+    *,
+    reason: str = "was cut short",
+    max_chars: Optional[int] = None,
 ) -> str:
     """Report what a cut-short lane actually collected.
 
@@ -289,23 +378,35 @@ def _partial_evidence_digest(
     application logs -- after Loki had answered four times, in about 0.1s
     each. The deadline is a budget boundary, not a tool failure, and the
     brief should say so.
+
+    Each result is printed with the call that produced it: "0.3 at 08:41" is
+    evidence only beside the query it answers. `max_chars` shares one budget
+    across the results, so a long first answer cannot push out the later ones.
     """
+    results = [msg for msg in messages if hasattr(msg, "tool_call_id")]
+    if not results:
+        return ""
+    total = len(results)
+    dropped = max(total - _PARTIAL_EVIDENCE_MAX_TOOLS, 0)
+    results = results[dropped:]
+    calls = _tool_calls_by_id(messages)
+    args_chars, body_chars = _PARTIAL_EVIDENCE_ARGS_CHARS, _PARTIAL_EVIDENCE_TOOL_CHARS
+    if max_chars is not None:
+        # About 60 characters of every entry are its name, marker and cut notes.
+        share = max(max_chars // len(results) - 60, 90)
+        args_chars = min(args_chars, share // 3)
+        body_chars = min(body_chars, share - args_chars)
+
     entries: List[str] = []
-    for msg in messages:
-        if not hasattr(msg, "tool_call_id"):
-            continue
+    for msg in results:
         name = getattr(msg, "name", None) or "unknown_tool"
         marker = " (tool failed)" if getattr(msg, "status", "success") == "error" else ""
-        body = str(getattr(msg, "content", "") or "").strip()
-        if len(body) > _PARTIAL_EVIDENCE_TOOL_CHARS:
-            body = body[:_PARTIAL_EVIDENCE_TOOL_CHARS] + " …[truncated]"
-        entries.append(f"- `{name}`{marker}: {body or '(empty result)'}")
-    if not entries:
-        return ""
-    total = len(entries)
-    dropped = max(total - _PARTIAL_EVIDENCE_MAX_TOOLS, 0)
-    if dropped:
-        entries = entries[-_PARTIAL_EVIDENCE_MAX_TOOLS:]
+        args = _cut(calls.get(str(msg.tool_call_id), ""), args_chars)
+        body = _cut(_tool_result_text(getattr(msg, "content", "")), body_chars)
+        entries.append(
+            f"- `{name}`{f' ({args})' if args else ''}{marker}: "
+            f"{body or '(empty result)'}"
+        )
     header = f"{_EVIDENCE_DIGEST_HEADER}{reason} ({total} tool results"
     header += f", {dropped} older ones omitted here):" if dropped else "):"
     return header + "\n" + "\n".join(entries)
@@ -323,7 +424,11 @@ async def _artifact_backed_trace_metadata(
     """Offload a transcript while preserving a lossless in-state fallback."""
     metadata = dict(state.get("metadata", {}) or {})
     measured_by_agent = dict(metadata.get("measured_evidence", {}) or {})
-    measured_by_agent[agent_key] = measured_evidence_for_trace(agent_key, messages)
+    # A later round replaces only the metrics it measured again.
+    measured_by_agent[agent_key] = {
+        **(measured_by_agent.get(agent_key) or {}),
+        **measured_evidence_for_trace(agent_key, messages),
+    }
     metadata["measured_evidence"] = measured_by_agent
 
     try:
@@ -389,6 +494,10 @@ class SpecialistTurnBudget:
     turns: int = 0
     exhausted: bool = False
     requested_another_round: bool = False
+
+    def on_final_turn(self) -> bool:
+        """The next model call is the last one, after at least one other."""
+        return 0 < self.turns == self.limit - 1
 
     def observe(self, agent_step: Any) -> bool:
         self.turns += 1
@@ -531,11 +640,6 @@ class BaseAgentNode:
             prepare_for_model = cache_conversation_prefix
 
         from .context_compaction import make_model_input_fitter
-        from .specialist_middleware import (
-            ContextBudgetMiddleware,
-            ToolErrorMiddleware,
-        )
-
         self.agent = create_agent(
             self.llm,
             agent_tools,
@@ -577,6 +681,7 @@ class BaseAgentNode:
                         prepare_for_model=prepare_for_model,
                     )
                 ),
+                FinalTurnMiddleware(),
             ],
             # LangGraph otherwise names every specialist subgraph `agent`.
             # Langfuse's Agent Graph keys nodes by this stable name, so the
@@ -743,6 +848,7 @@ class BaseAgentNode:
                 ),
                 runbook_query_hints=runbook_hints,
                 runbook_probe=runbook_probe_block,
+                own_earlier_report=state.get("earlier_round_report"),
             )
 
             # Answering without a tool call is this lane's contract only
@@ -1009,10 +1115,16 @@ class BaseAgentNode:
                                         # the tool successfully returning data that merely
                                         # *describes* the investigated service's own errors.
                                         if getattr(msg, "status", "success") == "error":
-                                            tool_failures.append({
+                                            failure = {
                                                 "tool": tool_name,
                                                 "error": content_preview,
-                                            })
+                                            }
+                                            # Our own refusal, or arguments
+                                            # that did not validate: the lane's
+                                            # mistake, not a tool that is down.
+                                            if msg.additional_kwargs.get(CALL_NOT_RUN):
+                                                failure["kind"] = CALL_NOT_RUN
+                                            tool_failures.append(failure)
                                             logger.warning(
                                                 f"{self.name} - Real tool failure: {tool_name} (id: {tool_call_id}): {content_preview}"
                                             )
@@ -1020,7 +1132,10 @@ class BaseAgentNode:
                 logger.info(
                     f"{self.name} - Executing agent with timeout of {timeout_seconds} seconds"
                 )
-                with capture_fit_reports() as fit_reports:
+                with (
+                    capture_fit_reports() as fit_reports,
+                    final_turn_signal(turn_budget.on_final_turn),
+                ):
                     started_at = time.monotonic()
                     await asyncio.wait_for(execute_agent(), timeout=timeout_seconds)
                     # Nothing stopped this lane and it still never called a
@@ -1128,6 +1243,7 @@ class BaseAgentNode:
                 )
 
             except Exception as e:
+                cut_short_reason = "execution_failed"
                 logger.error(f"{self.name} - Agent execution failed: {e}")
                 logger.exception("Full exception details:")
                 # Say what broke, then still hand over what was collected:
@@ -1204,7 +1320,11 @@ class BaseAgentNode:
             # results -- and the reflector was handed neither, so it reported
             # the gating measurement as never taken. Both are bounded above
             # and neither costs a model call.
-            if not model_text_captured:
+            #
+            # A lane stopped while asking for another tool round is the same
+            # case with a sentence of preamble in front of it: the text it
+            # wrote is not a finding, and its results are still unreported.
+            if not model_text_captured or cut_short_reason in _STOPPED_MID_ROUND:
                 salvage = _salvaged_evidence(
                     all_messages, runbook_probe_block, agent_response
                 )
@@ -1213,7 +1333,7 @@ class BaseAgentNode:
                         f"{agent_response}\n\n{salvage}" if agent_response else salvage
                     )
                     logger.info(
-                        "%s - lane wrote no finding; salvaged %d chars of "
+                        "%s - lane wrote no finished finding; salvaged %d chars of "
                         "evidence the runtime already held",
                         self.name,
                         len(salvage),
@@ -1232,10 +1352,10 @@ class BaseAgentNode:
             # observation time anyone downstream ever gets.
             probe_note = _probe_measurement_note(runbook_probe_block)
             if probe_note and _PROBE_NOTE_HEADER not in (agent_response or ""):
-                # Appended last on purpose: the finding is cut to 1800 chars
-                # before it enters the next lane's brief, so the lane's own
-                # prose is what survives there, while the reflector -- which
-                # reads the untruncated report -- gets both.
+                # Appended last on purpose: the finding is cut before it
+                # enters the next lane's brief, so the lane's own prose comes
+                # first there, while the reflector -- which reads the whole
+                # report -- gets both.
                 agent_response = (
                     f"{agent_response}\n\n{probe_note}"
                     if agent_response
@@ -1283,15 +1403,20 @@ class BaseAgentNode:
             specialist_budgets = dict(
                 artifact_metadata.get("specialist_turn_budgets", {}) or {}
             )
+            calls_not_run = sum(
+                item.get("kind") == CALL_NOT_RUN for item in tool_failures
+            )
             specialist_budgets[agent_key] = {
                 "turns": turn_budget.turns,
                 "limit": turn_budget.limit,
                 "exhausted": turn_budget.exhausted,
                 "cut_short": cut_short_reason,
-                # Every call it made failed, so it read nothing. The graph does
-                # not pay to send it round again.
-                "all_tools_failed": bool(tool_failures)
-                and len(tool_failures) == tool_results_received,
+                # Every call that ran failed, so it read nothing. The graph
+                # does not pay to send it round again. A call we refused is
+                # not counted: it says nothing about whether the tool works.
+                "all_tools_failed": 0
+                < len(tool_failures) - calls_not_run
+                == tool_results_received - calls_not_run,
             }
             artifact_metadata["specialist_turn_budgets"] = specialist_budgets
             state_agent_response = (

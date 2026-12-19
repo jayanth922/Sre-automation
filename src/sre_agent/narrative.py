@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .agent_state import CALL_NOT_RUN
 from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
 from .runbook_probe import probe_window
 from .runbook_queries import extract_metric_names, extract_promql
@@ -149,8 +150,12 @@ def _format_alert_block(alert_context: Any) -> str:
 # add ~12k tokens to a prompt that the ReAct loop re-sends on every iteration —
 # paying for context engineering with the same quadratic blowup it exists to
 # stop. These are the budgets for the *forwarded* copy.
-DEFAULT_PRIOR_FINDING_MAX_CHARS = 1500
-DEFAULT_PRIOR_FINDINGS_TOTAL_MAX_CHARS = 4000
+DEFAULT_PRIOR_FINDING_MAX_CHARS = 2400
+DEFAULT_PRIOR_FINDINGS_TOTAL_MAX_CHARS = 6000
+
+_FINDING_CUT = " …[cut for length, not a gap in the evidence]… "
+_HEADING = re.compile(r"(?m)^(?=#{1,6} )")
+_FENCED_JSON = re.compile(r"```json\s.*?```", re.DOTALL)
 
 
 def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
@@ -161,6 +166,46 @@ def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
         return max(int(raw), minimum)
     except ValueError:
         return default
+
+
+def _condensed_finding(finding: Any, limit: int) -> str:
+    """A specialist's report shortened so every section still says something.
+
+    Keeping only the beginning lost the part that mattered: on 2026-12-19 the
+    copy of the Prometheus report ended "over the same win...", just before
+    the payment-provider reading that the runbook's gate turns on, and the
+    next specialist reported that reading as missing. Each section keeps its
+    start, where the query is, and its end, where the conclusion is.
+    """
+    # The trailing machine-readable block repeats the prose above it.
+    raw = _safe_text(finding)
+    prose = _FENCED_JSON.sub("", raw) if len(raw) > limit else raw
+    sections = [part for part in map(_clean, _HEADING.split(prose)) if part]
+    if not sections:
+        return _truncate(_clean(raw), limit)
+    if sum(map(len, sections)) + len(sections) <= limit:
+        return " ".join(sections)
+
+    # Short sections are kept whole and leave their spare room to long ones.
+    room = limit - len(sections)
+    share = 0
+    pending = sorted(map(len, sections))
+    while pending:
+        share = room // len(pending)
+        if pending[0] > share:
+            break
+        room -= pending.pop(0)
+    if share < 2 * len(_FINDING_CUT):
+        return _truncate(" ".join(sections), limit)
+
+    def shorten(text: str) -> str:
+        if len(text) <= share:
+            return text
+        kept = share - len(_FINDING_CUT)
+        head = kept * 7 // 10
+        return text[:head].rstrip() + _FINDING_CUT + text[-(kept - head) :].lstrip()
+
+    return " ".join(map(shorten, sections))
 
 
 def _format_prior_findings(prior_findings: Optional[Dict[str, Any]]) -> str:
@@ -185,27 +230,28 @@ def _format_prior_findings(prior_findings: Optional[Dict[str, Any]]) -> str:
     blocks: List[str] = []
     used = 0
     for agent_key, finding in prior_findings.items():
-        text = _clean(_safe_text(finding))
-        if not text:
+        body = _condensed_finding(finding, per_finding)
+        if not body:
             continue
         role = SPECIALIST_LABELS.get(
             agent_key,
             INTERNAL_EVIDENCE_LABELS.get(agent_key, agent_key.replace("_", " ").title()),
         )
-        body = _truncate(text, per_finding)
         block = f"{role} already reported:\n{body}"
         if used + len(block) > total_budget:
             remaining = total_budget - used
             if remaining < 200:
                 break
-            block = f"{role} already reported:\n{_truncate(body, remaining)}"
+            block = f"{role} already reported:\n{_condensed_finding(finding, remaining)}"
         blocks.append(block)
         used += len(block)
         if used >= total_budget:
             break
     if not blocks:
         return ""
-    return wrap_untrusted("prior_specialist_findings", "\n\n".join(blocks))
+    return wrap_untrusted(
+        "prior_specialist_findings", "\n\n".join(blocks), max_len=None
+    )
 
 
 def runbook_text_for_alert(
@@ -320,6 +366,7 @@ def build_specialist_task_brief(
     namespace_scope: Optional[str] = None,
     runbook_query_hints: bool = False,
     runbook_probe: Optional[str] = None,
+    own_earlier_report: Any = None,
 ) -> str:
     """Build a rich task brief that the specialist LLM receives as its user prompt.
 
@@ -406,6 +453,21 @@ def build_specialist_task_brief(
             "own domain:"
         )
         lines.append(prior_block)
+        lines.append("")
+
+    if own_earlier_report:
+        lines.append(
+            "Your own report from an earlier round. It is kept, so do not "
+            "repeat it: spend this round on what it left open, and measure a "
+            "value again only if it can have changed:"
+        )
+        lines.append(
+            wrap_untrusted(
+                "own_earlier_report",
+                _condensed_finding(own_earlier_report, 2 * DEFAULT_PRIOR_FINDING_MAX_CHARS),
+                max_len=None,
+            )
+        )
         lines.append("")
 
     lines.append(
@@ -802,7 +864,12 @@ def _format_findings_block(
         # service's own 5xx/connection-error vocabulary (that's often the
         # incident itself), which a substring scan can't tell apart from a
         # real failure of the Prometheus/Loki/GitHub tool call.
-        failures = tool_failures.get(agent_name) or []
+        # A call our own policy refused is not a tooling bug to report.
+        failures = [
+            item
+            for item in tool_failures.get(agent_name) or []
+            if item.get("kind") != CALL_NOT_RUN
+        ]
         header = f"### {label}"
         if failures:
             failure_desc = "; ".join(
@@ -1253,7 +1320,7 @@ async def narrate_supervisor_summary(
             f"REFLECTOR CONCLUSION — the settled diagnosis that ships in the same "
             f"payload as your wrap-up. Your '## Most likely root cause' must "
             f"state it, or explain why you disagree:\n"
-            f"{wrap_untrusted('reflector_conclusion', reflector_block)}\n\n"
+            f"{wrap_untrusted('reflector_conclusion', reflector_block, max_len=None)}\n\n"
             if reflector_block
             else ""
         )

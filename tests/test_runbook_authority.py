@@ -284,6 +284,32 @@ def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, o
     assert content.calls == [{"page_id": "p-oom"}]
 
 
+def test_the_planner_reads_the_last_branch_and_the_whole_analysis(monkeypatch):
+    """2026-12-19: a 6,000-character cap ended checkout's 8,700-character
+    runbook just after the heading of the rollback branch, and kept under half
+    of the analysis. The planner may only propose what a branch prescribes."""
+    monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
+    runbook = (_RUNBOOKS / "high-error-rate.md").read_text()
+    seen = _model(monkeypatch, [])
+    state = _state("CheckoutHighErrorRate", "checkout-service")
+    state["reflector_analysis"] = state["reflector_analysis"].model_copy(
+        update={"reasoning": "r" * 9000 + " the reading that decides the branch"}
+    )
+
+    asyncio.run(
+        graph_builder._planner_node(
+            state, _notion({"p-err": ("High Error Rate", runbook)})
+        )
+    )
+
+    # The evidence block is JSON, so line breaks in it are written out.
+    prompt = seen["prompts"][0].replace("\\n", "\n").replace('\\"', '"')
+    last_branch = runbook[runbook.index("## Branch E"):].strip()
+    assert "`rollback_deployment(" in last_branch
+    assert last_branch in prompt
+    assert "the reading that decides the branch" in prompt
+
+
 def test_the_planner_discards_a_fix_the_runbook_does_not_prescribe(monkeypatch, oom_notion):
     monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
     _model(monkeypatch, [

@@ -398,23 +398,20 @@ def test_a_lane_that_never_wrote_a_finding_still_reports_what_its_tools_returned
     assert "stopped without writing a finding" in report
 
 
-def test_salvage_is_capped_below_the_cut_it_will_meet_downstream():
-    """The whole point of the constraint: salvage cannot grow the payload.
-
-    _partial_evidence_digest alone is bounded at 600 chars x 12 results, or
-    about 7.2KB -- right for the cut-short paths, where it replaces an entire
-    lane report, and far too much here, where it is added to one. Salvage
-    therefore carries its own ceiling, under the 1800 chars
-    narrative._truncate leaves of a finding entering the next lane's brief.
-    """
+def test_salvage_shares_its_room_instead_of_dropping_the_later_results():
+    """Salvage is bounded, and the bound costs each result some length rather
+    than costing the last ones their place: a lane measures the decisive thing
+    last as often as first. At the old 1500 characters, filled in order, only
+    the first two or three results of a lane were ever reported."""
     salvage = _salvaged_evidence(
-        [_tool_message(f"tool_{i}", "y" * 4000) for i in range(40)],
+        [_tool_message(f"tool_{i}", f"value={i} " + "y" * 4000) for i in range(40)],
         _probe_block(),
     )
 
     assert len(salvage) <= _SALVAGE_MAX_CHARS + 200
-    assert len(salvage) < len(_truncate(salvage)) + 200
-    assert "further line(s) omitted here" in salvage
+    for i in range(28, 40):
+        assert f"value={i} " in salvage
+    assert "28 older ones omitted here" in salvage
     # The decisive number is never the part that gets cut.
     assert "peak 2.023" in salvage
 

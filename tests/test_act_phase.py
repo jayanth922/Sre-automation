@@ -865,6 +865,25 @@ def test_an_autonomous_plan_is_not_called_approved_and_refusals_are_not_delivere
     assert "2/3 notification/read-only action(s) delivered [REFUSED]" in text
 
 
+def test_live_outcome_summary_names_a_withheld_fix():
+    payload = _live_payload(
+        aggregate_decision="autonomous",
+        live_results=[{"action_type": "inspect", "status": "EXECUTED"}],
+        action_reports=[
+            {"action_type": "inspect", "decision": "autonomous"},
+            {
+                "action_type": "rollback",
+                "target": "checkout-service",
+                "decision": "blocked",
+                "reason": "blocked: outside this cluster's scope",
+            },
+        ],
+        verification={},
+    )
+    text = live_outcome_summary(payload)
+    assert "1 withheld: `rollback` on checkout-service — blocked: outside" in text
+
+
 def test_live_outcome_summary_falls_back_when_nothing_ran_live():
     payload = _live_payload(live_results=[])
     assert live_outcome_summary(payload) == payload["summary"]
@@ -967,6 +986,35 @@ def test_a_diagnosed_provider_outage_blocks_restart_and_rollback_but_keeps_the_p
     assert "external provider outage" in by_type["restart"]["reason"]
     assert by_type["escalate"]["decision"] == "autonomous"
     assert report.aggregate_decision == "autonomous"
+
+
+def test_a_bad_deploy_rollback_survives_a_plan_that_rules_the_provider_out():
+    # Paid rehearsal, 2026-12-19: the reflector answered `bad_deploy`, the plan
+    # explained why it was not the provider, and the gate blocked the rollback
+    # as a provider outage. Nobody was asked and checkout stayed broken.
+    alert = FakeAlert(
+        "critical", {"service": "checkout-service", "namespace": "demo-app"}
+    )
+    plan = FakePlan([
+        FakeAction("inspect", "checkout-service", {"namespace": "demo-app"}),
+        FakeAction("rollback", "checkout-service", _bound("checkout-service")),
+    ])
+    plan.hypothesis = (
+        "Step 3 is not supported by any observed payment_provider_up=0 value and "
+        "the log-reason signature contradicts a provider outage, so the remedy is "
+        "to roll the deployment back."
+    )
+    state = _state(alert, plan)
+    for reflector in (
+        {"confidence": 0.9, "hypothesis": "Revision 7 is bad.", "fault_mode": "bad_deploy"},
+        # No structured answer: the prose alone has to be read correctly.
+        {"confidence": 0.9, "hypothesis": "Revision 7 is bad."},
+    ):
+        state["reflector_analysis"] = reflector
+        report = _build(state)
+        by_type = {r["action_type"]: r for r in report.action_reports}
+        assert by_type["rollback"]["decision"] == "requires_approval"
+        assert report.aggregate_decision == "requires_approval"
 
 
 def _gated_plan_with_a_page():

@@ -18,6 +18,10 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
+# The `kind` of a recorded tool failure whose call never reached the tool: our
+# own policy refused it, or its arguments did not validate. The tool may be fine.
+CALL_NOT_RUN = "call_not_run"
+
 
 # A tool-call array the model wrote out in the XML parameter form instead of
 # JSON: `<parameter name="0">first</parameter><parameter name="1">{...}` — the

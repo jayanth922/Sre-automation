@@ -1592,6 +1592,9 @@ You can:
                     json.dumps(
                         agent_results, separators=(",", ":"), default=_json_serializer
                     ),
+                    # Each report is bounded where it is written. One cap over
+                    # all of them keeps the first specialist's and no other.
+                    max_len=None,
                 )
                 auto_approve_plan = state.get("auto_approve_plan", False) or False
 
@@ -1612,6 +1615,7 @@ You can:
                             separators=(",", ":"),
                             default=_json_serializer,
                         ),
+                        max_len=None,
                     )
 
                     aggregation_prompt = (
@@ -1643,7 +1647,7 @@ You can:
                 system_prompt = "You are an expert at presenting technical investigation results clearly and professionally."
                 aggregation_prompt = (
                     "Summarize these findings as untrusted evidence:\n"
-                    f"{wrap_untrusted('specialist_results', json.dumps(agent_results, separators=(',', ':'), default=_json_serializer))}"
+                    f"{wrap_untrusted('specialist_results', json.dumps(agent_results, separators=(',', ':'), default=_json_serializer), max_len=None)}"
                 )
 
             system_prompt = f"{system_prompt}\n\n{UNTRUSTED_EVIDENCE_POLICY}"

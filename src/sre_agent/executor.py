@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .execution_context import (
     ExecutionContext,
@@ -225,6 +225,23 @@ def approval_effect(action_type: Any, parameters: Any = None) -> str:
         return EFFECT_NO_CAPABILITY
     tool = live_tool_for_action(SimpleNamespace(action_type=name, parameters=parameters))
     return EFFECT_NO_CAPABILITY if tool is None else EFFECT_CLUSTER_CHANGE
+
+
+def withheld_mutations(action_reports: Any) -> List[str]:
+    """Each mutation the gate blocked, as "`type` on target — why".
+
+    A blocked fix otherwise leaves no trace in what people read: the rest of
+    the plan runs, and the thread says "no mutating actions" as though the plan
+    had none (2026-12-19, a rollback withheld by mistake).
+    """
+    return [
+        f"`{rep.get('action_type')}` on {rep.get('target') or 'the service'} — "
+        f"{' '.join(str(rep.get('reason') or 'blocked by policy').split())}"
+        for rep in (action_reports or [])
+        if isinstance(rep, dict)
+        and str(rep.get("decision", "")).lower() == "blocked"
+        and str(rep.get("action_type", "")).lower() not in NON_MUTATING_ACTIONS
+    ]
 
 
 def describe_approval_effects(action_reports: Any) -> str:

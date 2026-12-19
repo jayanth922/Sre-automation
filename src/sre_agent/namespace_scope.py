@@ -111,6 +111,7 @@ def _require_bounded_window(
     start_key: str = "start_time",
     end_key: str = "end_time",
     max_window: timedelta = MAX_INVESTIGATION_WINDOW,
+    advice: str = "Query the alert window first.",
 ) -> None:
     now = datetime.now(timezone.utc)
     start = _parse_query_time(args.get(start_key), now=now)
@@ -123,7 +124,7 @@ def _require_bounded_window(
     if window > max_window:
         raise InvestigationQueryScopeError(
             f"{tool_name} window is {window}; maximum incident window is "
-            f"{max_window}. Query the alert window first."
+            f"{max_window}. {advice}"
         )
 
 
@@ -177,12 +178,22 @@ def _enforce_investigation_query_scope(
             )
         _parse_query_time(args.get("time"), now=datetime.now(timezone.utc))
     elif tool_name == "list_commits":
+        # Without an end GitHub reads up to the present, so say that rather
+        # than spend one of the lane's few turns asking for it.
+        args["until"] = args.get("until") or datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         _require_bounded_window(
             tool_name,
             args,
             start_key="since",
             end_key="until",
             max_window=MAX_CODE_CHANGE_WINDOW,
+            advice=(
+                "A wider window is never allowed, so do not ask for one: end it "
+                "at the alert, and if it holds no commits, report that as your "
+                "finding."
+            ),
         )
         args["limit"] = min(_positive_int(args.get("limit"), 20), 20)
     elif tool_name == "list_pull_requests":

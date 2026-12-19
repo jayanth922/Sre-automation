@@ -58,7 +58,7 @@ Use semantic keywords based on alert type:
 
 ## TOOL UNAVAILABILITY HANDLING
 
-If you receive a ToolError response (contains "TOOL UNAVAILABLE"):
+If a tool result says the tool is unavailable:
 - Do NOT retry the same tool
 - Report: "Logs tool unavailable - proceeding without log data"
 - Provide analysis based on other available data

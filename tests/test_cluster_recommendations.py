@@ -1,7 +1,9 @@
 """Looking at the analytics page is free; only asking for advice calls a model."""
 
 import asyncio
+import json
 import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +21,7 @@ class _Db:
     def __init__(self, total=3, org_id=ORG):
         self.cluster = SimpleNamespace(name="checkout-prod", org_id=org_id)
         self.rows = [
-            [SimpleNamespace(total=total, resolved=2, avg_secs=600)],
+            [SimpleNamespace(total=total, resolved=2, avg_secs=Decimal("600.0000"))],
             [SimpleNamespace(title="CheckoutHighErrorRate", count=3)],
             [SimpleNamespace(severity="critical", count=3)],
         ]
@@ -68,6 +70,8 @@ def test_viewing_the_page_never_calls_a_model(model):
     assert out["recommendations"] is None
     assert out["unavailable"] is None
     assert out["stats"] == {"total": 3, "mttr_minutes": 10.0, "resolution_rate": 66.7}
+    # Postgres averages are Decimals, and a Decimal reaches the page as text.
+    json.dumps(out["stats"])
 
 
 def test_asking_for_advice_calls_it_once(model):

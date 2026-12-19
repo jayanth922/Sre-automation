@@ -54,6 +54,7 @@ from .executor import (
     build_command,
     live_tool_for_action,
     missing_capability_reason,
+    withheld_mutations,
 )
 from .mutation_gateway import (
     ESCALATING_REJECTIONS,
@@ -738,8 +739,11 @@ def build_act_report(
         _get(_get(state, "reflector_analysis"), "hypothesis"),
         _get(plan, "hypothesis"),
     )
-    memory_leak = diagnosed_memory_leak(*diagnoses)
-    dependency_outage = diagnosed_dependency_outage(*diagnoses)
+    fault_mode = _get(_get(state, "reflector_analysis"), "fault_mode")
+    memory_leak = diagnosed_memory_leak(*diagnoses, fault_mode=fault_mode)
+    dependency_outage = diagnosed_dependency_outage(
+        *diagnoses, fault_mode=fault_mode
+    )
 
     for action, gd in zip(actions, per_action):
         params = getattr(action, "parameters", None)
@@ -1423,6 +1427,9 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
         )
     else:
         parts.append("no mutating actions")
+    withheld = withheld_mutations(report_payload.get("action_reports"))
+    if withheld:
+        parts.append(f" ({len(withheld)} withheld: {'; '.join(withheld)})")
     if others:
         # Counted per status: "3 delivered" when one of the three was refused
         # overstated what reached anyone.

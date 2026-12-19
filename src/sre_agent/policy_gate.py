@@ -146,16 +146,93 @@ _LEAK_PATTERN = re.compile(
 )
 
 
-def diagnosed_memory_leak(*diagnoses: Optional[str]) -> bool:
-    """True when any diagnosis text names a memory leak."""
-    return any(_LEAK_PATTERN.search(str(text or "")) for text in diagnoses)
+# A diagnosis names the faults it dismissed as readily as the one it found:
+# "not a provider outage", "the signature contradicts a provider outage", "not
+# supported by any observed payment_provider_up=0", "if the provider is down".
+# Read over the whole clause leading up to the match. A fixed 30-character
+# look-behind lost the "not" of that third phrasing, and the second was no
+# negation at all to a list of "not / no / ruled out": on 2026-12-19 that
+# blocked the one correct, runbook-authorised rollback as "cannot remediate an
+# external provider outage" and the incident stayed broken. Withholding the
+# right fix is not the safe direction, so a doubtful clause does not block.
+_DISMISSED_BEFORE = re.compile(
+    r"\b(?:not|no|none|nor|neither|cannot|never|unlikely"
+    r"|rather\s+than|instead\s+of|rul(?:e|es|ed|ing)\s+out|exclud(?:e|es|ed|ing)"
+    r"|contradict(?:s|ed|ing)?|refut(?:e|es|ed|ing)|disprov(?:e|es|ed|ing)"
+    r"|inconsistent\s+with|unsupported"
+    r"|(?:evidence|argu(?:e|es|ed|ing)|weigh(?:s|ed|ing)?|points?)\s+against"
+    r"|if|unless|whether)\b|n't\b"
+    # "grows without bound: a memory leak" claims the leak, so this one counts
+    # only right beside the fault it dismisses.
+    r"|\bwithout\s+(?:(?:an?|any|the|evidence\s+of)\s+)*$",
+    re.IGNORECASE,
+)
+_DISMISSED_AFTER = re.compile(
+    r"\s*(?:\([^)]*\)\s*)?"
+    r"(?:(?:is|was|looks?|seems?|has\s+been)\s+)?"
+    r"(?:(?!not\b)\w+ly\s+)?"
+    r"(?:not\s+(?:supported|observed|indicated)|excluded|ruled\s+out|unlikely"
+    r"|contradicted|refuted|unsupported|disproved)\b",
+    re.IGNORECASE,
+)
+# Where one claim ends and the next begins. A full stop needs whitespace after
+# it, or "0.45" and "checkout.yaml" would each end a clause. A reason is its own
+# claim ("cannot charge cards because the provider is down") unless it is the
+# reason being dismissed ("not because the provider is down").
+_CLAUSE_BREAK = re.compile(
+    "\\.\\s|[;\\n]|\\s[\u2014\u2013-]\\s|\\bbut\\b|\\band\\s+the\\b"
+    "|(?<!not )\\b(?:because|since|due\\s+to)\\b",
+    re.IGNORECASE,
+)
+
+
+def _affirms(pattern: "re.Pattern[str]", text: Optional[str]) -> bool:
+    """True when the text claims the fault, not merely mentions it."""
+    text = str(text or "")
+    for match in pattern.finditer(text):
+        lead = text[: match.start()]
+        breaks = list(_CLAUSE_BREAK.finditer(lead))
+        clause = lead[breaks[-1].end() :] if breaks else lead
+        dismissed = (
+            _DISMISSED_BEFORE.search(clause)
+            or _DISMISSED_BEFORE.search(match.group(0))
+            or _DISMISSED_AFTER.match(text, match.end())
+        )
+        if not dismissed:
+            return True
+    return False
+
+
+# Values of the reflector's closed `fault_mode` vocabulary that place the fault
+# inside this cluster. The reflector picked one with `provider_outage` on the
+# same list, so that choice outranks anything a regular expression can infer
+# from prose. The modes left out (a charge or gateway failure, a compound
+# fault) can have a provider outage under them, so there the text still counts.
+_INTERNAL_FAULT_MODES = frozenset(
+    {
+        "bad_deploy",
+        "db_connectivity",
+        "memory_leak",
+        "resource_exhaustion",
+        "slow_query",
+        "traffic_shift",
+    }
+)
+
+
+def diagnosed_memory_leak(
+    *diagnoses: Optional[str], fault_mode: Optional[str] = None
+) -> bool:
+    """True when the diagnosis is a memory leak: its fault mode, else its text."""
+    if fault_mode == "memory_leak":
+        return True
+    return any(_affirms(_LEAK_PATTERN, text) for text in diagnoses)
 
 
 # An outage at a provider this service calls out to — the payment processor, a
 # SaaS API — is fixed on the provider's side. Internal dependencies are
 # deliberately not matched: when checkout fails because inventory-service is
-# crash-looping, restarting inventory-service is the fix. Like the leak rule this
-# only removes options, so a false match can at worst withhold a restart.
+# crash-looping, restarting inventory-service is the fix.
 _DEPENDENCY_OUTAGE_PATTERN = re.compile(
     r"\b(?:external|third[- ]party|upstream\s+(?:payment\s+)?provider)\b"
     r"[^.;\n]{0,40}?\b(?:outage|failure|down|unavailable|unreachable)\b"
@@ -163,24 +240,22 @@ _DEPENDENCY_OUTAGE_PATTERN = re.compile(
     r"|provider_down\b|provider_up\b[^.;\n]{0,20}?(?:=|to|at)\s*0\b",
     re.IGNORECASE,
 )
-# "not a provider outage", "rules out an external failure", "the provider is
-# not down": a diagnosis that names the outage only to dismiss it.
-_NEGATION = re.compile(
-    r"\b(?:not|no|isn't|wasn't|never|without|unlikely|rather\s+than|instead\s+of"
-    r"|rule[sd]?\s+out|ruling\s+out)\b",
-    re.IGNORECASE,
-)
 
 
-def diagnosed_dependency_outage(*diagnoses: Optional[str]) -> bool:
-    """True when any diagnosis text affirms an external provider outage."""
-    for text in diagnoses:
-        text = str(text or "")
-        for match in _DEPENDENCY_OUTAGE_PATTERN.finditer(text):
-            window = text[max(0, match.start() - 30) : match.end()]
-            if not _NEGATION.search(window):
-                return True
-    return False
+def diagnosed_dependency_outage(
+    *diagnoses: Optional[str], fault_mode: Optional[str] = None
+) -> bool:
+    """True when the diagnosis is an external provider outage.
+
+    `fault_mode` is the reflector's structured answer and decides whenever it
+    can. The prose is the fallback, for a diagnosis that carries no mode or one
+    that leaves the question open.
+    """
+    if fault_mode == "provider_outage":
+        return True
+    if fault_mode in _INTERNAL_FAULT_MODES:
+        return False
+    return any(_affirms(_DEPENDENCY_OUTAGE_PATTERN, text) for text in diagnoses)
 
 
 def unfit_remedy_reason(

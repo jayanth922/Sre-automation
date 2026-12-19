@@ -51,7 +51,8 @@ Always use the explicit incident window. Inspect details for at most the three
 commits whose timestamp and changed paths best match the affected service. Do
 not enumerate repository files, recent history outside the window, or every
 open/closed pull request. If no candidate survives the time-and-path filter,
-report that and stop rather than widening the search.
+report that and stop rather than widening the search. A window over three hours
+is refused, and an empty three-hour window is a finding: no commit landed then.
 
 A response carrying `files_omitted`, `patch_chars_omitted`,
 `files_scan_truncated` or `body_truncated` is a partial view of a complete
