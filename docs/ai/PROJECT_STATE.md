@@ -9,9 +9,8 @@ control writes, approvals, status transitions and operator-facing claims.
 ## Current milestone
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
-images are done (pushed stack). Open: **4 Act 1 rehearsal** (paid; the
-2026-12-19 run was UNRESOLVED, its free fixes are pushed) ← now, then the live
-demo; 7 judge calibration, replay evals gating CI.
+images are done (pushed stack). Open: **4 Act 1 rehearsal** (paid) ← now,
+then the live demo; 7 judge calibration, replay evals gating CI.
 Standing rule: batch every open fix, verify offline, then spend.
 
 ## Current architecture and invariants
@@ -46,22 +45,23 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED.
 - Act 1 rehearsal 2026-12-19 (release `f10423f`, harness approval): $1.32,
   UNRESOLVED, manifest comparable, 10 images pinned; diagnosis PASS,
-  remediation FAIL. Fixed in `8307290` (deployed, healthy): no Notion
+  remediation FAIL. Fixed in `8307290`: no Notion
   credentials on the cluster, misreported as "no runbook" (now
   `source_unavailable`); no `metrics_config`, so severity UNKNOWN (profile in
   `examples/meridian/deployment/metrics-config.json`, applied live); cascade
-  alerts; unclear scope refusals; a zone-less stamp.
+  alerts; unclear scope refusals.
 - Runbook source restored: 9 pages in a new Notion database, loaded by
   `scripts/tools/create_runbook_library.py` (safe to re-run). The $0 check
   (now in `cs_launch.sh --preflight`, which passes) finds the checkout
   runbook, authorizes rollback, refuses scale, reads severity SEV3.
-- Secret fields in the dashboard no longer autofill, and the API refuses
-  values that are not Notion's.
+- Dashboard secret fields no longer autofill; the API refuses non-Notion values.
+- `e034136` deployed and verified; server-side dry run of a checkout rollback
+  accepted. **Sync the Codespace checkout too** (`cs_sync_deploy.sh <sha>`):
+  the benchmark runs from it, not from the images.
 
 ## Active problem
-- **No RESOLVED run yet.** Every known free cause is fixed; rehearsal 2 waits
-  for the user's approval of its price.
-- PR #62 (draft) on `8307290`: 27 checks pass; the release-evaluation
+- **No RESOLVED run yet.** Every known cause is fixed; rehearsal 2 needs approval.
+- PR #62 (draft) on `e034136`: 27 checks pass; the release-evaluation
   contract blocks (since `ae5b4c0`): protected tool/model paths need a paired
   eval bundle (≥80 pairs, paid). By design.
 - Judge calibration (step 7): the 25-case set is lost. Rebuilt 2026-12-19 in
@@ -81,18 +81,18 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- CI on `8307290`: backend tests, migrations, eval smoke, images pass.
+- CI on `e034136`: backend tests, migrations, eval smoke, images pass.
   Locally use the CI env (`ci.yml`); `uv run --extra dev` lacks
   temporalio/anthropic (8 tests fail there only).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Calibration tests (label-sheet export run in node) → 110 passed.
-- `release.py resolve 8307290… --out <file>` → 10 images pinned and verified.
+- Calibration tests → 110 passed.
+- `release.py resolve e034136… --out <file>` → 10 images pinned and verified.
 
 ## Known blockers or risks
 - Budget: no paid run without explicit approval; price first. ≈$17.92 spent.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
-- Bound writes: reads work live; writes untested (the next run's rollback).
+- Bound writes: dry run works live; a real write is untested.
 - A cluster reads "offline" when no alert arrived lately; nothing gates on it.
 - The pasted Anthropic key sits in the Mac and Codespace `.env`; the user
   was advised to rotate it.
@@ -101,9 +101,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-1. Deploy the head with the autofill fix once CI has signed its images.
-2. Price rehearsal 2 and ask; then `cs_launch.sh --preflight`, launch,
-   watch spend past exit (`cs_watch_once.sh`).
-3. Calibration: two labellers fill `label-sheet.html`; join and run
+1. Rehearsal 2, once the user approves the price: `cs_launch.sh`, watch spend
+   past exit (`cs_watch_once.sh`), then grade.
+2. Calibration: two labellers fill `label-sheet.html`; join and run
    `grader_calibration.py` (needs ≥20 real cases: more graded runs).
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
