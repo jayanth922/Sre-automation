@@ -45,20 +45,22 @@ Standing rule: batch every open fix, verify offline, then spend.
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED.
 - Act 1 rehearsal 2026-12-19 (release `f10423f`, harness approval): $1.32,
-  UNRESOLVED, manifest comparable, 10 images pinned by digest; diagnosis
-  PASS, remediation FAIL. Causes, fixed in `8307290`: no Notion credentials
-  on the cluster, misreported as "no runbook" (now `source_unavailable`);
-  `metrics_config` null, so severity UNKNOWN (profile now in
-  `examples/meridian/deployment/metrics-config.json`, applied live);
-  cascade alerts (per-trial settle); unclear scope refusals; a zone-less
-  stamp broke the temporal grade.
-- `8307290` deployed and verified on the Codespace; guard halted.
+  UNRESOLVED, manifest comparable, 10 images pinned; diagnosis PASS,
+  remediation FAIL. Fixed in `8307290` (deployed, healthy): no Notion
+  credentials on the cluster, misreported as "no runbook" (now
+  `source_unavailable`); no `metrics_config`, so severity UNKNOWN (profile in
+  `examples/meridian/deployment/metrics-config.json`, applied live); cascade
+  alerts; unclear scope refusals; a zone-less stamp.
+- Runbook source restored: 9 pages in a new Notion database, loaded by
+  `scripts/tools/create_runbook_library.py` (safe to re-run). The $0 check
+  (now in `cs_launch.sh --preflight`, which passes) finds the checkout
+  runbook, authorizes rollback, refuses scale, reads severity SEV3.
+- Secret fields in the dashboard no longer autofill, and the API refuses
+  values that are not Notion's.
 
 ## Active problem
-- **A RESOLVED run needs the cluster's runbook source**: Notion
-  `notion_api_key`/`notion_database_id` (dashboard cluster settings), or
-  static `NOTION_API_KEY`/`NOTION_DATABASE_ID` in the Codespace edge `.env`.
-  User enters them; never ask in chat or read `.env.local-backup-*`.
+- **No RESOLVED run yet.** Every known free cause is fixed; rehearsal 2 waits
+  for the user's approval of its price.
 - PR #62 (draft) on `8307290`: 27 checks pass; the release-evaluation
   contract blocks (since `ae5b4c0`): protected tool/model paths need a paired
   eval bundle (≥80 pairs, paid). By design.
@@ -91,7 +93,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
 - Bound writes: reads work live; writes untested (the next run's rollback).
-- `stale:alertmanager` heartbeat on the Codespace: unexamined, low priority.
+- A cluster reads "offline" when no alert arrived lately; nothing gates on it.
 - The pasted Anthropic key sits in the Mac and Codespace `.env`; the user
   was advised to rotate it.
 - Meridian master's checkout is broken (`4ed89b2`, `7a6e223`); baseline =
@@ -99,11 +101,9 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-1. User enters the Notion runbook source for the rehearsal cluster.
-2. At $0: `search_runbooks` returns the checkout rollback runbook; severity
-   reads non-UNKNOWN from the live profile.
-3. Price rehearsal 2 and ask; then `cs_launch.sh --preflight`, launch,
+1. Deploy the head with the autofill fix once CI has signed its images.
+2. Price rehearsal 2 and ask; then `cs_launch.sh --preflight`, launch,
    watch spend past exit (`cs_watch_once.sh`).
-4. Calibration: two labellers fill `label-sheet.html`; join and run
+3. Calibration: two labellers fill `label-sheet.html`; join and run
    `grader_calibration.py` (needs ≥20 real cases: more graded runs).
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.

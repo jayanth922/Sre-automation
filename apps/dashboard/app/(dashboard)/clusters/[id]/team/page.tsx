@@ -148,6 +148,7 @@ export default function TeamPage() {
           <input
             className="sx-input"
             type="password"
+            autoComplete="new-password"
             placeholder="xoxb-... bot token"
             value={slackToken}
             onChange={(e) => setSlackToken(e.target.value)}
@@ -203,6 +204,7 @@ export default function TeamPage() {
           <input
             className="sx-input"
             type="password"
+            autoComplete="new-password"
             placeholder="sk-lf-... secret key"
             value={langfuseSecretKey}
             onChange={(e) => setLangfuseSecretKey(e.target.value)}

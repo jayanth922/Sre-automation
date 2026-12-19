@@ -207,8 +207,10 @@ export default function SettingsPage() {
         github_token: endpoints.github_token || undefined,
         k8s_api_server: endpoints.k8s_api_server || undefined,
         k8s_token: endpoints.k8s_token || undefined,
-        notion_database_id: endpoints.notion_database_id || undefined,
-        notion_api_key: endpoints.notion_api_key || undefined,
+        // Sent blank so it can be cleared, but only once the saved value has
+        // loaded: before that, blank means "not read yet".
+        notion_database_id: cluster ? endpoints.notion_database_id.trim() : undefined,
+        notion_api_key: endpoints.notion_api_key.trim() || undefined,
         metrics_config: cleanMetrics,
         // Sent even when blank so they can be cleared: namespace reverts to
         // whole-cluster, llm_provider/model/base_url revert to "not configured"
@@ -322,6 +324,7 @@ export default function SettingsPage() {
                 <input
                   id="set-gh-token"
                   type="password"
+                  autoComplete="new-password"
                   className="sx-input sx-mono"
                   style={{ fontSize: 12 }}
                   placeholder={cluster?.github_repo ? "•••••••••••••••• (already set — leave blank to keep)" : "ghp_… (repo scope)"}
@@ -348,6 +351,7 @@ export default function SettingsPage() {
                 <input
                   id="set-k8s-token"
                   type="password"
+                  autoComplete="new-password"
                   className="sx-input sx-mono"
                   style={{ fontSize: 12 }}
                   placeholder={cluster?.k8s_api_server ? "•••••••••••••••• (already set — leave blank to keep)" : "service account bearer token"}
@@ -425,11 +429,11 @@ export default function SettingsPage() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
               <div>
                 <label className="sx-label" htmlFor="set-notion-db">Notion database ID</label>
-                <input id="set-notion-db" className="sx-input sx-mono" style={{ fontSize: 12 }} placeholder="32-char database id" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} />
+                <input id="set-notion-db" className="sx-input sx-mono" style={{ fontSize: 12 }} autoComplete="off" placeholder="32-char database id" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} />
               </div>
               <div>
                 <label className="sx-label" htmlFor="set-notion-key">Notion integration token</label>
-                <input id="set-notion-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" placeholder={cluster?.notion_database_id ? "•••••• (set — leave blank to keep)" : "secret_..."} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} />
+                <input id="set-notion-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.notion_database_id ? "•••••• (set — leave blank to keep)" : "ntn_…"} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} />
               </div>
             </div>
 
@@ -446,6 +450,7 @@ export default function SettingsPage() {
             <div style={{ display: "flex", gap: 8, marginTop: 10, maxWidth: 420 }}>
               <input
                 type="password"
+                autoComplete="new-password"
                 className="sx-input sx-mono"
                 style={{ fontSize: 12 }}
                 placeholder="xoxb-…"
@@ -489,7 +494,7 @@ export default function SettingsPage() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, maxWidth: 420 }}>
               <div>
                 <label className="sx-label" htmlFor="set-llm-key">API key</label>
-                <input id="set-llm-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" placeholder={cluster?.llm_provider ? "•••••• (set — leave blank to keep)" : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} />
+                <input id="set-llm-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.llm_provider ? "•••••• (set — leave blank to keep)" : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} />
               </div>
               <div>
                 <label className="sx-label" htmlFor="set-llm-url">Base URL (self-hosted / proxy)</label>
