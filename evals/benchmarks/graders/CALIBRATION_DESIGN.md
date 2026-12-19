@@ -150,6 +150,11 @@ cannot read, so those 16 test the judge alone.
    (`benchmarks.label_sheet`). Reaching the 20-case gate needs at least 18
    more real graded runs. Keep the blind key and private map outside `reports/`
    as well, or a lost checkout loses the case ids again.
+   Later the same day a second rehearsal made it 3 real cases. Claude Opus 5.5
+   drafted labels for them in a separate `ai-labels-*` file: FAIL on both
+   criteria in all three. They are a draft, not calibration data: the model knew
+   the outcomes and shares the agent's family, so the gate refuses `ai-` raters.
+   Labels that all fail cannot measure agreement either; the set needs passes.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
 3. Judge harness and metrics, verified against a stub judge. Free.

@@ -102,6 +102,10 @@ PYTHONPATH=evals .venv/bin/python -m benchmarks.label_sheet "$OUT/review.jsonl" 
   --output "$OUT/label-sheet.html"
 ```
 
+A model may draft labels, but only in a file named `ai-labels-<model>.jsonl` with a
+`labeler_id` starting `ai-`: the join below skips that name, and the gate refuses
+that id, so a model never counts as one of the two labellers.
+
 When both labellers' files are back, join them and measure and gate
 agreement:
 
