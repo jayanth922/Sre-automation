@@ -54,22 +54,22 @@ Standing rule: batch every open fix, verify offline, then spend.
   10:04:00Z, verification RESOLVED, all before the 10:04:34Z teardown (its
   "Marked resolved by a human" row is the bench). The judge grade reads
   INCOMPLETE by design (no calibrated judge).
-- Rehearsal 4's free bugs, fixed on `action-preconditions`, offline only, not
-  deployed: our own clear read as "cleared externally" (Slack said no write
+- Rehearsal 4's free bugs, fixed in `712941a` (deployed, no paid run yet):
+  our own clear read as "cleared externally" (Slack said no write
   would run); refused `get_metric`/`list_commits` calls without time cost
   turns; refusals logged as "Real tool failure"; `affected_services` evidence
   recorded twice.
 - Gap: no tool reads rollout history.
 - Runbooks: 9 Notion pages. `cs_launch.sh --preflight` is the $0 check.
-- `ad53779` is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
+- `712941a` is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
   spend HALTED. Deploy with `cs_sync_deploy.sh <sha>`: it also syncs the
   benchmark's checkout.
 
 ## Active problem
 - Every resolved run teaches the agent its answer (Notion `RB-AUTO-*` page,
-  skill, incident memory, indexed runbook). Rehearsal 3's were backed up and
-  deleted; rehearsal 4's are still there: back up to the main checkout's
-  `reports/`, then delete with approval, or the next run starts warm.
+  skill, incident memory, indexed runbook). Rehearsal 4's were backed up to
+  the main checkout's `reports/learned-backup-20261219-rehearsal4/` and
+  deleted. Clear them, with approval, after every run.
 - PR #62 (draft): the release-evaluation contract blocks by design (needs
   ≥80 paid eval pairs).
 - Judge calibration: 3 real cases with AI draft labels in the main checkout's
@@ -100,7 +100,6 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-1. With approval: deploy this batch, back up and delete rehearsal 4's learned
-   items. A further paid run is optional (≈$1–1.5, $3 cap), new approval.
+1. A further paid run is optional (≈$1–1.5, $3 cap) and needs new approval.
 2. Collect real cases for labelling.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
