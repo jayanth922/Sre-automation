@@ -21,7 +21,7 @@ Two mechanisms, matched to where growth actually happens:
 * :func:`compact` — pre-run, LLM-backed. Replaces the older messages with one
   running summary and keeps the recent tail verbatim. Good for the initial
   state of a resumed or follow-up investigation, where history is prose.
-* :func:`fit_to_budget` / :func:`make_pre_model_hook` — per-iteration,
+* :func:`fit_to_budget` / :func:`make_model_input_fitter` — per-iteration,
   deterministic, no LLM call. Inside a specialist's ReAct loop the bulk is not
   prose, it is tool output: one ``kubectl get -o json`` can be tens of
   thousands of tokens, and the loop re-sends the whole transcript on every
@@ -30,8 +30,9 @@ Two mechanisms, matched to where growth actually happens:
 
 Truncating what the *model* sees does not lose evidence. The specialist's full
 transcript is captured separately (``evidence_artifacts.encode_specialist_trace``)
-and LangGraph's ``llm_input_messages`` hook rewrites only the model input, never
-graph state, so tool-failure detection and the stored trace still see every byte.
+and the agent middleware that applies the fitter rewrites only the model
+request, never graph state, so tool-failure detection and the stored trace
+still see every byte.
 
 Token counts are estimates, deliberately conservative. Anthropic's tokenizer is
 not available locally, so this counts with ``tiktoken`` when it is importable
@@ -107,7 +108,7 @@ DEFAULT_TOOL_RESULT_FLOOR_CHARS = 1500
 # roughly 500 log lines or a full `kubectl get -o json` for a deployment, and
 # two orders of magnitude below the payload that caused this.
 #
-# Nothing is lost: this rewrites only `llm_input_messages`. Graph state keeps
+# Nothing is lost: this rewrites only the model request. Graph state keeps
 # the full transcript, and the lossless copy is in the run's evidence artifact.
 DEFAULT_TOOL_RESULT_MAX_CHARS = 20_000
 
@@ -804,17 +805,19 @@ def fit_to_budget(
     return working, report
 
 
-def make_pre_model_hook(
+def make_model_input_fitter(
     budget_tokens: Optional[int] = None,
     *,
     on_report: Optional[Callable[[FitReport], None]] = None,
     prepare_for_model: Optional[Callable[[List[Any]], List[Any]]] = None,
-) -> Callable[[Any], Dict[str, Any]]:
-    """A LangGraph ``pre_model_hook`` that budgets the history before each call.
+) -> Callable[[List[Any]], List[Any]]:
+    """Budget the history before each model call: messages in, what the model
+    is shown out.
 
-    Returns ``{"llm_input_messages": ...}``, which rewrites only what the model
-    sees. Graph state keeps the full transcript, so tool-failure detection and
-    the stored evidence artifact are unaffected by anything trimmed here.
+    The caller rewrites only the model's input with the result
+    (``specialist_middleware.ContextBudgetMiddleware``). Graph state keeps the
+    full transcript, so tool-failure detection and the stored evidence
+    artifact are unaffected by anything trimmed here.
 
     ``prepare_for_model`` is a last pass over the budgeted list, for transforms
     that must see exactly what will be sent. It runs *after* fitting because
@@ -836,26 +839,21 @@ def make_pre_model_hook(
             logger.debug("pre-model preparation skipped", exc_info=True)
             return messages
 
-    def _hook(state: Any) -> Dict[str, Any]:
-        messages = (
-            state.get("messages", [])
-            if isinstance(state, dict)
-            else getattr(state, "messages", [])
-        )
+    def _fit(messages: List[Any]) -> List[Any]:
         try:
             fitted, report = fit_to_budget(messages, budget_tokens)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("context budgeting skipped (non-fatal): %s", exc)
-            return {"llm_input_messages": _prepare(list(messages or []))}
+            return _prepare(list(messages or []))
         _record_fit_report(report)
         if on_report is not None and report.changed:
             try:
                 on_report(report)
             except Exception:  # pragma: no cover - reporting must not break the loop
                 logger.debug("context fit report callback failed", exc_info=True)
-        return {"llm_input_messages": _prepare(fitted)}
+        return _prepare(fitted)
 
-    return _hook
+    return _fit
 
 
 # --------------------------------------------------------------------------

@@ -43,6 +43,8 @@ Standing rule: batch every open fix, verify offline, then spend.
   the paused `Job.result` (continuity hash, else `split_at_approval`).
 - Manifests record route prices and image digests; budgets use the dearest
   tokenizer; only re-sent prefixes are cached.
+- Specialists: `create_agent` + budget/tool-error middleware; 2 steps per
+  round (real-graph test).
 - **Self SLOs** (`self_slis.py` → `slo_alerting.py`): intake 99.9%,
   investigation success 98%, diagnosis ≤15 min 95%; Workbook multiwindow
   tiers. `infra/observability/` is generated (`--check` gate, promtool in CI).
@@ -65,8 +67,6 @@ Standing rule: batch every open fix, verify offline, then spend.
   needing it), which fails closed on protected paths until a real paired eval
   produces a bundle.
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
-- Free follow-ups: `create_react_agent` is deprecated; greenlet's uv.lock
-  marker skips macOS arm64.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -82,7 +82,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - CI env (`DATABASE_URL=postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel`,
   `LLM_PROVIDER=anthropic`, `LIVE_BUS_BACKEND=memory`) with
   `.venv/bin/python -m pytest -p no:cacheprovider -q --ignore=tests/integration`
-  → 3136 passed, 6 greenlet errors (local only), 2026-12-18.
+  → 3137 passed, 6 skipped (no local Postgres), 2026-12-18.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes
   (mypy covers the cost and SLO modules; generated files current).
 - `promtool test rules infra/observability/sentinel-slo-rules.test.yaml`:

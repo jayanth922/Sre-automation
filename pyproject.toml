@@ -29,7 +29,9 @@ dependencies = [
     "python-multipart>=0.0.9",
     "httpx>=0.27.0",
     # Database
-    "sqlalchemy>=2.0.28",
+    # The asyncio extra, because the engine is async: it requires greenlet on
+    # every platform, where SQLAlchemy's own marker omits macOS `arm64`.
+    "sqlalchemy[asyncio]>=2.0.28",
     "asyncpg>=0.29.0",
     "psycopg2-binary>=2.9.9",
     "psycopg[binary,pool]>=3.2.0",
@@ -57,6 +59,8 @@ dependencies = [
     # comes from langchain-core (already a dependency above) — so the bare `langchain`
     # package is required too, or the callback silently fails to construct.
     "langfuse>=3.0.0",
+    # Also the specialists' agent framework: `langchain.agents.create_agent` and
+    # its middleware (src/sre_agent/specialist_middleware.py) arrived in 1.0.
     "langchain>=1.0.0",
     # Slack war-room forwarding + interactive bot (src/sre_agent/war_room_service.py,
     # src/sre_agent/integrations/slack_bot.py). No-op at runtime unless SLACK_BOT_TOKEN

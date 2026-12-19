@@ -80,7 +80,7 @@ class _RunNameHandler:
 def test_specialist_role_renames_only_generic_internal_agent_observation():
     override = tr._specialist_chain_name_override(
         _RunNameHandler(),
-        {"name": "agent"},
+        {"name": "model"},
         {"sentinel.specialist_role": "metrics_agent"},
         {},
     )
@@ -91,8 +91,8 @@ def test_specialist_role_renames_only_generic_internal_agent_observation():
     "serialized, metadata",
     [
         ({"name": "tools"}, {"sentinel.specialist_role": "metrics_agent"}),
-        ({"name": "agent"}, {}),
-        ({"name": "agent"}, {"sentinel.specialist_role": "run-specific/123"}),
+        ({"name": "model"}, {}),
+        ({"name": "model"}, {"sentinel.specialist_role": "run-specific/123"}),
     ],
 )
 def test_specialist_role_does_not_rename_other_or_dynamic_observations(
@@ -238,7 +238,7 @@ def test_should_export_span_drops_always_leaf_framework_plumbing(name):
     assert tr._should_export_span(_span(name)) is False
 
 
-@pytest.mark.parametrize("name", ["RunnableSequence", "agent", "tools", "LangGraph"])
+@pytest.mark.parametrize("name", ["RunnableSequence", "model", "tools", "LangGraph"])
 def test_should_export_span_keeps_spans_that_parent_other_observations(name):
     # The SDK drops spans without re-parenting their children, so anything
     # that owns a generation or a tool call has to survive the filter.

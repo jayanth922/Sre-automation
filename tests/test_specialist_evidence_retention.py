@@ -24,10 +24,13 @@ provider path applies, so no specialist call has ever had one.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
 
 from sre_agent import agent_nodes
@@ -406,21 +409,88 @@ def test_an_explicit_ceiling_reaches_the_litellm_transport(monkeypatch):
 
 
 def test_the_step_backstop_outlives_the_turn_budget_it_backs():
-    """Defect 3: the old backstop was `turns * 2 + 2`, and tripped first.
+    """Defect 3: the backstop must trip after the turn budget, never before.
 
-    `create_react_agent` is built here with a `pre_model_hook` node, so one
-    tool round costs three LangGraph steps (hook, agent, tools) and T model
-    turns need `3T - 1`. At six turns the old formula allowed 14 steps
-    against the 17 the budget was meant to buy: the graceful turn counter
-    could never fire, and the logs lane died mid-round instead.
+    `create_agent` costs two LangGraph steps per tool round (model, tools):
+    the context budget and the tool-error handling wrap those calls instead
+    of adding nodes, so T model turns need `2T - 1` steps. Under
+    `create_react_agent` the budget was a `pre_model_hook` node, a round cost
+    three, and the old `turns * 2 + 2` allowed 14 steps against the 17 that
+    six turns needed: the graceful turn counter could never fire, and the
+    logs lane died mid-round instead.
     """
     turns = investigation_limits().specialist_model_turns
 
-    assert _REACT_STEPS_PER_TURN == 3
-    assert _specialist_recursion_limit(turns) >= turns * 3 - 1
-    assert _specialist_recursion_limit(turns) > turns * 2 + 2
+    assert _REACT_STEPS_PER_TURN == 2
+    assert _specialist_recursion_limit(turns) >= turns * 2 - 1
     # Still a backstop: it must not be so loose that a runaway lane is free.
-    assert _specialist_recursion_limit(turns) <= turns * 3 + 2
+    assert _specialist_recursion_limit(turns) <= turns * 2 + 2
+
+
+class _NeverStopsInvestigating(GenericFakeChatModel):
+    """Every turn asks for another tool call: the lane that needs a backstop."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+@tool
+def probe_cluster() -> str:
+    """Read one more thing about the cluster."""
+    return "ok"
+
+
+def test_the_real_specialist_graph_reaches_the_turn_budget_before_the_backstop(
+    monkeypatch,
+):
+    """The formula above is only as right as the steps-per-turn it assumes.
+
+    This builds the specialist exactly as production does -- every middleware
+    in place -- around a model that never stops calling tools, and counts the
+    model turns the graph allows under the backstop. If a framework upgrade or
+    a new middleware hook adds a node per round, the count falls below the
+    turn budget and this fails, instead of a paid trial losing a lane to
+    `GraphRecursionError`.
+    """
+    turns = investigation_limits().specialist_model_turns
+    replies = (
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "probe_cluster", "args": {}, "id": f"call-{i}"}],
+        )
+        for i in itertools.count()
+    )
+    monkeypatch.setattr(
+        agent_nodes,
+        "_create_llm",
+        lambda *a, **k: _NeverStopsInvestigating(messages=replies),
+    )
+    node = agent_nodes.BaseAgentNode(
+        name="logs",
+        description="logs",
+        tools=[probe_cluster],
+        llm_provider="anthropic",
+    )
+    assert set(node.agent.get_graph().nodes) == {
+        "__start__",
+        "model",
+        "tools",
+        "__end__",
+    }
+
+    model_turns = 0
+
+    async def _run() -> None:
+        nonlocal model_turns
+        async for chunk in node.agent.astream(
+            {"messages": [HumanMessage("investigate")]},
+            config={"recursion_limit": _specialist_recursion_limit(turns)},
+        ):
+            model_turns += "model" in chunk
+
+    with pytest.raises(GraphRecursionError):
+        asyncio.run(_run())
+    assert turns <= model_turns <= turns + 1
 
 
 def test_the_backstop_never_degenerates_on_a_pathological_budget():
@@ -451,7 +521,7 @@ def recursion_capped_lane(monkeypatch):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -533,7 +603,7 @@ def timed_out_lane(monkeypatch):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -629,7 +699,7 @@ def _no_tool_lane(
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=streams),
     )
     monkeypatch.setattr(
@@ -657,7 +727,7 @@ def preamble_only_lane(monkeypatch):
 
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
-        yield {"agent": {"messages": [AIMessage(content="I'll verify current")]}}
+        yield {"model": {"messages": [AIMessage(content="I'll verify current")]}}
 
     return _no_tool_lane(monkeypatch, streams=fake_astream, narrated=narrated), seen, narrated
 
@@ -670,10 +740,10 @@ def answers_on_retry_lane(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         if len(seen) == 1:
-            yield {"agent": {"messages": [AIMessage(content="I'll verify current")]}}
+            yield {"model": {"messages": [AIMessage(content="I'll verify current")]}}
             return
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="checking the histogram",
@@ -690,7 +760,7 @@ def answers_on_retry_lane(monkeypatch):
             }
         }
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(content="db p90 peaked at 1.591s, over the 1.0s threshold")
                 ]
@@ -708,7 +778,7 @@ def tool_calling_lane(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="looking",
@@ -718,7 +788,7 @@ def tool_calling_lane(monkeypatch):
             }
         }
         yield {"tools": {"messages": [_tool_message("query_logs", "db_pool_exhausted")]}}
-        yield {"agent": {"messages": [AIMessage(content="the pool is exhausted")]}}
+        yield {"model": {"messages": [AIMessage(content="the pool is exhausted")]}}
 
     return _no_tool_lane(monkeypatch, streams=fake_astream, narrated=narrated), seen, narrated
 
@@ -827,7 +897,7 @@ def runbook_lane_answering_from_the_brief(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content=(

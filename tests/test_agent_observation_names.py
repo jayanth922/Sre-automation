@@ -13,14 +13,14 @@ def test_react_subagent_uses_concrete_role_name(monkeypatch):
         lambda *_args, **_kwargs: object(),
     )
 
-    def fake_create_react_agent(model, tools, **kwargs):
+    def fake_create_agent(model, tools, **kwargs):
         captured.update(kwargs)
         return object()
 
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
-        fake_create_react_agent,
+        "create_agent",
+        fake_create_agent,
     )
 
     agent_nodes.BaseAgentNode(

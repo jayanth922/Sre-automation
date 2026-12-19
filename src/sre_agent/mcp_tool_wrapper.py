@@ -97,12 +97,12 @@ class ToolExecutionError(Exception):
       docstring was broken at both ends.
 
     Raising is safe for the one production caller, but not for free: these
-    tools are bound into `create_react_agent`, and langgraph's default handler
-    absorbs only `ToolInvocationError` and re-raises the rest, so an unhandled
-    raise here would kill the investigation instead of degrading it. That is
-    why `agent_nodes.py` passes an explicit
-    `ToolNode(tools, handle_tool_errors=handle_tool_execution_error)`: this
-    type — and only this type — becomes a `ToolMessage(status="error")`. The
+    tools are bound into `create_agent`, whose tool node absorbs only
+    `ToolInvocationError` and re-raises the rest, so an unhandled raise here
+    would kill the investigation instead of degrading it. That is why every
+    specialist runs `specialist_middleware.ToolErrorMiddleware`, which hands
+    failures to `handle_tool_execution_error`: this type — and the policy
+    refusals beside it — becomes a `ToolMessage(status="error")`. The
     agent still gets a readable explanation and still continues; it just now
     gets a *typed* one, and so does everybody else on the way up.
     """
@@ -131,7 +131,8 @@ def policy_refusals() -> tuple:
 
 
 def handle_tool_execution_error(exc: Exception) -> str:
-    """`handle_tool_errors` hook for the `ToolNode` behind each specialist.
+    """The verdict on a tool's failure, for `ToolErrorMiddleware` behind each
+    specialist: a message for the model, or the exception raised again.
 
     langgraph's own default only absorbs `ToolInvocationError` (bad arguments)
     and re-raises everything else, which would turn a dead MCP server into a
@@ -139,12 +140,12 @@ def handle_tool_execution_error(exc: Exception) -> str:
     raising tool through a compiled graph: the `ConnectionError` propagated out
     of the node and killed the run.
 
-    So the node needs to be told about `ToolExecutionError` explicitly. Doing
-    it here rather than with `handle_tool_errors=True` keeps the blanket catch
-    off: a genuinely unexpected exception is still a crash we want to see, not
-    a sentence dropped into the model's context.
+    So `ToolExecutionError` has to be absorbed explicitly. Deciding it here,
+    rather than catching everything, keeps the blanket catch off: a genuinely
+    unexpected exception is still a crash we want to see, not a sentence
+    dropped into the model's context.
 
-    Returning the message makes langgraph emit `ToolMessage(status="error")`,
+    The middleware wraps a returned message in `ToolMessage(status="error")`,
     which is the signal `agent_nodes.py` records in `tool_failures`.
 
     A policy refusal is absorbed for a second reason, which a probe against

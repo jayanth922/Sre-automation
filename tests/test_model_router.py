@@ -434,7 +434,7 @@ def test_tagging_walks_past_a_tool_calling_message_with_no_prose(monkeypatch):
 
 
 def test_tagging_does_not_mutate_the_caller_transcript(monkeypatch):
-    """The hook returns ``llm_input_messages``; graph state must stay clean, or
+    """The tagger rewrites only the model request; graph state must stay clean, or
     the next turn's prefix would carry a stale marker and never hit cache."""
     monkeypatch.delenv("ANTHROPIC_PROMPT_CACHE_ENABLED", raising=False)
     messages = _react_transcript()

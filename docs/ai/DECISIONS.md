@@ -2614,3 +2614,43 @@ undercounted it:
 - Budgeting at the called model's ratio: that model is not known yet.
 - Refusing every run without images: every local run and every ablation would
   fail.
+
+## Specialists run on `create_agent`; budget and tool errors are middleware (2026-12-18)
+
+**Decision.** Specialists are built with `langchain.agents.create_agent`, not
+the deprecated `langgraph.prebuilt.create_react_agent`. Two behaviours move
+into `specialist_middleware.py`:
+- **`ContextBudgetMiddleware`** wraps each model call. It sends the model the
+  transcript as fitted by `context_compaction.make_model_input_fitter`, with
+  the conversation cache breakpoint placed after fitting. Graph state keeps
+  the full transcript.
+- **`ToolErrorMiddleware`** wraps each tool call. It returns what
+  `handle_tool_execution_error` absorbs as `ToolMessage(status="error")`, and
+  lets the rest raise.
+
+The streamed model node is `model`, not `agent`. The stream consumer and the
+Langfuse rename (`<role>_reasoning`) key on the new name. A tool round is two
+steps (model, tools), so the backstop is `2T + 2`.
+
+SQLAlchemy is declared with its `asyncio` extra. The upstream greenlet marker
+omits macOS `arm64`, so Apple-silicon installs lacked it and every async-engine
+test errored.
+
+**Reason.** The deprecated builder will be removed. The middleware wraps
+calls instead of adding nodes, so the step budget no longer depends on how
+many hooks are installed.
+
+**Consequences.**
+- A real-graph test builds the production specialist around a model that
+  never stops calling tools. It checks that the graph is exactly
+  `{model, tools}` and that it allows the full turn budget before
+  `GraphRecursionError`.
+- Mutation checks confirm the tests catch either middleware degraded to a
+  pass-through.
+- Trace observation names are unchanged. The `<role>_reasoning` rename now
+  keys on the `model` node.
+
+**Rejected alternative.** Keeping `pre_model_hook` through `create_agent`'s
+`before_model` hook. That adds a node per round, which brings back the
+three-step arithmetic that cost the 2026-09-22 logs lane. It also writes to
+state rather than to the request.

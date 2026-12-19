@@ -11,21 +11,24 @@ thousands of tokens and re-sends all of them on every iteration — grew with no
 budget at all. The run died at the provider, mid-investigation, on the long
 incidents that needed it most.
 
-These tests hold the wiring: the hook is installed on the loop, it trims, and
+These tests hold the wiring: the budget is installed on the loop, it trims, and
 it trims only the model's view.
 """
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from pathlib import Path
 
 import pytest
 import yaml
+from langchain.agents.middleware import ModelRequest
 from langchain_core.messages import AIMessage
 
 from sre_agent import agent_nodes, context_compaction
 from sre_agent.constants import AgentMetadata
+from sre_agent.specialist_middleware import ContextBudgetMiddleware, ToolErrorMiddleware
 
 
 @pytest.fixture
@@ -47,25 +50,41 @@ def captured_kwargs(monkeypatch):
     """Build a specialist without an API key and capture its agent wiring."""
     captured: dict = {}
 
-    def _fake_create_react_agent(model, tools, **kwargs):
+    def _fake_create_agent(model, tools, **kwargs):
         captured.update(kwargs)
         return object()
 
-    monkeypatch.setattr(agent_nodes, "create_react_agent", _fake_create_react_agent)
+    monkeypatch.setattr(agent_nodes, "create_agent", _fake_create_agent)
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     agent_nodes.BaseAgentNode(name="test-specialist", description="d", tools=[])
     return captured
 
 
-def test_react_loop_is_built_with_a_context_budget_hook(captured_kwargs):
-    assert callable(captured_kwargs.get("pre_model_hook")), (
-        "specialists must budget context per iteration; without pre_model_hook "
-        "the tool loop grows unbounded and nothing else ever sees it"
-    )
+def _installed(captured: dict, kind: type) -> object:
+    found = [m for m in captured.get("middleware") or () if isinstance(m, kind)]
+    assert len(found) == 1, f"expected exactly one {kind.__name__}, got {found}"
+    return found[0]
 
 
-def test_the_hook_trims_an_oversized_tool_transcript(captured_kwargs, tiny_budget):
-    hook = captured_kwargs["pre_model_hook"]
+async def _shown_async(budget: object, request: ModelRequest) -> list:
+    seen: dict = {}
+
+    async def _model(req: ModelRequest) -> AIMessage:
+        seen["messages"] = req.messages
+        return AIMessage(content="ok")
+
+    await budget.awrap_model_call(request, _model)  # type: ignore[attr-defined]
+    return seen["messages"]
+
+
+def _shown_to_model(captured: dict, messages: list) -> list:
+    """What the model is sent for this transcript, through the installed
+    middleware's async path -- the one a specialist's `astream` runs."""
+    budget = _installed(captured, ContextBudgetMiddleware)
+    return asyncio.run(_shown_async(budget, ModelRequest(model=object(), messages=messages)))
+
+
+def _oversized_transcript() -> list:
     messages = [{"role": "system", "content": "you are an infra specialist"}]
     for i in range(5):
         messages += [
@@ -77,48 +96,74 @@ def test_the_hook_trims_an_oversized_tool_transcript(captured_kwargs, tiny_budge
             {"role": "tool", "content": "P" * 30000, "tool_call_id": f"t{i}"},
         ]
     messages.append({"role": "user", "content": "what is wrong?"})
+    return messages
 
+
+def test_react_loop_is_built_with_a_context_budget_and_tool_error_handling(
+    captured_kwargs,
+):
+    # Without the budget the tool loop grows unbounded and nothing else ever
+    # sees it; without the error handling a dead MCP server kills the run.
+    _installed(captured_kwargs, ContextBudgetMiddleware)
+    _installed(captured_kwargs, ToolErrorMiddleware)
+    assert "pre_model_hook" not in captured_kwargs
+
+
+def test_the_budget_trims_an_oversized_tool_transcript(captured_kwargs, tiny_budget):
+    messages = _oversized_transcript()
     assert context_compaction.messages_tokens(messages) > tiny_budget
-    fitted = hook({"messages": messages})["llm_input_messages"]
+    fitted = _shown_to_model(captured_kwargs, messages)
     assert context_compaction.messages_tokens(fitted) <= tiny_budget
 
 
-def test_the_hook_leaves_graph_state_intact(captured_kwargs, tiny_budget):
+def test_the_sync_path_fits_the_same_way(captured_kwargs, tiny_budget):
+    budget = _installed(captured_kwargs, ContextBudgetMiddleware)
+    messages = _oversized_transcript()
+    seen: dict = {}
+
+    def _model(req: ModelRequest) -> AIMessage:
+        seen["messages"] = req.messages
+        return AIMessage(content="ok")
+
+    budget.wrap_model_call(ModelRequest(model=object(), messages=messages), _model)  # type: ignore[attr-defined]
+    assert seen["messages"] == _shown_to_model(captured_kwargs, messages)
+
+
+def test_the_budget_leaves_graph_state_intact(captured_kwargs, tiny_budget):
     """Trimming the prompt must not trim the evidence.
 
     `tool_failures` is keyed off `ToolMessage.status` in the real transcript and
     the specialist's full tool trace is persisted as an evidence artifact. Both
-    read graph state, which is why this returns `llm_input_messages` rather
-    than rewriting `messages`.
+    read graph state, which is why this rewrites the model request rather than
+    the `messages` the graph holds.
     """
     payload = "P" * 30000
-    state = {
-        "messages": [
-            {"role": "system", "content": "prompt"},
-            {
-                "role": "ai",
-                "content": "",
-                "tool_calls": [{"id": "t1", "name": "kubectl", "args": {}}],
-            },
-            {"role": "tool", "content": payload, "tool_call_id": "t1"},
-        ]
-    }
-    out = captured_kwargs["pre_model_hook"](state)
+    messages = [
+        {"role": "system", "content": "prompt"},
+        {
+            "role": "ai",
+            "content": "",
+            "tool_calls": [{"id": "t1", "name": "kubectl", "args": {}}],
+        },
+        {"role": "tool", "content": payload, "tool_call_id": "t1"},
+    ]
+    request = ModelRequest(model=object(), messages=messages)
+    budget = _installed(captured_kwargs, ContextBudgetMiddleware)
 
-    assert set(out) == {"llm_input_messages"}
-    assert state["messages"][2]["content"] == payload
-    assert len(out["llm_input_messages"][2]["content"]) < len(payload)
+    shown = asyncio.run(_shown_async(budget, request))
+
+    assert request.messages is messages
+    assert messages[2]["content"] == payload
+    assert len(shown[2]["content"]) < len(payload)
 
 
-def test_the_hook_is_a_noop_on_a_short_history(captured_kwargs):
+def test_the_budget_is_a_noop_on_a_short_history(captured_kwargs):
     """Normal-length investigations pay nothing for this."""
     messages = [
         {"role": "system", "content": "prompt"},
         {"role": "user", "content": "pods are crashlooping"},
     ]
-    assert captured_kwargs["pre_model_hook"]({"messages": messages})[
-        "llm_input_messages"
-    ] == messages
+    assert _shown_to_model(captured_kwargs, messages) == messages
 
 
 def test_logs_prompt_uses_real_bounded_loki_tool_contract():
@@ -217,11 +262,17 @@ async def test_specialist_persists_fit_summary_in_state_metadata(monkeypatch):
 
     class _Agent:
         async def astream(self, payload, config):
-            hook = captured["pre_model_hook"]
-            hook(payload)
-            hook(
-                {
-                    "messages": [
+            # The two model calls of a one-tool investigation, each through
+            # the installed budget middleware as the model node runs them.
+            budget = _installed(captured, ContextBudgetMiddleware)
+            await _shown_async(
+                budget, ModelRequest(model=object(), messages=payload["messages"])
+            )
+            await _shown_async(
+                budget,
+                ModelRequest(
+                    model=object(),
+                    messages=[
                         *payload["messages"],
                         {
                             "role": "ai",
@@ -235,15 +286,15 @@ async def test_specialist_persists_fit_summary_in_state_metadata(monkeypatch):
                             "tool_call_id": "t1",
                             "content": "L" * 40000,
                         },
-                    ]
-                }
+                    ],
+                ),
             )
-            # Emitted on the stream as well as into the hook: a lane that
+            # Emitted on the stream as well as into the budget: a lane that
             # yields no tool call at all is treated as having gathered no
             # evidence and is asked again, which is not what this test is
             # measuring.
             yield {
-                "agent": {
+                "model": {
                     "messages": [
                         AIMessage(
                             content="",
@@ -254,9 +305,9 @@ async def test_specialist_persists_fit_summary_in_state_metadata(monkeypatch):
                     ]
                 }
             }
-            yield {"agent": {"messages": [AIMessage(content="done")]}}
+            yield {"model": {"messages": [AIMessage(content="done")]}}
 
-    def _fake_create_react_agent(model, tools, **kwargs):
+    def _fake_create_agent(model, tools, **kwargs):
         captured.update(kwargs)
         return _Agent()
 
@@ -269,7 +320,7 @@ async def test_specialist_persists_fit_summary_in_state_metadata(monkeypatch):
     async def _no_event(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(agent_nodes, "create_react_agent", _fake_create_react_agent)
+    monkeypatch.setattr(agent_nodes, "create_agent", _fake_create_agent)
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(agent_nodes, "_artifact_backed_trace_metadata", _fake_artifact)
     monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", _no_narration)

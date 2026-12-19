@@ -420,7 +420,7 @@ def test_an_unbound_tool_name_raises_inside_the_caller_not_at_build_time():
 def probing_lane(monkeypatch):
     """A metrics lane with a bound get_metric_range, wired as in production.
 
-    Returns the node factory plus the briefs handed to create_react_agent,
+    Returns the node factory plus the briefs handed to create_agent,
     so a test can read what the model was actually told before its first
     turn.
     """
@@ -474,7 +474,7 @@ def probing_lane(monkeypatch):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(

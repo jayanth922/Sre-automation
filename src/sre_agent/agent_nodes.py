@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
+from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from langgraph.errors import GraphRecursionError
-from langgraph.prebuilt import create_react_agent
 
 from .act_phase import measured_evidence_for_trace
 from .agent_state import AgentState
@@ -92,12 +92,20 @@ def _turn_headroom_seconds(timeout_seconds: int) -> int:
     return min(_TURN_HEADROOM_SECONDS, max(int(timeout_seconds), 0) // 3)
 
 
-# create_react_agent wires pre_model_hook → agent → tools → pre_model_hook,
-# so one tool round costs three LangGraph steps, not two. Budgeting two made
-# the framework backstop (14) bite in the middle of turn five of a six-turn
-# budget, and GraphRecursionError is a crash, not the graceful boundary
-# below: the 2026-09-22 trial lost its whole logs lane to it, twice.
-_REACT_STEPS_PER_TURN = 3
+# The node `create_agent` streams each model turn under. Middleware hooks
+# that wrap the call add no node of their own.
+_MODEL_NODE = "model"
+
+# create_agent wires model → tools → model: one tool round is two LangGraph
+# steps, because the context budget and the tool-error handling wrap those
+# calls (specialist_middleware) instead of adding nodes. Under
+# create_react_agent the budget was a pre_model_hook node and a round cost
+# three; budgeting two then made the backstop bite in the middle of turn five
+# of a six-turn budget, and GraphRecursionError is a crash, not the graceful
+# boundary below: the 2026-09-22 trial lost its whole logs lane to it, twice.
+# A real graph holds this number to account in
+# tests/test_specialist_evidence_retention.py.
+_REACT_STEPS_PER_TURN = 2
 
 
 def _specialist_recursion_limit(model_turns: int) -> int:
@@ -522,46 +530,54 @@ class BaseAgentNode:
             agent_tools = cached_tools(self.tools)
             prepare_for_model = cache_conversation_prefix
 
-        # Create the react agent. The tools go in as an explicit ToolNode so a
-        # ToolExecutionError (an MCP server that stayed down through every
-        # retry) becomes a ToolMessage with status="error" instead of killing
-        # the run — langgraph's default handler re-raises anything that isn't a
-        # bad-arguments error. That status is what `tool_failures` below is
-        # keyed off, so this is the join between a tool being down and the
-        # supervisor being able to say so.
-        from langgraph.prebuilt import ToolNode
+        from .context_compaction import make_model_input_fitter
+        from .specialist_middleware import (
+            ContextBudgetMiddleware,
+            ToolErrorMiddleware,
+        )
 
-        from .context_compaction import make_pre_model_hook
-        from .mcp_tool_wrapper import handle_tool_execution_error
-
-        self.agent = create_react_agent(
+        self.agent = create_agent(
             self.llm,
-            ToolNode(agent_tools, handle_tool_errors=handle_tool_execution_error),
-            # This loop, not the graph, is where context actually grows: each
-            # iteration re-sends the whole transcript, and one `kubectl get -o
-            # json` can be tens of thousands of tokens. Pre-run compaction
-            # never sees any of it, because specialists run on an isolated
-            # message list and do not write back to `state["messages"]`.
-            #
-            # The hook returns `llm_input_messages`, so it trims only what the
-            # model is shown — graph state keeps the full transcript for
-            # `tool_failures` detection and the stored evidence artifact.
-            pre_model_hook=make_pre_model_hook(
-                on_report=lambda report: logger.info(
-                    f"[{self.name}] context fit: {report.before_tokens} → "
-                    f"{report.after_tokens} tokens (budget {report.budget_tokens}); "
-                    f"{report.capped_results} oversized result(s) capped, "
-                    f"{report.truncated_results} tool result(s) truncated, "
-                    f"{report.dropped_messages} message(s) elided"
+            agent_tools,
+            middleware=[
+                # A ToolExecutionError (an MCP server that stayed down through
+                # every retry) becomes a ToolMessage with status="error"
+                # instead of killing the run: the framework's tool node
+                # re-raises anything that isn't a bad-arguments error. That
+                # status is what `tool_failures` below is keyed off, so this
+                # is the join between a tool being down and the supervisor
+                # being able to say so.
+                ToolErrorMiddleware(),
+                # This loop, not the graph, is where context actually grows:
+                # each iteration re-sends the whole transcript, and one
+                # `kubectl get -o json` can be tens of thousands of tokens.
+                # Pre-run compaction never sees any of it, because specialists
+                # run on an isolated message list and do not write back to
+                # `state["messages"]`.
+                #
+                # It rewrites only the model request — graph state keeps the
+                # full transcript for `tool_failures` detection and the
+                # stored evidence artifact.
+                ContextBudgetMiddleware(
+                    make_model_input_fitter(
+                        on_report=lambda report: logger.info(
+                            f"[{self.name}] context fit: {report.before_tokens} → "
+                            f"{report.after_tokens} tokens (budget {report.budget_tokens}); "
+                            f"{report.capped_results} oversized result(s) capped, "
+                            f"{report.truncated_results} tool result(s) truncated, "
+                            f"{report.dropped_messages} message(s) elided"
+                        ),
+                        # The system prompt and tool catalog are already
+                        # cached, but they are the *static* part. This is the
+                        # loop that re-sends the transcript every iteration,
+                        # so without a breakpoint at its tail the history is
+                        # billed at the full input rate once per turn. Runs
+                        # after fitting, so the marker lands on a message
+                        # that survived trimming.
+                        prepare_for_model=prepare_for_model,
+                    )
                 ),
-                # The system prompt and tool catalog are already cached, but
-                # they are the *static* part. This is the loop that re-sends
-                # the transcript every iteration, so without a breakpoint at
-                # its tail the history is billed at the full input rate once
-                # per turn. Runs after fitting, so the marker lands on a
-                # message that survived trimming.
-                prepare_for_model=prepare_for_model,
-            ),
+            ],
             # LangGraph otherwise names every specialist subgraph `agent`.
             # Langfuse's Agent Graph keys nodes by this stable name, so the
             # generic default collapses distinct roles into one unreadable
@@ -835,8 +851,8 @@ class BaseAgentNode:
                             f"{self.name} - Processing chunk #{chunk_count}: {list(chunk.keys())}"
                         )
 
-                        if "agent" in chunk:
-                            agent_step = chunk["agent"]
+                        if _MODEL_NODE in chunk:
+                            agent_step = chunk[_MODEL_NODE]
                             if "messages" in agent_step:
                                 for msg in agent_step["messages"]:
                                     all_messages.append(msg)

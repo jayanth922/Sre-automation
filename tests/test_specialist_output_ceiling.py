@@ -207,7 +207,7 @@ def _lane(monkeypatch, fake_astream, *, name, agent_type):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -270,7 +270,7 @@ def truncated_metrics_lane(monkeypatch):
             " ".join(str(getattr(m, "content", "")) for m in payload["messages"])
         )
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="", response_metadata={"finish_reason": "length"}
@@ -338,7 +338,7 @@ def test_an_untruncated_silent_lane_keeps_the_original_directive(monkeypatch):
         seen["directives"].append(
             " ".join(str(getattr(m, "content", "")) for m in payload["messages"])
         )
-        yield {"agent": {"messages": [AIMessage(content="I will begin shortly.")]}}
+        yield {"model": {"messages": [AIMessage(content="I will begin shortly.")]}}
 
     node = _lane(
         monkeypatch, fake_astream, name="Kubernetes Agent", agent_type="kubernetes"
@@ -363,7 +363,7 @@ def silent_logs_lane(monkeypatch):
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -456,7 +456,7 @@ def test_a_recursion_capped_lane_reports_its_logs_exactly_once(monkeypatch):
 def test_a_lane_that_did_write_a_finding_is_left_alone(monkeypatch):
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -469,7 +469,7 @@ def test_a_lane_that_did_write_a_finding_is_left_alone(monkeypatch):
         }
         yield {"tools": {"messages": [_tool_message("query_logs", "raw log text")]}}
         yield {
-            "agent": {
+            "model": {
                 "messages": [AIMessage(content="The pool is exhausted at 412 waiters.")]
             }
         }
@@ -501,7 +501,7 @@ def test_a_lane_that_spoke_and_stopped_early_still_carries_the_probe(monkeypatch
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [AIMessage(content="I'll work the runbook in order.")]
             }
         }
@@ -527,7 +527,7 @@ def test_a_lane_with_nothing_measured_gains_nothing(monkeypatch):
     """No probe ran, so there is no runtime measurement to carry."""
 
     async def fake_astream(payload, config=None):
-        yield {"agent": {"messages": [AIMessage(content="Nothing measurable here.")]}}
+        yield {"model": {"messages": [AIMessage(content="Nothing measurable here.")]}}
 
     report = _only_report(_run(_metrics_lane(monkeypatch, fake_astream, probe="")))
 
@@ -553,7 +553,7 @@ def _tool_round_then(final_finish_reason):
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -576,7 +576,7 @@ def _tool_round_then(final_finish_reason):
             }
         }
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="## Findings\nPods are running; the deploy",

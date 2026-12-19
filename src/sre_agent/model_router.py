@@ -562,11 +562,12 @@ def route_llm(
 
 # --- Anthropic prompt caching -------------------------------------------------
 #
-# ``langchain_anthropic`` ships an official ``AnthropicPromptCachingMiddleware``,
-# but it targets ``langchain.agents.create_agent`` (LangChain v1's agent
-# framework). This codebase builds agents with ``langgraph.prebuilt.
-# create_react_agent`` and plain ``.ainvoke()`` calls, neither of which accepts
-# middleware, so we replicate the middleware's tagging logic by hand: tag the
+# ``langchain_anthropic`` ships an official ``AnthropicPromptCachingMiddleware``
+# for ``langchain.agents.create_agent``. The specialists run on create_agent,
+# but the supervisor, reflector and planner make plain ``.ainvoke()`` calls
+# that take no middleware, and whether a prefix is worth a write depends on
+# whether a later call re-sends it (``cached_system_message``). One hand-written
+# tagger therefore serves every call, using the same rule as the middleware: tag the
 # last content block of a static system prompt, and the last tool in a tool
 # list, with Anthropic's ``cache_control`` marker. Anthropic caches everything
 # up to and including a tagged block, so a single trailing marker is enough to
