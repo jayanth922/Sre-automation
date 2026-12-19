@@ -10,8 +10,8 @@ control writes, approvals, status transitions and operator-facing claims.
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
 images are done (pushed stack). 4 Act 1 rehearsal: rehearsal 4 RESOLVED on
-`ad53779`. Open: 7 judge calibration, replay evals gating CI, and
-deploying `8518aeb` (three diagnosis fixes, offline only).
+`ad53779`. Open: 7 judge calibration, replay evals gating CI, and a
+paid run of `e5eecf2` (three diagnosis fixes, deployed, checked live at $0).
 Standing rule: batch every open fix, verify offline, then spend.
 
 ## Current architecture and invariants
@@ -50,17 +50,19 @@ Standing rule: batch every open fix, verify offline, then spend.
   oracle VERIFIED_RECOVERED, MTTR 968 s, $0.990, manifest comparable, 11
   images pinned by digest. Harness approval, n=1. Bound rollback rev 9→8;
   error ratio 0.61→0.0.
-- **`8518aeb` (offline only) fixes 3 repeated diagnosis mistakes.**
+- **`8518aeb` fixes 3 repeated diagnosis mistakes** (live-checked at $0).
   (1) Onset: Loki results carry `first_match_in_window` (an oldest-first
   lookup when the limit cut the result) and a note.
   (2) Saturation: `get_golden_signals` reads cAdvisor, then process metrics,
   plus KSM limits, and says `measured: false`; every empty Prometheus result
-  is marked `no_data`. (3) Threshold: new `get_alert_rule` tool; the rule
-  reaches every specialist and the reflector as the `alert_rule` annotation.
+  is marked `no_data`. (3) Threshold: new `get_alert_rule` tool feeds the
+  `alert_rule` annotation to every specialist and the reflector.
   Prompt hashes changed, so run 5 can't compare prompts with run 4.
 - 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
-- `712941a` (rehearsal 4's free bugs) is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
-  spend HALTED. `cs_sync_deploy.sh <sha>` deploys and syncs the bench.
+- `e5eecf2` (CI images, 10 signed digests) is deployed on Codespace
+  `sentinel-rehearsal-r6479vgrgj6254pj`, spend HALTED, preflight PASS.
+  `codespace_boot.sh` restarts k3s after a resume; `cs_sync_deploy.sh <sha>`
+  deploys. All three readings returned live data.
 
 ## Active problem
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
@@ -94,13 +96,11 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - Gap: no tool reads rollout history.
-- Unverified live (k3s was down on the Codespace): process metrics under
-  `job="<svc>"` and `/api/v1/rules`. A Service target samples one replica
-  per scrape. Edge MCP fixes ship only in CI-built images.
+- Process metrics on a Service target sample one replica per scrape. The
+  error counter has no series until the first error (`no_data` at baseline).
 
 ## Next bounded task
-1. With approval: push `action-preconditions`, wait for CI images, bring
-   k3s up (`rehearsal_setup.sh`), deploy, then check `get_golden_signals`
-   and `get_alert_rule` live at $0.
-2. Then price a paid run (≈$1–1.5, $3 cap); it needs new approval.
-3. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
+1. Paid run 5 of `e5eecf2` (priced ≈$1–1.6 trial, $3 incident cap, day
+   $5.14 of $20 spent): the user launches `cs_launch.sh`; then read
+   results, back up and clear learned items.
+2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
