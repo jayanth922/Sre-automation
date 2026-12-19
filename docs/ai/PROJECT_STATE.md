@@ -71,9 +71,9 @@ Standing rule: batch every open fix, verify offline, then spend.
   ≥80 paid eval pairs).
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/` (same blind key as the 3-case
-  set, ids kept). AI drafts for 3; `case-c771b724` (rehearsal 3) and
-  `case-48c32555` (rehearsal 4) unlabelled. The gate needs 2 people (not
-  `ai-`) on ≥20 real cases. Raw evidence: `reports/rehearsal-evidence-20261219/`.
+  set, ids kept). AI drafts for all 5 (rehearsal 3 `case-c771b724`: chain
+  PASS; others FAIL/FAIL). The gate needs 2 people (not `ai-`) on ≥20 real
+  cases. Raw evidence: `reports/rehearsal-evidence-20261219/`.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -101,7 +101,6 @@ Standing rule: batch every open fix, verify offline, then spend.
 
 ## Next bounded task
 1. A further paid run is optional (≈$1–1.5, $3 cap) and needs new approval.
-2. Draft `ai-` labels for the two new cases from `judge-view.jsonl` (each
-   ≈40k tokens: use a fresh session) into its `ai-labels-*.jsonl`. ≥15 more
-   real runs needed.
+2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs
+   needed.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
