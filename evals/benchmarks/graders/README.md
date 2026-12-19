@@ -24,7 +24,9 @@ select content_sha256, coalesce(root_trace_id, ''), created_at,
        replace(encode(payload, 'base64'), chr(10), '')
 from evidence_artifacts where kind = 'specialist_tool_trace';
 SQL
-openssl rand 32 > "$OUT/blind.key"
+# Hex, not raw bytes: the loader strips edge whitespace, so a raw key whose
+# first or last byte is whitespace (about 1 in 20) is refused as too short.
+[ -f "$OUT/blind.key" ] || (umask 077; openssl rand -hex 32 > "$OUT/blind.key")
 PYTHONPATH=evals .venv/bin/python -m benchmarks.calibration_cases \
   $(find reports -name '*grades*.jsonl' -not -path "$OUT/*" | sort) \
   --blind-key-file "$OUT/blind.key" \
@@ -89,10 +91,23 @@ final responses and the transcripts, without the narrator's prose; with
 `--sources` it fails if a copy's view differs from its source's outside the
 claim.
 
-When labels exist, measure and gate agreement with:
+Labellers get one page per set, built from the real cases only (perturbed
+copies are `FAIL` by construction and need no human label). It shows each
+case's alert, claim, specialists' responses and every tool call and return,
+keeps the work in the browser and exports `labels-<labeler_id>.jsonl` in the
+`v1/calibration-label.schema.json` contract:
 
 ```bash
-python evals/benchmarks/grader_calibration.py labels.jsonl \
+PYTHONPATH=evals .venv/bin/python -m benchmarks.label_sheet "$OUT/review.jsonl" \
+  --output "$OUT/label-sheet.html"
+```
+
+When both labellers' files are back, join them and measure and gate
+agreement:
+
+```bash
+cat "$OUT"/labels-*.jsonl > "$OUT/labels.jsonl"
+python evals/benchmarks/grader_calibration.py "$OUT/labels.jsonl" \
   --minimum-cases 20 --minimum-kappa 0.6
 ```
 

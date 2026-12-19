@@ -141,7 +141,15 @@ cannot read, so those 16 test the judge alone.
 
 ## 6. Next steps
 
-1. Label the 25 rebuilt cases (two blind passes), adjudicate, freeze. Free.
+1. Label the cases (two blind passes), adjudicate, freeze. Free.
+   2026-12-19: the 2026-10-16 set is lost: `reports/` is untracked, and its
+   18 grade files and transcripts survive nowhere. A rebuild from the grades
+   that remain gives 2 real cases (the 2026-09-21 smoke run, whose 10
+   transcripts are gone with its database, and the 2026-12-19 rehearsal, all 9
+   attached) and 7 perturbed copies, with a labelling page
+   (`benchmarks.label_sheet`). Reaching the 20-case gate needs at least 18
+   more real graded runs. Keep the blind key and private map outside `reports/`
+   as well, or a lost checkout loses the case ids again.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
 3. Judge harness and metrics, verified against a stub judge. Free.
