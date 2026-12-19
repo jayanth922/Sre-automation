@@ -344,3 +344,62 @@ def test_every_specialist_brief_carries_the_alert_rule():
         specialist_role="metrics_agent", objective="investigate", alert_context=alert
     )
     assert "alert rule (what fired it): fires once it has held for 2m" in brief
+
+
+# --------------------------------------------------------------------------
+# Every reading survives a cut: the summary comes first.
+# --------------------------------------------------------------------------
+
+
+def _meridian_with_traffic(query):
+    if query.startswith("histogram_quantile("):
+        return _sample(0.0985)
+    if query.startswith("sum(rate(http_requests_total") and "5.." in query:
+        return _sample(1.3627)
+    if query.startswith("sum(rate(http_requests_total"):
+        return _sample(2.2)
+    return _meridian(query)
+
+
+def test_the_summary_is_the_first_key_and_names_every_reading():
+    payload, _ = _golden(_meridian_with_traffic, namespace="meridian")
+    text = json.dumps(payload, separators=(",", ":"))
+
+    assert next(iter(payload)) == "summary"
+    summary = payload["summary"]
+    assert "latency_p99_seconds=0.0985" in summary
+    assert "traffic_rps=2.2" in summary
+    assert "errors_5xx_rps=1.363" in summary
+    assert "saturation MEASURED: cpu_cores=0.031 of limit 0.5" in summary
+    assert "memory_bytes=6.1e+07 of limit 2.684e+08" in summary
+    # Rehearsal 5's cut-short digest kept ~600 characters of this answer.
+    assert "saturation MEASURED" in text[:600]
+
+
+def test_the_summary_says_unmeasured_and_never_prints_a_number_for_no_data():
+    payload, _ = _golden(lambda q: [], namespace="meridian")
+    summary = payload["summary"]
+
+    assert "saturation NOT MEASURED" in summary
+    assert "latency_p99_seconds=no data" in summary
+    assert "errors_5xx_rps=no data" in summary
+
+
+def test_a_failed_query_reads_as_failed_in_the_summary():
+    def answer(query):
+        if query.startswith("histogram_quantile("):
+            raise RuntimeError("prometheus unreachable")
+        return _meridian_with_traffic(query)
+
+    payload, _ = _golden(answer, namespace="meridian")
+    assert "latency_p99_seconds=query failed" in payload["summary"]
+
+
+def test_more_than_one_series_is_said_in_the_summary():
+    def answer(query):
+        if query.startswith("histogram_quantile("):
+            return _sample(0.2) + _sample(0.4)
+        return _meridian_with_traffic(query)
+
+    payload, _ = _golden(answer, namespace="meridian")
+    assert "latency_p99_seconds=0.2 (first of 2 series)" in payload["summary"]

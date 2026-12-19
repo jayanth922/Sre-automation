@@ -626,3 +626,38 @@ def test_a_report_that_finished_is_left_alone(monkeypatch):
 
     assert _TRUNCATED_REPORT_NOTE not in report
     assert not budget["cut_short"]
+
+
+def test_a_cut_result_says_it_was_cut_and_is_not_absence():
+    """Rehearsal 5 (2026-12-19, 2bcb326e): the cut-short metrics lane reported
+    get_golden_signals in ~600 characters ending "…[truncated]" inside its
+    traffic reading. The measured saturation sat after the cut, and the
+    summary said no CPU or memory usage "was queried"."""
+    digest = agent_nodes._partial_evidence_digest(
+        [_tool_message("get_golden_signals", '{"latency":' + "x" * 3000 + ',"saturation":1}')]
+    )
+
+    assert digest.rstrip().endswith(agent_nodes._DIGEST_CUT_MARKER.strip())
+    assert agent_nodes._DIGEST_CUT_NOTE in digest
+    assert '"saturation":1' not in digest
+
+
+def test_an_uncut_result_carries_no_cut_note():
+    digest = agent_nodes._partial_evidence_digest(
+        [_tool_message("query_logs", "db_pool_exhausted x412")]
+    )
+
+    assert agent_nodes._DIGEST_CUT_NOTE not in digest
+    assert agent_nodes._DIGEST_CUT_MARKER not in digest
+
+
+def test_the_cut_note_does_not_push_salvage_past_its_bound():
+    salvage = _salvaged_evidence(
+        [_tool_message(f"tool_{i}", f"value={i} " + "y" * 4000) for i in range(12)],
+        _probe_block(),
+    )
+
+    assert agent_nodes._DIGEST_CUT_NOTE in salvage
+    assert len(salvage) <= _SALVAGE_MAX_CHARS + 200
+    for i in range(12):
+        assert f"value={i} " in salvage

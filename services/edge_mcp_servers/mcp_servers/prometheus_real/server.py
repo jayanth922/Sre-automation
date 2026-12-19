@@ -172,6 +172,57 @@ SATURATION_UNMEASURED_NOTE = (
 )
 
 
+def _reading_text(entry: Dict[str, Any]) -> str:
+    """One golden-signal reading as a few characters: its first sample, or why
+    there is none. A failed or empty query must never print as a number."""
+    if not isinstance(entry, dict):
+        return "unreadable"
+    if "value" not in entry:
+        return "query failed" if "error" in entry else "no data"
+    if entry.get("no_data"):
+        return "no data"
+    rows = (entry.get("value") or {}).get("result")
+    if not isinstance(rows, list) or not rows:
+        return "no data"
+    sample = rows[0].get("value") if isinstance(rows[0], dict) else None
+    if not isinstance(sample, (list, tuple)) or len(sample) < 2:
+        return "unreadable"
+    try:
+        text = f"{float(sample[1]):.4g}"
+    except (TypeError, ValueError):
+        text = str(sample[1])
+    return text if len(rows) == 1 else f"{text} (first of {len(rows)} series)"
+
+
+def _golden_signals_summary(results: Dict[str, Any]) -> str:
+    """Every reading on one line, placed first in the tool's answer.
+
+    The full answer is long: each signal carries its query and label set, and
+    saturation comes last. A specialist cut short at its wall-clock limit
+    reports each tool result in about 600 characters, and in rehearsal 5
+    (2026-12-19, incident 2bcb326e) that cut fell inside the traffic reading.
+    The supervisor never saw the measured CPU and memory and wrote "no
+    CPU/memory utilization was queried". A summary first survives any cut.
+    """
+    saturation = results.get("saturation") or {}
+    parts = [
+        f"latency_p99_seconds={_reading_text(results.get('latency', {}))}",
+        f"traffic_rps={_reading_text(results.get('traffic', {}))}",
+        f"errors_5xx_rps={_reading_text(results.get('errors', {}))}",
+    ]
+    if saturation.get("measured"):
+        parts.append(
+            "saturation MEASURED: "
+            f"cpu_cores={_reading_text(saturation.get('cpu_cores', {}))} "
+            f"of limit {_reading_text(saturation.get('cpu_limit_cores', {}))}, "
+            f"memory_bytes={_reading_text(saturation.get('memory_bytes', {}))} "
+            f"of limit {_reading_text(saturation.get('memory_limit_bytes', {}))}"
+        )
+    else:
+        parts.append("saturation NOT MEASURED (no usage series under any query tried)")
+    return "; ".join(parts)
+
+
 def get_prom_client() -> Optional[PrometheusConnect]:
     """
     Get Prometheus client, attempting to initialize if necessary.
@@ -661,6 +712,8 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         requested=requested_dt,
         coerce_error=coerce_error,
     )
+    # First key, so a cut answer still carries every reading.
+    results = {"summary": _golden_signals_summary(results), **results}
     return json.dumps(results, separators=(",", ":"), default=str)
 
 

@@ -1134,6 +1134,7 @@ async def approve_incident_action(
 @router.post("/{incident_id}/mark-resolved")
 async def mark_incident_resolved(
     incident_id: str,
+    request: Optional[schemas.MarkResolvedRequest] = None,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
     owned_incident: models.Incident = Depends(get_owned_incident),
@@ -1152,13 +1153,22 @@ async def mark_incident_resolved(
     it open.
     """
     await require_admin(user)
-    from sre_agent.approval_flow import mark_incident_resolved_by_human
+    from sre_agent.approval_flow import (
+        HARNESS_TEARDOWN_RESOLUTION,
+        mark_incident_resolved_by_human,
+    )
 
+    closed_by = request.closed_by if request is not None else "human"
     await mark_incident_resolved_by_human(
         incident_id=str(owned_incident.id),
         organization_id=str(user.org_id),
         cluster_id=str(owned_incident.cluster_id),
         actor=getattr(user, "email", None),
+        resolution=(
+            HARNESS_TEARDOWN_RESOLUTION
+            if closed_by == "harness_teardown"
+            else "mark_resolved"
+        ),
     )
     await db.refresh(owned_incident)
     return {"status": "RESOLVED", "incident_id": str(owned_incident.id)}

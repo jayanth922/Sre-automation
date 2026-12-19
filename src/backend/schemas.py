@@ -302,6 +302,13 @@ class GateApprovalDecisionRequest(BaseModel):
     approved: bool
 
 
+class MarkResolvedRequest(BaseModel):
+    """Who is closing the incident. A person by default; the benchmark harness
+    says so, and the timeline then never records its close as human."""
+
+    closed_by: Literal["human", "harness_teardown"] = "human"
+
+
 class GateApprovalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

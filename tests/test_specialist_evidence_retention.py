@@ -140,7 +140,8 @@ def test_the_digest_says_what_each_result_answers():
 def test_a_long_tool_result_is_truncated_rather_than_dropped():
     digest = _partial_evidence_digest([_tool_message("query_logs", "x" * 5000)])
 
-    assert "truncated" in digest
+    # The cut says it is a cut, so a missing tail is not read as absent.
+    assert "cut here for space" in digest
     assert len(digest) < 1200
 
 

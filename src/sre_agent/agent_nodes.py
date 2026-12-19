@@ -372,8 +372,20 @@ def _tool_result_text(content: Any) -> str:
     return str(content or "").strip()
 
 
-def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + " …[truncated]"
+def _cut(text: str, limit: int, marker: str = " …[truncated]") -> str:
+    return text if len(text) <= limit else text[:limit] + marker
+
+
+# Ends a tool result the digest shortened. A bare "[truncated]" was read as the
+# end of the answer: rehearsal 5 (2026-12-19, incident 2bcb326e) cut
+# get_golden_signals inside its traffic reading, and the summary then said no
+# CPU or memory usage "was queried" -- the tool had measured both.
+_DIGEST_CUT_MARKER = " …[cut here for space; the tool returned more that is not shown]"
+_DIGEST_CUT_NOTE = (
+    "A result ending in [cut here …] was shortened for this report, not by the "
+    "tool: a signal missing after the cut was returned and not shown, so do "
+    "not report it as unmeasured or absent."
+)
 
 
 def _tool_calls_by_id(messages: List[Any]) -> Dict[str, str]:
@@ -418,8 +430,10 @@ def _partial_evidence_digest(
     calls = _tool_calls_by_id(messages)
     args_chars, body_chars = _PARTIAL_EVIDENCE_ARGS_CHARS, _PARTIAL_EVIDENCE_TOOL_CHARS
     if max_chars is not None:
-        # About 60 characters of every entry are its name, marker and cut notes.
-        share = max(max_chars // len(results) - 60, 90)
+        # About 60 characters of every entry are its name and marker, plus the
+        # cut markers themselves; the header's cut note comes off the top.
+        overhead = 60 + len(_DIGEST_CUT_MARKER)
+        share = max((max_chars - len(_DIGEST_CUT_NOTE)) // len(results) - overhead, 90)
         args_chars = min(args_chars, share // 3)
         body_chars = min(body_chars, share - args_chars)
 
@@ -428,13 +442,17 @@ def _partial_evidence_digest(
         name = getattr(msg, "name", None) or "unknown_tool"
         marker = " (tool failed)" if getattr(msg, "status", "success") == "error" else ""
         args = _cut(calls.get(str(msg.tool_call_id), ""), args_chars)
-        body = _cut(_tool_result_text(getattr(msg, "content", "")), body_chars)
+        body = _cut(
+            _tool_result_text(getattr(msg, "content", "")), body_chars, _DIGEST_CUT_MARKER
+        )
         entries.append(
             f"- `{name}`{f' ({args})' if args else ''}{marker}: "
             f"{body or '(empty result)'}"
         )
     header = f"{_EVIDENCE_DIGEST_HEADER}{reason} ({total} tool results"
     header += f", {dropped} older ones omitted here):" if dropped else "):"
+    if any(entry.endswith(_DIGEST_CUT_MARKER) for entry in entries):
+        header += " " + _DIGEST_CUT_NOTE
     return header + "\n" + "\n".join(entries)
 
 

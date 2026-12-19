@@ -845,6 +845,10 @@ async def acknowledge_incident_resolution(
     return incident
 
 
+# `resolution` of a close made by the benchmark harness at trial teardown.
+HARNESS_TEARDOWN_RESOLUTION = "harness_teardown"
+
+
 async def fire_resolution_side_effects(
     incident: Any,
     organization_id: str,
@@ -930,7 +934,23 @@ async def fire_resolution_side_effects(
     # own errors, and a failed audit row must not undo a resolution that has
     # already committed.
     who = actor or "A human"
-    if resolution == "acknowledged":
+    speaker_role = "user"
+    if resolution == HARNESS_TEARDOWN_RESOLUTION:
+        # The benchmark harness closing its own trial's incident. It signs in
+        # as an operator account, so without this the row said "Marked
+        # resolved by a human" (rehearsal 5, 2026-12-19, 2bcb326e): a harness
+        # action recorded as human judgement.
+        speaker_role = "system"
+        title = "Closed by the benchmark harness"
+        content = (
+            f"The benchmark harness ({actor or 'unnamed account'}) closed this "
+            "incident at the end of its trial. No human checked it. "
+        ) + (
+            "The agent had already verified its fix."
+            if fix_verified
+            else "The agent had not verified a fix."
+        )
+    elif resolution == "acknowledged":
         title = "Verified fix acknowledged"
         content = f"{who} confirmed the agent's verified fix actually worked."
     elif fix_verified:
@@ -955,7 +975,7 @@ async def fire_resolution_side_effects(
     await emit_timeline_event(
         incident_id,
         "incident_resolved",
-        "user",
+        speaker_role,
         title,
         content,
         payload={
@@ -1166,6 +1186,7 @@ async def mark_incident_resolved_by_human(
     organization_id: str,
     cluster_id: str,
     actor: Optional[str] = None,
+    resolution: str = "mark_resolved",
 ) -> Optional[Any]:
     """Close an incident the pipeline itself can never close.
 
@@ -1220,7 +1241,12 @@ async def mark_incident_resolved_by_human(
         await db.refresh(incident)
 
     await fire_resolution_side_effects(
-        incident, organization_id, cluster_id, actor=actor, fix_verified=fix_verified
+        incident,
+        organization_id,
+        cluster_id,
+        actor=actor,
+        resolution=resolution,
+        fix_verified=fix_verified,
     )
     return incident
 

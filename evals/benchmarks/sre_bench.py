@@ -946,10 +946,46 @@ async def _wait_for_recovery(
     granted, which the caller records so an authorized run stays distinguishable
     from an autonomous one.
     """
+    granted_hashes: set[str] = set()
+    # POST /approve resumes the graph synchronously: it returns only once the
+    # remediation and its live verification are done, five minutes or more.
+    # Awaited inline it stopped this loop, so the oracle took no reading from
+    # approval to the end of verification. Rehearsal 5 (2026-12-19, 2bcb326e)
+    # observed nothing from 22:54:06 to 22:59:27, and recovery was credited at
+    # the first readings after the gap rather than when the service recovered.
+    # The approval now runs beside the loop, and the loop keeps observing.
+    approval_slot: list = [None]
+    try:
+        latest = await _poll_until_recovered(
+            client, jwt, incident, oracle_client, tracker, creds, granted_hashes,
+            approval_slot,
+        )
+    finally:
+        approval = approval_slot[0]
+        if approval is not None and not approval.done():
+            # Recovery can be seen while the graph is still verifying. Let the
+            # approved run finish writing its record before the caller reads
+            # the transcript and closes the incident; the POST has its own
+            # timeout, so this wait is bounded.
+            await asyncio.wait({approval})
+    return latest, len(granted_hashes)
+
+
+async def _poll_until_recovered(
+    client: httpx.AsyncClient,
+    jwt: _Token,
+    incident: dict,
+    oracle_client: PrometheusOracleClient,
+    tracker: RecoveryOracleTracker,
+    creds,
+    granted_hashes: set[str],
+    approval_slot: list,
+) -> dict:
+    """The poll loop of `_wait_for_recovery`; `approval_slot[0]` holds the
+    in-flight approval task so the caller can wait for it on any exit."""
     elapsed = 0
     terminal_seen_at: Optional[int] = None
     latest = incident
-    granted_hashes: set[str] = set()
 
     while elapsed < TIMEOUT_SEC:
         await asyncio.sleep(POLL_INTERVAL_SEC)
@@ -972,18 +1008,33 @@ async def _wait_for_recovery(
         # observed the failure first.
         if tracker.recovered_at is not None and tracker.failure_observed:
             break
+        in_flight = approval_slot[0]
+        if in_flight is not None:
+            if not in_flight.done():
+                # The approved remediation is running: the run is moving, and
+                # the status it reports may still be the approval it left.
+                terminal_seen_at = None
+                continue
+            approval_slot[0] = None
+            if in_flight.result():
+                # Granted and finished. Judge the status from the next poll,
+                # which is the first one written after the remediation.
+                terminal_seen_at = None
+                continue
         if (
             AUTO_APPROVE
             and application_status == "awaiting_approval"
             and len(granted_hashes) < AUTO_APPROVE_LIMIT
         ):
-            if await _grant_pending_approval(
-                client, jwt, incident["id"], creds, granted_hashes
-            ):
-                # The run is moving again: it is no longer sitting on a
-                # terminal status, so the grace countdown has to start over.
-                terminal_seen_at = None
-                continue
+            approval_slot[0] = asyncio.create_task(
+                _grant_pending_approval(
+                    client, jwt, incident["id"], creds, granted_hashes
+                )
+            )
+            # The run is moving again: it is no longer sitting on a terminal
+            # status, so the grace countdown has to start over.
+            terminal_seen_at = None
+            continue
         waiting_on_human = (
             AWAIT_HUMAN_APPROVAL and application_status == "awaiting_approval"
         )
@@ -995,7 +1046,7 @@ async def _wait_for_recovery(
         else:
             terminal_seen_at = None
 
-    return latest, len(granted_hashes)
+    return latest
 
 
 async def _fetch_transcript(client, jwt, incident_id, creds) -> dict:
@@ -1393,6 +1444,9 @@ async def _release_incident(
         response = await client.post(
             f"{creds.base_url}/api/v1/incidents/{incident_id}/mark-resolved",
             headers=await jwt.headers(),
+            # Said, so the incident's timeline records the harness closing
+            # it rather than "Marked resolved by a human".
+            json={"closed_by": "harness_teardown"},
         )
         response.raise_for_status()
     except Exception as exc:

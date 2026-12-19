@@ -985,11 +985,15 @@ async def test_closing_a_verified_fix_by_hand_does_not_deny_the_verification(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status, verified",
-    [("PENDING_ACKNOWLEDGMENT", True), ("INVESTIGATED", False)],
+    "status, verified, resolution",
+    [
+        ("PENDING_ACKNOWLEDGMENT", True, "mark_resolved"),
+        ("INVESTIGATED", False, "mark_resolved"),
+        ("PENDING_ACKNOWLEDGMENT", True, "harness_teardown"),
+    ],
 )
 async def test_a_hand_close_reads_whether_the_fix_was_verified_before_closing(
-    monkeypatch, status, verified
+    monkeypatch, status, verified, resolution
 ):
     from types import SimpleNamespace
 
@@ -1039,10 +1043,12 @@ async def test_a_hand_close_reads_whether_the_fix_was_verified_before_closing(
         organization_id=str(cluster.org_id),
         cluster_id=str(incident.cluster_id),
         actor="oncall@meridian.test",
+        resolution=resolution,
     )
 
     assert closed is incident
     assert passed["fix_verified"] is verified
+    assert passed["resolution"] == resolution
 
 
 @pytest.mark.asyncio
@@ -1060,3 +1066,47 @@ async def test_an_anonymous_resolve_still_records_that_a_human_did_it(monkeypatc
 
     assert events[0]["content"].startswith("A human closed this incident.")
     assert events[0]["payload"]["actor"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+async def test_a_harness_teardown_close_is_never_recorded_as_human(monkeypatch, verified):
+    """Rehearsal 5 (2026-12-19, 2bcb326e): the bench closed its trial's incident
+    through mark-resolved under its operator login, and the timeline said
+    "Marked resolved by a human ... operator@example.com closed this incident"."""
+    from sre_agent import approval_flow
+
+    events = _resolution_harness(monkeypatch)
+
+    await approval_flow.fire_resolution_side_effects(
+        _ResolvedIncident(),
+        str(uuid.uuid4()),
+        str(uuid.uuid4()),
+        actor="operator@example.com",
+        resolution=approval_flow.HARNESS_TEARDOWN_RESOLUTION,
+        fix_verified=verified,
+    )
+
+    event = events[0]
+    assert event["title"] == "Closed by the benchmark harness"
+    assert "human" not in event["title"].lower()
+    assert event["speaker_role"] == "system"
+    assert "No human checked it." in event["content"]
+    assert "operator@example.com" in event["content"]
+    assert ("already verified its fix" in event["content"]) is verified
+    assert event["payload"]["resolution"] == "harness_teardown"
+    assert event["payload"]["fix_verified"] is verified
+
+
+def test_mark_resolved_defaults_to_a_human_and_accepts_only_known_closers():
+    from pydantic import ValidationError
+
+    from backend import schemas
+
+    assert schemas.MarkResolvedRequest().closed_by == "human"
+    assert (
+        schemas.MarkResolvedRequest(closed_by="harness_teardown").closed_by
+        == "harness_teardown"
+    )
+    with pytest.raises(ValidationError):
+        schemas.MarkResolvedRequest(closed_by="agent")

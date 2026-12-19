@@ -400,3 +400,125 @@ def test_human_approval_runs_are_their_own_arm(runner, monkeypatch):
     monkeypatch.setattr(runner, "AWAIT_HUMAN_APPROVAL", True)
 
     assert runner._confidence_fingerprint() != unattended
+
+
+# ------------------------------------------- rehearsal 5: the blind oracle
+
+def test_the_oracle_keeps_observing_while_an_approval_runs(runner, monkeypatch):
+    """POST /approve returns only when the remediation and its verification are
+    done. Awaited inline it stopped the poll loop: rehearsal 5 (2026-12-19,
+    2bcb326e) took no oracle reading from 22:54:06 to 22:59:27, so recovery was
+    credited after the gap instead of when it happened. Real sleeps here, at a
+    tiny poll interval, so the approval and the loop genuinely interleave."""
+    tracker = _tracker(runner, _probe(runner, require_failure_observation=True))
+    observed: list[float] = []
+    approval_window: dict = {}
+    remediated = asyncio.Event()
+
+    async def fake_observe(_client, _oracle, trk, *, baseline=False):
+        # Failing until the remediation lands, healthy after it.
+        value = 0.0 if remediated.is_set() else 0.6
+        observed.append(value)
+        trk.observe(value)
+
+    async def fake_fetch(_client, _jwt, incident_id, _creds):
+        status = "awaiting_approval" if len(observed) < 3 else "remediation_in_progress"
+        return {"id": incident_id, "status": status}
+
+    async def slow_grant(_client, _jwt, _incident_id, _creds, granted):
+        approval_window["start"] = len(observed)
+        await asyncio.sleep(0.01)
+        remediated.set()  # the rollback ran; verification takes much longer
+        await asyncio.sleep(0.3)
+        approval_window["end"] = len(observed)
+        approval_window["recovered_before_return"] = tracker.recovered_at is not None
+        granted.add("hash-1")
+        return True
+
+    monkeypatch.setattr(runner, "_observe_oracle", fake_observe)
+    monkeypatch.setattr(runner, "_fetch_incident", fake_fetch)
+    monkeypatch.setattr(runner, "_grant_pending_approval", slow_grant)
+    monkeypatch.setattr(runner, "POLL_INTERVAL_SEC", 0.005)
+    monkeypatch.setattr(runner, "TIMEOUT_SEC", 5)
+    monkeypatch.setattr(runner, "AUTO_APPROVE", True)
+    monkeypatch.setattr(runner, "AUTO_APPROVE_LIMIT", 1)
+
+    _latest, approvals = asyncio.run(
+        runner._wait_for_recovery(
+            _FakeClient(),
+            _FakeToken(),
+            {"id": "inc-1", "status": "open"},
+            object(),
+            tracker,
+            _Creds(),
+        )
+    )
+
+    assert tracker.failure_observed
+    # Readings continued during the approval, and recovery was credited from
+    # them, before the approval call returned.
+    assert approval_window["end"] - approval_window["start"] >= 2
+    assert approval_window["recovered_before_return"] is True
+    # The loop waited for the approved run to finish, and counted it once.
+    assert approvals == 1
+
+
+def test_an_approval_in_flight_is_never_started_twice(runner, monkeypatch):
+    tracker = _tracker(runner, _probe(runner, require_failure_observation=True))
+    grants: list[int] = []
+
+    async def fake_observe(_client, _oracle, trk, *, baseline=False):
+        trk.observe(0.6)
+
+    async def fake_fetch(_client, _jwt, incident_id, _creds):
+        return {"id": incident_id, "status": "awaiting_approval"}
+
+    async def slow_grant(_client, _jwt, _incident_id, _creds, granted):
+        grants.append(1)
+        await asyncio.sleep(0.1)
+        granted.add(f"hash-{len(grants)}")
+        return True
+
+    monkeypatch.setattr(runner, "_observe_oracle", fake_observe)
+    monkeypatch.setattr(runner, "_fetch_incident", fake_fetch)
+    monkeypatch.setattr(runner, "_grant_pending_approval", slow_grant)
+    monkeypatch.setattr(runner, "POLL_INTERVAL_SEC", 0.005)
+    monkeypatch.setattr(runner, "TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(runner, "AUTO_APPROVE", True)
+    monkeypatch.setattr(runner, "AUTO_APPROVE_LIMIT", 5)
+
+    _latest, approvals = asyncio.run(
+        runner._wait_for_recovery(
+            _FakeClient(),
+            _FakeToken(),
+            {"id": "inc-1", "status": "open"},
+            object(),
+            tracker,
+            _Creds(),
+        )
+    )
+
+    # The loop timed out while the one approval was still running; it neither
+    # started a second nor left the first behind.
+    assert grants == [1]
+    assert approvals == 1
+
+
+def test_teardown_says_the_harness_is_closing(runner):
+    """Rehearsal 5 (2026-12-19, 2bcb326e): the close was recorded as "Marked
+    resolved by a human". The harness now says it is the closer."""
+    sent: list = []
+
+    class _Client(_FakeClient):
+        async def post(self, url, **kwargs):
+            sent.append(kwargs.get("json"))
+            return await super().post(url, **kwargs)
+
+    client = _Client(
+        gets={"/incidents": _FakeResponse([{"id": "inc-1", "status": "pending_acknowledgment"}])},
+        posts={"/mark-resolved": _FakeResponse({})},
+    )
+    notes = _release(runner, client)
+
+    assert sent == [{"closed_by": "harness_teardown"}]
+    assert "closed incident" in notes[0]
