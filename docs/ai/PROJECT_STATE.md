@@ -86,17 +86,18 @@ Standing rule: batch every open fix, verify offline, then spend.
 - `promtool test rules infra/observability/sentinel-slo-rules.test.yaml`:
   promtool 3.5.0 → SUCCESS, 7 cases; 3 seeded rule mutants all caught.
 - `tests/test_release_delivery.py` → 53 passed (fake GHCR, gh, docker).
+  Live: `release.py resolve a7c5d5a…` → 10 images verified anonymously; gh
+  refuses a wrong commit.
 - `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build`.
 
 ## Known blockers or risks
 - Budget: no paid run without explicit approval; price first. ≈$16.60 spent.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
-  Catalog and price overlay refresh due by 2027-01-17.
+  Refresh catalog and prices by 2027-01-17.
 - Spend rails are untested live (need Redis in API and worker).
 - Rollback is untested against a real apiserver; a stale executor image
   blocks it, so deploy a current release first.
-- No Codespace: create one, then `deploy_release.sh <commit>`. GHCR packages
-  may need making public once.
+- No Codespace: create one, then `deploy_release.sh <commit>`.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
 
 ## Next bounded task
