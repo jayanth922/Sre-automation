@@ -9,10 +9,8 @@ control writes, approvals, status transitions and operator-facing claims.
 ## Current milestone
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
-images are done (pushed stack). 4 Act 1 rehearsal: rehearsals 4 (`ad53779`)
-and 5 (`e5eecf2`) recovered. Open: 7 judge calibration, replay evals gating
-CI, and paid run 6 of `853d473` (rehearsal 5's three free bugs fixed,
-deployed, checked live at $0).
+images are done (pushed stack). 4 Act 1 rehearsal: rehearsals 4, 5 and 6
+recovered. Open: 7 judge calibration, replay evals gating CI.
 Rule: batch every open fix, verify offline, then spend.
 
 ## Current architecture and invariants
@@ -46,13 +44,13 @@ Rule: batch every open fix, verify offline, then spend.
 - **`8518aeb` fixes 3 repeated diagnosis mistakes**: Loki
   `first_match_in_window` (onset); `get_golden_signals` saturation fallbacks
   and `no_data` marking; `get_alert_rule` (threshold). Prompt hashes changed.
-- **Rehearsal 5, 2026-12-19 (`e5eecf2`): VERIFIED_RECOVERED.** Incident
-  `2bcb326e`: MTTR 1200 s, $1.461 (day ledger +$1.618, now $6.76 of $20),
-  manifest comparable, 10 images pinned by digest, spend HALTED at exit, no
-  aftermath incidents. App status pending_acknowledgment (by design), then
-  the bench closed it. Harness approval, n=1. All three `8518aeb` fixes
-  worked live, but one lane hit its 120 s limit and its digest lost the
-  measured saturation.
+- **Rehearsal 5 (`e5eecf2`): VERIFIED_RECOVERED**, `2bcb326e`, MTTR
+  1200 s (inflated), $1.461. A lane hit its 120 s limit and lost saturation.
+- **Rehearsal 6, 2026-12-19 (`853d473`): VERIFIED_RECOVERED.** Incident
+  `0cfa5abd`: MTTR 893 s, $1.551 (day $8.31 of $20), manifest comparable,
+  10 images pinned, spend HALTED at exit, no aftermath. Saturation measured
+  and stated right (round 2; round 1 skipped `get_golden_signals`). Close
+  recorded as "Closed by the benchmark harness". No lane hit its limit.
 - **`f9329dc` fixes rehearsal 5's three free bugs** (deployed in `853d473`):
   (1) `get_golden_signals` leads with a `summary` key naming every reading,
   and a digest cut says it is a cut, not absence. (2) The bench approval
@@ -69,7 +67,8 @@ Rule: batch every open fix, verify offline, then spend.
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
   memory, indexed runbook): back up and clear, with approval, after each run
   (rehearsal 4's: main checkout `reports/learned-backup-20261219-rehearsal4/`).
-  Rehearsal 5's: `reports/learned-backup-20261219-rehearsal5/`.
+  Rehearsal 5's: `reports/learned-backup-20261219-rehearsal5/`. Rehearsal
+  6's are not cleared yet.
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
   gate needs 2 people (not `ai-`) on ≥20 real cases.
@@ -89,7 +88,7 @@ Rule: batch every open fix, verify offline, then spend.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$23.37 spent.
+- No paid run without pricing and approval. ≈$24.92 spent.
 - Known gap: the ApprovalRequest row has no harness marker (the trial
   record says `harness_approved`).
 - Evaluate Haiku 5.5 for FAST; refresh catalog and prices by 2027-01-17.
@@ -100,6 +99,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Paid run 6 of `853d473` (≈$1.0–1.7; caps $3 incident, $20 day): the
-   user approves `cs_launch.sh`; then read results, clear learned items.
+1. With approval: back up and clear rehearsal 6's learned items.
+   Candidate: metrics specialist calls `get_golden_signals` first (saves a
+   round; changes prompt hashes).
 2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
