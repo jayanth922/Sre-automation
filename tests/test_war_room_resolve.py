@@ -90,6 +90,25 @@ def test_an_admin_can_close_an_incident_the_agent_only_escalated(monkeypatch):
     assert "sre@example.com" in posted[0]
 
 
+def test_closing_a_verified_fix_is_not_called_unverified(monkeypatch):
+    async def marker(**kwargs):
+        return SimpleNamespace(id="inc-1")
+
+    authorized = {
+        "ok": True,
+        "incident": SimpleNamespace(
+            cluster_id="cluster-1",
+            status=SimpleNamespace(value="pending_acknowledgment"),
+        ),
+        "cluster": SimpleNamespace(org_id="org-1"),
+        "approver": SimpleNamespace(email="sre@example.com"),
+    }
+    _result, posted = _route(monkeypatch, authorized, marker)
+
+    assert "did not verify" not in posted[0]
+    assert "already verified its fix" in posted[0]
+
+
 def test_a_non_admin_is_refused_and_nothing_is_resolved(monkeypatch):
     async def marker(**kwargs):  # pragma: no cover - must never run
         raise AssertionError("a refused replier must not resolve the incident")

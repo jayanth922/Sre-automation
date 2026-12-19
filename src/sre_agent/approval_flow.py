@@ -434,6 +434,7 @@ def resume_remediation_config(
     action_hash: str,
     state_values: Any = None,
     org_langfuse: Optional[Dict[str, Optional[str]]] = None,
+    trigger: str = "slack-approval",
 ) -> Optional[Dict[str, Any]]:
     """The run config that resumes an approved plan on its checkpointed thread.
 
@@ -447,6 +448,10 @@ def resume_remediation_config(
     when a root trace is present. Without it the resumed half of the run -- the
     half that writes to the cluster -- accounted every model call as incomplete
     and recorded none of its model or tool spans.
+
+    Both approval surfaces build their config here, told apart only by
+    ``trigger``. The dashboard used to build its own without the identity, so a
+    run approved there left the resumed half out of its cost and evidence.
     """
     from sre_agent import tracing
     from sre_agent.checkpointer import thread_config
@@ -465,7 +470,7 @@ def resume_remediation_config(
                 context=context,
                 session_id=str(incident_id),
                 user_id=str(approver_user_id),
-                trigger="slack-approval",
+                trigger=trigger,
                 metadata={
                     **identity,
                     "incident_id": str(incident_id),
@@ -847,6 +852,7 @@ async def fire_resolution_side_effects(
     *,
     actor: Optional[str] = None,
     resolution: str = "mark_resolved",
+    fix_verified: bool = False,
 ) -> None:
     """Human resolution: stop investigation, record it, close communications.
 
@@ -927,6 +933,14 @@ async def fire_resolution_side_effects(
     if resolution == "acknowledged":
         title = "Verified fix acknowledged"
         content = f"{who} confirmed the agent's verified fix actually worked."
+    elif fix_verified:
+        # Closed by hand while the agent's own verified fix was waiting to be
+        # acknowledged: a human close, but not one without a verified fix.
+        title = "Marked resolved by a human"
+        content = (
+            f"{who} closed this incident. The agent had already verified its fix "
+            "and was waiting for someone to acknowledge it."
+        )
     else:
         title = "Marked resolved by a human"
         content = (
@@ -946,6 +960,7 @@ async def fire_resolution_side_effects(
         content,
         payload={
             "resolution": resolution,
+            "fix_verified": fix_verified or resolution == "acknowledged",
             "actor": actor,
             "cancelled_jobs": [str(job_id) for job_id in cancelled],
         },
@@ -1177,7 +1192,8 @@ async def mark_incident_resolved_by_human(
     now = utc_now()
 
     async with database.AsyncSessionLocal() as db:
-        incident = await db.get(models.Incident, incident_uuid)
+        # Locked, so the status read here is the one this close replaces.
+        incident = await db.get(models.Incident, incident_uuid, with_for_update=True)
         if incident is None or str(incident.cluster_id) != str(cluster_uuid):
             return None
         cluster = await db.get(models.Cluster, cluster_uuid)
@@ -1185,6 +1201,7 @@ async def mark_incident_resolved_by_human(
             return None
         if incident.status == models.IncidentStatus.RESOLVED:
             return incident
+        fix_verified = incident.status == models.IncidentStatus.PENDING_ACKNOWLEDGMENT
 
         cas = await db.execute(
             update(models.Incident)
@@ -1203,7 +1220,7 @@ async def mark_incident_resolved_by_human(
         await db.refresh(incident)
 
     await fire_resolution_side_effects(
-        incident, organization_id, cluster_id, actor=actor
+        incident, organization_id, cluster_id, actor=actor, fix_verified=fix_verified
     )
     return incident
 

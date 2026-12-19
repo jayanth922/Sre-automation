@@ -21,9 +21,11 @@ from sre_agent.approval_flow import (
     ApprovalValidationError,
     compute_action_hash,
     current_approval_interrupt,
+    record_resumed_run,
+    resume_remediation_config,
     validate_pending_approval,
 )
-from sre_agent.checkpointer import durable_checkpointer_configured, thread_config
+from sre_agent.checkpointer import durable_checkpointer_configured
 from sre_agent.narration_grounding import ground_narration
 # agent_graph will be imported lazily to avoid circular dependency
 
@@ -977,29 +979,21 @@ async def approve_incident_action(
     from sre_agent import tracing
 
     org_langfuse = runtime.context.org_langfuse_credentials()
-    # Same Langfuse session as the investigation that produced this plan (the
-    # incident id), so the tracing UI shows the whole human-in-the-loop
-    # workflow in order. The trace name matches the Slack path's resume because
-    # it is the same operation — only the trigger tag differs, which is exactly
-    # the dimension you'd want to compare dashboard vs. Slack approvals on.
-    config = thread_config(
-        pending.thread_id,
-        {
-            "metadata": tracing.trace_attributes(
-                "resume-remediation",
-                context=runtime.context,
-                session_id=str(owned_incident.id),
-                user_id=str(user.id),
-                trigger="dashboard-approval",
-                metadata={
-                    "incident_id": str(owned_incident.id),
-                    "approval_request_id": str(pending.id),
-                    "action_hash": pending.action_hash,
-                },
-            ),
-        },
-        org_langfuse=org_langfuse,
-    )
+
+    def resume_config(state_values: Any = None) -> Optional[Dict[str, Any]]:
+        return resume_remediation_config(
+            thread_id=pending.thread_id,
+            context=runtime.context,
+            incident_id=owned_incident.id,
+            approver_user_id=user.id,
+            approval_request_id=pending.id,
+            action_hash=pending.action_hash,
+            state_values=state_values,
+            org_langfuse=org_langfuse,
+            trigger="dashboard-approval",
+        )
+
+    config = resume_config()
     configurable = (config or {}).get("configurable", {})
     if configurable.get("thread_id") != pending.thread_id:
         raise HTTPException(
@@ -1031,6 +1025,9 @@ async def approve_incident_action(
             status_code=409,
             detail="Approval does not match the current graph interrupt",
         )
+    # Remediate under the run identity the plan was proposed under.
+    paused_state = snapshot.values
+    config = resume_config(paused_state)
 
     cas = await db.execute(
         update(models.ApprovalRequest)
@@ -1083,7 +1080,16 @@ async def approve_incident_action(
                     }
                 )
     except Exception as exc:
+        await record_resumed_run(
+            paused_state,
+            approval_request_id=str(pending.id),
+            status="error",
+            error_type=type(exc).__name__,
+        )
         raise HTTPException(status_code=500, detail="Approved action failed to resume") from exc
+    await record_resumed_run(
+        paused_state, approval_request_id=str(pending.id), status="success"
+    )
 
     if isinstance(output, dict):
         from sre_agent.incident_status import (

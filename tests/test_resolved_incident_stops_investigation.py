@@ -898,6 +898,90 @@ async def test_an_acknowledged_fix_is_not_recorded_as_a_manual_close(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_closing_a_verified_fix_by_hand_does_not_deny_the_verification(monkeypatch):
+    from sre_agent import approval_flow
+
+    events = _resolution_harness(monkeypatch)
+
+    await approval_flow.fire_resolution_side_effects(
+        _ResolvedIncident(),
+        str(uuid.uuid4()),
+        str(uuid.uuid4()),
+        actor="oncall@meridian.test",
+        fix_verified=True,
+    )
+
+    event = events[0]
+    assert event["title"] == "Marked resolved by a human"
+    assert "did not verify" not in event["content"]
+    assert "already verified its fix" in event["content"]
+    assert event["payload"]["resolution"] == "mark_resolved"
+    assert event["payload"]["fix_verified"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, verified",
+    [("PENDING_ACKNOWLEDGMENT", True), ("INVESTIGATED", False)],
+)
+async def test_a_hand_close_reads_whether_the_fix_was_verified_before_closing(
+    monkeypatch, status, verified
+):
+    from types import SimpleNamespace
+
+    from backend import database, models
+    from sre_agent import approval_flow
+
+    incident = SimpleNamespace(
+        id=uuid.uuid4(),
+        cluster_id=uuid.uuid4(),
+        status=getattr(models.IncidentStatus, status),
+    )
+    cluster = SimpleNamespace(org_id=uuid.uuid4())
+    passed = {}
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def get(self, model, _key, **_kw):
+            return incident if model is models.Incident else cluster
+
+        async def execute(self, _statement):
+            # The close lands on the same row the status was read from.
+            incident.status = models.IncidentStatus.RESOLVED
+            return SimpleNamespace(rowcount=1)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+        async def refresh(self, _row):
+            return None
+
+    async def side_effects(*_args, **kwargs):
+        passed.update(kwargs)
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(approval_flow, "fire_resolution_side_effects", side_effects)
+
+    closed = await approval_flow.mark_incident_resolved_by_human(
+        incident_id=str(incident.id),
+        organization_id=str(cluster.org_id),
+        cluster_id=str(incident.cluster_id),
+        actor="oncall@meridian.test",
+    )
+
+    assert closed is incident
+    assert passed["fix_verified"] is verified
+
+
+@pytest.mark.asyncio
 async def test_an_anonymous_resolve_still_records_that_a_human_did_it(monkeypatch):
     """The actor is optional: an older caller, or a Slack identity that could
     not be resolved to an account. "A human did this" is still the fact the
