@@ -64,7 +64,7 @@ Standing rule: batch every open fix, verify offline, then spend.
   eval bundle (≥80 pairs, paid). By design.
 - Judge calibration (step 7): the 25-case set is lost. Rebuilt 2026-12-19 in
   the main checkout's `reports/judge-calibration-20261219/` (untracked; blind
-  key and private maps 0600; mirror on the Codespace): 2 real cases, 7
+  key and private maps 0600, the only copy): 2 real cases, 7
   perturbed, `label-sheet.html` for labelling. The gate needs 2 independent
   labellers on ≥20 real cases and kappa ≥0.6.
 
