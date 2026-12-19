@@ -67,8 +67,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
   memory, indexed runbook): back up and clear, with approval, after each run
   (rehearsal 4's: main checkout `reports/learned-backup-20261219-rehearsal4/`).
-  Rehearsal 5's: `reports/learned-backup-20261219-rehearsal5/`. Rehearsal
-  6's are not cleared yet.
+  Rehearsals 5 and 6: `reports/learned-backup-20261219-rehearsal{5,6}/`.
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
   gate needs 2 people (not `ai-`) on ≥20 real cases.
@@ -99,7 +98,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: back up and clear rehearsal 6's learned items.
-   Candidate: metrics specialist calls `get_golden_signals` first (saves a
-   round; changes prompt hashes).
+1. Candidate fix: metrics specialist calls `get_golden_signals` first
+   (saves a round; changes prompt hashes). Batch with the next fixes.
 2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
