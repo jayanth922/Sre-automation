@@ -26,6 +26,7 @@ from payload import (
     shape_commit_summary,
     shape_pull_request,
 )
+from repo_access import RepositoryResolver, RepositoryUnavailable
 
 # Configure logging
 logging.basicConfig(
@@ -47,11 +48,11 @@ def initialize_github_client():
     github_repo_name = os.getenv("GITHUB_REPO")  # Format: "owner/repo"
 
     if not github_token:
-        logger.warning("⚠️ GITHUB_TOKEN not set, server will not function")
+        logger.warning("GITHUB_TOKEN not set: only repositories a cluster relays can be read")
         return
 
     if not github_repo_name:
-        logger.warning("⚠️ GITHUB_REPO not set, server will not function")
+        logger.warning("GITHUB_REPO not set: only repositories a cluster relays can be read")
         return
 
     try:
@@ -77,48 +78,40 @@ try:
     initialize_github_client()
 except Exception as e:
     logger.warning(f"⚠️ GitHub client initialization failed: {e}")
-    logger.warning("⚠️ Server will start but tools will fail until GITHUB_TOKEN and GITHUB_REPO are set")
+    logger.warning("⚠️ No static repository: only repositories a cluster relays can be read")
 
-# Bounded cache of relayed (token, repo) -> Repository, so a multi-tenant
-# control plane relaying different clusters' credentials across requests
-# doesn't force a fresh GitHub API lookup on every tool call.
-_relay_repo_cache: Dict[tuple, Any] = {}
-_RELAY_REPO_CACHE_MAX = 8
+
+
+def _open_repo(token: Optional[str], repo_name: str) -> Any:
+    if token:
+        return Github(token).get_repo(repo_name)
+    # No retries: PyGithub's default waits for the rate limit to reset, which
+    # for anonymous reads is up to an hour inside one tool call.
+    return Github(retry=None).get_repo(repo_name)
+
+
+_repositories = RepositoryResolver(
+    open_repo=_open_repo,
+    static_repo=github_repo,
+    static_repo_name=os.getenv("GITHUB_REPO", ""),
+)
 
 
 def _active_repo():
-    """The repository to act against for the in-flight request.
+    """The repository the in-flight request may read, or RepositoryUnavailable.
 
-    Prefers a per-request relayed credential (one control plane managing
-    many Cluster rows) over this process's static single-tenant
-    GITHUB_TOKEN/GITHUB_REPO configuration, which remains the fallback for
-    a self-hosted deployment that never relays per-cluster credentials.
+    Prefers the per-request relayed repository (one control plane managing many
+    Cluster rows) over this process's static GITHUB_TOKEN/GITHUB_REPO, which
+    serves a self-hosted deployment that relays none. ``repo_access`` has the rules.
     """
     try:
         from relay_credentials import get_relay_credential
     except ImportError:
-        return github_repo
+        return _repositories.resolve(None, None)
 
-    token = get_relay_credential("github_token")
-    repo_name = get_relay_credential("github_repo")
-    if not token or not repo_name:
-        return github_repo
-
-    cache_key = (token, repo_name)
-    cached = _relay_repo_cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    try:
-        repo = Github(token).get_repo(repo_name)
-    except Exception as e:
-        logger.warning(f"relay: failed to resolve relayed repository {repo_name}: {e}")
-        return github_repo
-
-    if len(_relay_repo_cache) >= _RELAY_REPO_CACHE_MAX:
-        _relay_repo_cache.pop(next(iter(_relay_repo_cache)))
-    _relay_repo_cache[cache_key] = repo
-    return repo
+    return _repositories.resolve(
+        get_relay_credential("github_token"), get_relay_credential("github_repo")
+    )
 
 
 # Create FastMCP server
@@ -195,9 +188,10 @@ async def handle_list_commits(params: ListCommitsParams) -> str:
         params.limit,
     )
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
 
@@ -272,9 +266,10 @@ async def handle_get_commit(params: GetCommitParams) -> str:
     """Get commit details with diff."""
     logger.info(f"Getting commit: {params.sha}")
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
     try:
@@ -333,9 +328,10 @@ async def handle_list_pull_requests(params: ListPullRequestsParams) -> str:
     """List pull requests."""
     logger.info(f"Listing pull requests (state: {params.state}, limit: {params.limit})")
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
     try:
@@ -375,9 +371,10 @@ async def handle_get_pull_request(params: GetPullRequestParams) -> str:
     """Get pull request details."""
     logger.info(f"Getting pull request: #{params.pr_number}")
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
     try:
@@ -424,9 +421,10 @@ async def handle_list_repository_files(params: ListRepositoryFilesParams) -> str
         f"Listing repository files (path: {params.path!r}, recursive: {params.recursive}, limit: {params.limit})"
     )
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
 
@@ -475,9 +473,10 @@ async def handle_get_repository_file(params: GetRepositoryFileParams) -> str:
     """Read the contents of a single repository file."""
     logger.info(f"Reading repository file: {params.path}")
 
-    repo = _active_repo()
-    if not repo:
-        return "Error: GitHub client not initialized."
+    try:
+        repo = _active_repo()
+    except RepositoryUnavailable as e:
+        return f"Error: {e}"
 
     loop = asyncio.get_event_loop()
 

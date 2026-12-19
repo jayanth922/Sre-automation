@@ -35,8 +35,11 @@ These tests hold the failure to being a failure at each layer in turn.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import contextvars
 from operator import add
+from pathlib import Path
 from typing import Annotated, TypedDict
 from unittest.mock import patch
 
@@ -44,6 +47,7 @@ import pytest
 import tenacity
 
 from sre_agent import mcp_tool_wrapper as w
+from sre_agent.audit_context import set_audit_context
 from sre_agent.mcp_tool_wrapper import (
     ToolError,
     ToolExecutionError,
@@ -551,3 +555,130 @@ async def test_the_async_path_reads_it_too():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ── the same failure, sent as plain text ─────────────────────────────────────
+# GitHub, Kubernetes and Prometheus answer most failures with "Error ...: why"
+# rather than JSON. Until 2026-12 only the JSON form was read, so a paid run
+# recorded six dead GitHub calls as six successes.
+EDGE_SERVERS = Path(__file__).resolve().parents[1] / "services/edge_mcp_servers/mcp_servers"
+
+
+def _returned_error_texts() -> list[tuple[str, str]]:
+    """Every "Error ..." text an edge server can return, placeholders filled in."""
+    found = []
+    for path in sorted(EDGE_SERVERS.glob("*/server.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Return) or node.value is None:
+                continue
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                text = value.value
+            elif isinstance(value, ast.JoinedStr):
+                text = "".join(
+                    part.value if isinstance(part, ast.Constant) else "boom"
+                    for part in value.values
+                )
+            else:
+                continue
+            if text.startswith("Error"):
+                found.append((f"{path.parent.name}:{node.lineno}", text))
+    return found
+
+
+def test_every_error_text_our_servers_return_is_read_as_a_failure():
+    """The guard against a new server error wording nobody taught the wrapper."""
+    texts = _returned_error_texts()
+    assert len(texts) > 40, "the scan no longer finds the servers' error returns"
+
+    about_the_request = {
+        where: text
+        for where, text in texts
+        if w.server_reported_failure([{"type": "text", "text": text}]) is None
+    }
+
+    assert sorted(about_the_request.values()) == [
+        "Error decoding repository file: boom",
+        "Error listing commits: invalid since/until (boom)",
+        "Error: container 'boom' not found in deployment 'boom'",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Error: GitHub client not initialized.",
+        "Error: Kubernetes client not initialized. Cluster might be unreachable.",
+        "Error listing pods: (403)\nReason: Forbidden\nHTTP response body: {}",
+        'Error listing commits: Bad credentials: 401 {"message": "Bad credentials"}',
+        'Error getting commit: 403 {"message": "API rate limit exceeded"}',
+        "Error getting commit: This endpoint is temporarily being throttled. See "
+        'https://docs.github.com/en/terms: 429 {"message": "throttled"}',
+        "Error querying metric: Prometheus returned HTTP 503 (server-side issue). "
+        "query=up; body=HTTP 400",
+        "Error getting node status: HTTPSConnectionPool(host='10.0.0.1', port=443): "
+        "Max retries exceeded",
+        "Error listing events: HTTPSConnectionPool(host='10.0.0.1', port=404): refused",
+    ],
+)
+def test_an_outage_sent_as_text_is_a_failure(text):
+    assert w.server_reported_failure([{"type": "text", "text": text}]) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Error getting deployment status: (404)\nReason: Not Found",
+        "Error reading pod logs: (400)\nReason: Bad Request",
+        'Error getting commit: 404 {"message": "Not Found"}',
+        'Error reading repository file: Not Found: 404 {"message": "Not Found"}',
+        'Error getting commit: No commit found for SHA: 0000: 422 {"message": "No commit"}',
+        "Error querying metric: query was rejected by Prometheus (HTTP 400). "
+        "The PromQL is likely malformed. query=rate(; body=parse error",
+    ],
+)
+def test_an_answer_about_the_request_stays_readable_and_is_not_retried(text):
+    """ "No such deployment" is a finding. Retrying it or counting it toward the
+    breaker would take a working tool away from the rest of the run."""
+    tool = PayloadFailingTool(text)
+
+    assert wrap_tool_with_retry(tool, max_attempts=3).invoke({}) == text
+    assert tool.calls == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"pods": [], "note": "Error: none"}', "Errors are down 20%", "no Error: here", ""],
+)
+def test_ordinary_text_is_not_a_failure(text):
+    assert w.server_reported_failure(text) is None
+
+
+def test_a_text_failure_reaches_the_breaker_and_the_audit_row(audit):
+    tool = PayloadFailingTool("Error: GitHub client not initialized.", name="list_commits")
+    wrapped = wrap_all_tools_with_retry([tool])[0]
+
+    with pytest.raises(ToolExecutionError, match="not initialized"):
+        wrapped.invoke({})
+
+    assert tool.calls == 3
+    assert _statuses(audit) == ["PENDING", "FAILURE"]
+    assert w._CIRCUIT_BREAKER_STATE["failures"]["list_commits"] == 1
+
+
+def test_one_clusters_outage_does_not_open_the_breaker_for_another(audit):
+    """Tenants share the process and the tool names, not the outage."""
+
+    def call(cluster: str, tool):
+        set_audit_context(cluster_id=cluster)
+        return wrap_all_tools_with_retry([tool])[0].invoke({})
+
+    def scenario():
+        for _ in range(w.CIRCUIT_BREAKER_THRESHOLD):
+            with pytest.raises(ToolExecutionError):
+                call("cluster-a", DeadTool("get_pod_status"))
+        with pytest.raises(Exception, match="Circuit Breaker OPEN"):
+            call("cluster-a", FlakyTool(0, name="get_pod_status"))
+        assert call("cluster-b", FlakyTool(0, name="get_pod_status")) == {"series": [1]}
+
+    contextvars.copy_context().run(scenario)

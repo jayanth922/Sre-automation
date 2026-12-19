@@ -9,7 +9,7 @@ a tenant who configured one correctly, green for a tenant who configured
 nothing on a host that happens to export the variable.
 """
 
-from sre_agent.api.v1.services import _github_token
+from sre_agent.api.v1.services import _github_token, _github_verdict
 
 
 class _Cluster:
@@ -41,3 +41,22 @@ def test_a_row_without_the_attribute_does_not_raise(monkeypatch):
         pass
 
     assert _github_token(_Bare()) is None
+
+
+def test_a_public_repo_with_no_token_is_not_reported_as_a_working_token():
+    """The check said "Repo accessible." with nothing saved, while every one of
+    the agent's GitHub calls failed."""
+    healthy, detail = _github_verdict(200, saved_token=False, host_token=False)
+    assert healthy
+    assert "without a token" in detail and "60 requests an hour" in detail
+
+    assert _github_verdict(200, saved_token=True, host_token=True) == (True, "Repo accessible.")
+    assert "None is saved for this cluster" in _github_verdict(
+        200, saved_token=False, host_token=True
+    )[1]
+
+
+def test_a_missing_repo_without_a_token_might_just_be_private():
+    healthy, detail = _github_verdict(404, saved_token=False, host_token=False)
+    assert not healthy
+    assert "private" in detail

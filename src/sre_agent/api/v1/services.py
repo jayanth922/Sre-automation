@@ -38,6 +38,32 @@ def _github_token(cluster: Any) -> Optional[str]:
     return getattr(cluster, "github_token", None) or os.getenv("GITHUB_TOKEN")
 
 
+def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) -> tuple[bool, str]:
+    """(healthy, detail) for a repository probe, naming the credential it used.
+
+    "Repo accessible." was the answer for a public repository with no token
+    saved at all, while the agent's GitHub tools were failing on every call.
+    """
+    if status_code == 200:
+        if saved_token:
+            return True, "Repo accessible."
+        if host_token:
+            return True, "Repo accessible with this server's own token. None is saved for this cluster."
+        return True, (
+            "Public repo, read without a token, so GitHub allows about 60 requests an hour. "
+            "Save a token to lift that."
+        )
+    if status_code in (401, 403):
+        if saved_token or host_token:
+            return False, "Token missing or invalid."
+        return False, "GitHub refused a read without a token. Save a token for this cluster."
+    if status_code == 404:
+        if saved_token or host_token:
+            return False, "Repo not found — check the name or the token's scope."
+        return False, "Repo not found — check the name, or save a token if the repo is private."
+    return False, f"Responded {status_code}."
+
+
 async def _query_scalar(client: httpx.AsyncClient, base: str, promql: str) -> Optional[float]:
     try:
         resp = await client.get(f"{base}/api/v1/query", params={"query": promql})
@@ -208,13 +234,12 @@ async def get_cluster_connections(
         headers = {"Authorization": f"Bearer {gh_token}"} if gh_token else {}
         try:
             r = await client.get(f"https://api.github.com/repos/{repo}", headers=headers)
-            if r.status_code == 200:
-                return _row("GitHub", True, True, "Repo accessible.")
-            if r.status_code in (401, 403):
-                return _row("GitHub", True, False, "Token missing or invalid.")
-            if r.status_code == 404:
-                return _row("GitHub", True, False, "Repo not found — check the name or the token's scope.")
-            return _row("GitHub", True, False, f"Responded {r.status_code}.")
+            healthy, detail = _github_verdict(
+                r.status_code,
+                saved_token=bool(getattr(cluster, "github_token", None)),
+                host_token=bool(gh_token),
+            )
+            return _row("GitHub", True, healthy, detail)
         except Exception as e:
             return _row("GitHub", True, False, f"Unreachable: {type(e).__name__}.")
 

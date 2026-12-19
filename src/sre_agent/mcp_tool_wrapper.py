@@ -19,6 +19,7 @@ import functools
 import json
 import logging
 import os
+import re
 from collections.abc import Mapping
 from typing import Any, Callable, Optional
 from datetime import datetime, timezone
@@ -216,20 +217,25 @@ class MCPServerReportedFailure(RuntimeError):
     """
 
 
-def _result_payload(result: Any) -> Optional[Mapping[str, Any]]:
-    """Unwrap an MCP tool result to the JSON object the server sent, if any.
+def _result_text(result: Any) -> Any:
+    """Unwrap an MCP tool result to the text the server sent.
 
     Adapter results arrive as content blocks -- `[{"type": "text", "text":
-    "<json>"}]` -- not as the dict the server wrote; the same unwrap
-    `nl_query._parsed_tool_result` needs. Anything that is not a JSON object
-    cannot be a failure report, so it is left alone rather than guessed at.
+    "<json>"}]` -- not as what the server wrote; the same unwrap
+    `nl_query._parsed_tool_result` needs.
     """
     if isinstance(result, (list, tuple)) and result:
         first = result[0]
         if isinstance(first, Mapping) and "text" in first:
-            result = first["text"]
-        elif hasattr(first, "text"):
-            result = first.text
+            return first["text"]
+        if hasattr(first, "text"):
+            return first.text
+    return result
+
+
+def _result_payload(result: Any) -> Optional[Mapping[str, Any]]:
+    """The JSON object the server sent, if it sent one."""
+    result = _result_text(result)
     if isinstance(result, str):
         text = result.strip()
         if not text.startswith("{"):
@@ -241,12 +247,59 @@ def _result_payload(result: Any) -> Optional[Mapping[str, Any]]:
     return result if isinstance(result, Mapping) else None
 
 
+# How our own servers word a failure they return as plain text rather than JSON:
+# "Error: <why>" or "Error getting|listing|querying|reading <what>: <why>".
+# `decoding` is absent on purpose -- "Error decoding repository file" means the
+# file is binary, which is an answer about the file.
+_ERROR_TEXT = re.compile(
+    r"Error(?:| (?:getting|listing|querying|reading) [^:\n]{1,80}): (?P<why>.+)",
+    re.DOTALL,
+)
+
+# The status an error text carries, in the forms our clients actually write it:
+# "(404)\nReason: ..." (kubernetes), "404 {...}" / "Not Found: 404 {...}"
+# (PyGithub), "... (HTTP 400)" / "HTTP 503" (Prometheus). Never any bare
+# three-digit number: "host='10.0.0.1', port=443" is an outage.
+_ERROR_STATUS = re.compile(
+    r"\A\((?P<k8s>\d{3})\)|(?:\A|: )(?P<github>\d{3})(?= \{|\Z)"
+    r"|\bHTTP (?P<http>\d{3})\b"
+)
+
+# Statuses that say something about the request, not about the service. "No
+# such deployment" is a finding and a malformed query is the model's to fix;
+# retrying either returns the same answer, and counting it toward the breaker
+# would take a working tool away from the rest of the investigation.
+_REQUEST_STATUSES = frozenset({"400", "404", "409", "410", "422"})
+_REQUEST_MISTAKE = re.compile(r"invalid since/until|container '[^'\n]*' not found")
+
+
+def _text_failure(text: str) -> Optional[str]:
+    """The failure a plain-text server reply reports, or None when the reply
+    is data or is about the caller's own request."""
+    text = text.strip()
+    match = _ERROR_TEXT.match(text)
+    if match is None:
+        return None
+    why = match.group("why")
+    if _REQUEST_MISTAKE.match(why):
+        return None
+    status = _ERROR_STATUS.search(why)
+    if status and next(filter(None, status.groups())) in _REQUEST_STATUSES:
+        return None
+    return text
+
+
 def server_reported_failure(result: Any) -> Optional[str]:
     """The message an MCP server used to report its own failure, or None.
 
-    Deliberately narrow: a non-empty top-level `error` string, and nothing
-    else. Every failure branch in `services/edge_mcp_servers/` writes that key and no
-    success branch does.
+    Two forms, because our servers use two. Loki and the runbook server answer
+    with a non-empty top-level JSON `error` string. GitHub, Kubernetes and
+    Prometheus answer most failures with plain text: "Error: GitHub client not
+    initialized.", "Error listing pods: (403)...". Only the first was read
+    here until 2026-12, so a paid run recorded six dead GitHub calls as six
+    successes and an unreachable cluster would have read as a finding.
+    `test_tool_failure_contract.py` checks this against every error the servers
+    return.
 
     A top-level `status` is not read here, even though `executor_real` marks
     its failures with `"status": "ERROR"`. On a read tool a status field is
@@ -262,7 +315,8 @@ def server_reported_failure(result: Any) -> Optional[str]:
     """
     payload = _result_payload(result)
     if payload is None:
-        return None
+        text = _result_text(result)
+        return _text_failure(text) if isinstance(text, str) else None
     error = payload.get("error")
     if isinstance(error, str) and error.strip():
         return error.strip()
@@ -673,8 +727,20 @@ _CIRCUIT_BREAKER_STATE = {
 CIRCUIT_BREAKER_THRESHOLD = int(os.getenv("CIRCUIT_BREAKER_THRESHOLD", "5"))
 CIRCUIT_BREAKER_RECOVERY_TIME = int(os.getenv("CIRCUIT_BREAKER_RECOVERY_SECONDS", "60"))
 
+def _breaker_key(tool_name: str) -> str:
+    """The tool, as this cluster reaches it.
+
+    Every tenant's tools share these names and this process, so a breaker keyed
+    by name alone lets one cluster's dead API server or revoked token refuse
+    the same tool to every other cluster.
+    """
+    cluster_id = get_audit_context()[3]
+    return f"{cluster_id}:{tool_name}" if cluster_id else tool_name
+
+
 def check_circuit_breaker(tool_name: str) -> None:
     """Check if circuit breaker is open for tool."""
+    tool_name = _breaker_key(tool_name)
     if _CIRCUIT_BREAKER_STATE["is_open"].get(tool_name, False):
         last_fail = _CIRCUIT_BREAKER_STATE["last_failure"].get(tool_name)
         if last_fail:
@@ -689,6 +755,7 @@ def check_circuit_breaker(tool_name: str) -> None:
 
 def record_success(tool_name: str) -> None:
     """Reset failures on success."""
+    tool_name = _breaker_key(tool_name)
     if _CIRCUIT_BREAKER_STATE["failures"].get(tool_name, 0) > 0:
         logger.info(f"Circuit Breaker CLOSED for {tool_name} (Service recovered)")
         _CIRCUIT_BREAKER_STATE["failures"][tool_name] = 0
@@ -696,6 +763,7 @@ def record_success(tool_name: str) -> None:
 
 def record_failure(tool_name: str) -> None:
     """Record failure and potentially open circuit."""
+    tool_name = _breaker_key(tool_name)
     current = _CIRCUIT_BREAKER_STATE["failures"].get(tool_name, 0) + 1
     _CIRCUIT_BREAKER_STATE["failures"][tool_name] = current
     _CIRCUIT_BREAKER_STATE["last_failure"][tool_name] = datetime.now(timezone.utc)
