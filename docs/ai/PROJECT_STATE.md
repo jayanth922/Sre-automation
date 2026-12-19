@@ -57,10 +57,11 @@ Standing rule: batch every open fix, verify offline, then spend.
   syncs the checkout the benchmark runs from.
 
 ## Active problem
-- **Rehearsal 2 taught the agent its answer**: a Notion page
-  (`RB-AUTO-high_error_rate-checkout-service`), a skill, an incident memory and
-  an indexed runbook. Until removed (needs the user's OK), another run of this
-  scenario starts warm. `SENTINEL_ABLATION_ARM=full` freezes writes, not reads.
+- Every resolved run teaches the agent its answer (Notion `RB-AUTO-*` page,
+  skill, incident memory, indexed runbook). Rehearsal 2's were backed up to the
+  main checkout's `reports/learned-backup-20261219/` and deleted; repeat after
+  each run, or the next starts warm. `SENTINEL_ABLATION_ARM=full` freezes
+  writes, not reads.
 - No tool reads a deployment's revision history, so the reflector could not
   confirm the bad env var was new; that bought a $0.43 second round.
 - PR #62 (draft): the release-evaluation contract blocks by design; protected
@@ -97,8 +98,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`; no `git add -A`.
 
 ## Next bounded task
-1. User decides on the learned data. A paid run needs a price (≈$1.36) and a new
-   approval; watch spend past exit. Next batch: recommendations API returns
+1. A paid run needs a price (≈$1.36) and a new approval; watch spend past exit. Next batch: recommendations API returns
    `mttr_minutes` as text.
 2. Two labellers fill `label-sheet.html`; join and run `grader_calibration.py`.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
