@@ -26,8 +26,7 @@ Standing rule: batch every open fix, verify offline, then spend.
   the gateway's incident lock; an alert that clears then is evidence for
   verification, not an external close (`alert_resolution.py`).
 - `SCOPED_TIME_ARGUMENTS` (`namespace_scope.py`) marks the time arguments the
-  scope check needs as required in the model's tool schema; a test keeps them
-  in step.
+  scope check needs as required in the model's tool schema.
 - **Spend rails** (`spend_guard.py`): reserve the worst case against Redis
   ledgers ($3 incident, $20 day); Redis down → refuse. Kill switch:
   `uv run python -m sre_agent.spend_guard halt --reason R|resume|status`.
@@ -35,17 +34,17 @@ Standing rule: batch every open fix, verify offline, then spend.
   successor; cost is usage as billed.
 - Both approval surfaces resume through `resume_remediation_config` and
   `record_resumed_run`. Manifests record prices and image digests.
-- Checkpoints rebuild only `agent_state` models (`checkpointer.py`).
+- Checkpoints rebuild only `agent_state` models.
 - `infra/observability/` is generated from `self_slis.py` (`--check` in CI).
 - **Releases** (`docs/operations/releases.md`): only CI-built images by
   attested digest (`deploy_release.sh`); boot restarts the recorded release.
-- New artifact fields need a producer→consumer round-trip test.
-- `wrap_untrusted` cuts at 6,000 chars; pre-bounded text passes `max_len=None`.
+- New artifact fields need a round-trip test.
+- `wrap_untrusted` cuts at 6,000 chars (`max_len=None` skips).
 
 ## Completed or verified work
 - Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
-- Rehearsal 2 (`e034136`): RESOLVED, $1.357, first live bound write.
+- Rehearsal 2 (`e034136`): RESOLVED, $1.357.
 - Rehearsal 3 (`4408514`): UNRESOLVED, $1.478; its bugs fixed in `0b13dc3`.
 - **Rehearsal 4, 2026-12-19 (`ad53779`): RESOLVED.** Incident `24343f38`:
   oracle VERIFIED_RECOVERED, MTTR 968 s, $0.990 (34 calls), manifest
@@ -55,12 +54,10 @@ Standing rule: batch every open fix, verify offline, then spend.
   "Marked resolved by a human" row is the bench). The judge grade reads
   INCOMPLETE by design (no calibrated judge).
 - Rehearsal 4's free bugs, fixed in `712941a` (deployed, no paid run yet):
-  our own clear read as "cleared externally" (Slack said no write
-  would run); refused `get_metric`/`list_commits` calls without time cost
+  our own clear ran the external-clear side effects; refused `get_metric`/`list_commits` calls without time cost
   turns; refusals logged as "Real tool failure"; `affected_services` evidence
   recorded twice.
-- Gap: no tool reads rollout history.
-- Runbooks: 9 Notion pages. `cs_launch.sh --preflight` is the $0 check.
+- 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
 - `712941a` is deployed on Codespace `sentinel-rehearsal-r6479vgrgj6254pj`,
   spend HALTED. Deploy with `cs_sync_deploy.sh <sha>`: it also syncs the
   benchmark's checkout.
@@ -72,9 +69,11 @@ Standing rule: batch every open fix, verify offline, then spend.
   deleted. Clear them, with approval, after every run.
 - PR #62 (draft): the release-evaluation contract blocks by design (needs
   ≥80 paid eval pairs).
-- Judge calibration: 3 real cases with AI draft labels in the main checkout's
-  `reports/judge-calibration-20261219-3cases/`. The gate needs 2 people (not
-  `ai-`) on ≥20 real cases.
+- Judge calibration: 5 real cases in the main checkout's
+  `reports/judge-calibration-20261219-5cases/` (same blind key as the 3-case
+  set, ids kept). AI drafts for 3; `case-c771b724` (rehearsal 3) and
+  `case-48c32555` (rehearsal 4) unlabelled. The gate needs 2 people (not
+  `ai-`) on ≥20 real cases. Raw evidence: `reports/rehearsal-evidence-20261219/`.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -92,14 +91,17 @@ Standing rule: batch every open fix, verify offline, then spend.
 - CI: 2 checks fail by design (Quality gate, Release evaluation contract).
 
 ## Known blockers or risks
-- Budget: no paid run without explicit approval; price first. ≈$21.75 spent.
+- No paid run without pricing and approval. ≈$21.75 spent.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
 - The pasted Anthropic key needs rotating (Mac and Codespace `.env`).
 - Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
+- Gap: no tool reads rollout history.
 
 ## Next bounded task
 1. A further paid run is optional (≈$1–1.5, $3 cap) and needs new approval.
-2. Collect real cases for labelling.
+2. Draft `ai-` labels for the two new cases from `judge-view.jsonl` (each
+   ≈40k tokens: use a fresh session) into its `ai-labels-*.jsonl`. ≥15 more
+   real runs needed.
 Remote gh: `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
