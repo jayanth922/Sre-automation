@@ -48,10 +48,13 @@ Standing rule: batch every open fix, verify offline, then spend.
 - PRs #61 and #62 (draft, `action-preconditions` → `ci-images`): CI green
   except the release-evaluation gate (and the quality gate needing it),
   failing closed on protected paths until a paired eval bundle exists.
-- Codespace runs release `f10423f` (10 digests verified, runtime parity
-  passed) with `3f917c0`'s compose staged. Spend rails verified live: caps
-  $3/$20; a halt from the API is seen by the worker and Redis. No Anthropic
-  key yet (placeholder), so nothing can spend. No cluster yet.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` ready except the real
+  Anthropic key (Mac `.env` holds a placeholder): release `f10423f` verified,
+  k3s + Meridian healthy (error ratio 0), edge MCPs on the k3s kubeconfig,
+  spend rails live and **halted**, 0 incidents. $0 probes from the worker:
+  executor `get_rollout_state` reads revisions [2, 1] (a rollback after the
+  fault binds to 2); metrics and Loki MCPs see checkout. No Slack: a human
+  approves via `cs_approve.py` (same /status → /approve call).
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
 
 ## Relevant files
@@ -81,7 +84,12 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Budget: no paid run without explicit approval; price first. ≈$16.60 spent.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
-- Bound writes are untested against a real apiserver.
+- Bound writes: reads work live; writes untested.
+- Step-4 batch (free, found at $0): `crud.create_cluster` drops `environment`
+  and `approval_ttl_minutes`; `infra/local/start.sh` copies edge `.env`
+  (secrets) under the caller's umask (0666 on Codespaces); my setup left the
+  cluster without `llm_provider` and the executor allow-list empty (both now
+  set live: anthropic + router, `EXECUTOR_ALLOWED_NAMESPACES=meridian`).
 - Meridian master's checkout is broken (`4ed89b2`, `7a6e223`: ~35% hold 503s,
   `int(order_id[-1])` 500s). Baseline = master with both reverted, staged.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
@@ -90,16 +98,9 @@ Standing rule: batch every open fix, verify offline, then spend.
 Session task 2026-12-18 (user-approved steps): 1 PR ✅, 2 Codespace (in
 progress), 3 price + STOP for approval, 4 read results + one fix batch,
 5 lay out the 25 judge cases for labelling.
-Step 2 next: on Codespace `sentinel-rehearsal-r6479vgrgj6254pj` (created from
-`action-preconditions`, 8 cores/32 GB, idle 60 min) install k3s (`--docker`;
-boot script starts it), give edge MCPs a kubeconfig they can reach, clone
-meridian-shop to `/workspaces/meridian-shop-deploy`, `git revert --no-commit
-7a6e223 4ed89b2`, `docker build -t meridian-<svc>:latest`, `kubectl apply -f
-k8s/` (+ `monitoring/`, `mcp-signals.yaml`). Then: claim admin, connect the
-cluster (CLUSTER_TOKEN → alertmanager Secret), the user sets secrets
-(Anthropic, Slack OAuth client, Langfuse) without pasting them, and points the
-Slack app at the new Codespace URL; write `/home/vscode/bench.env`. Push the
-fix batch (`3f917c0` local), redeploy that sha so the checkout is clean.
+Step 2 next: user runs `scratchpad/set_rehearsal_keys.sh` (hidden prompts,
+redeploy); I verify the key at $0 (models list). Step 3 priced: expected $1.50–2.50, ceiling $3/incident,
+$20/day (pre-call reservations). `3f917c0` waits for the step-4 batch.
 Remote gh needs `set -a; . /workspaces/.codespaces/shared/.env; set +a`.
 Follow-ups: Helm `ServiceMonitor`/`PrometheusRule`; multiwindow verdicts in
 `api/v1/slos.py`; GHCR retention.
