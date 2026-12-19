@@ -39,7 +39,10 @@ Standing rule: batch every open fix, verify offline, then spend.
   for served models it lacks. Cost is reported usage as billed (cache TTLs,
   long-context tiers); records carry `cost_rates`/`cost_basis`.
 - Resume carries run identity (`RUN_IDENTITY_KEYS`): post-approval calls share
-  the run's trace and spend ledger.
+  the run's trace and spend ledger, and `record_resumed_run` folds them into
+  the paused `Job.result` (continuity hash, else `split_at_approval`).
+- Manifests record route prices and image digests; budgets use the dearest
+  tokenizer; only re-sent prefixes are cached.
 - **Self SLOs** (`self_slis.py` → `slo_alerting.py`): intake 99.9%,
   investigation success 98%, diagnosis ≤15 min 95%; Workbook multiwindow
   tiers. `infra/observability/` is generated (`--check` gate, promtool in CI).
@@ -53,8 +56,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 
 ## Completed or verified work
 - Two paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
-- Stack pushed 2026-12-18: `safe-rollback` (PR #61) → `spend-rails` →
-  `frontend-audit` → `dry-run` → `burn-rate-paging` → `ci-images` (no PRs).
+- Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
+  → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs fixed).
 
 ## Active problem
@@ -62,10 +65,8 @@ Standing rule: batch every open fix, verify offline, then spend.
   needing it), which fails closed on protected paths until a real paired eval
   produces a bundle.
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
-- Free follow-ups: Opus structured calls write unread cache; post-approval
-  cost misses the persisted summary; compaction ignores the catalog token
-  ratio; the run manifest lacks prices and image digests; `create_react_agent`
-  is deprecated; greenlet's uv.lock marker skips macOS arm64.
+- Free follow-ups: `create_react_agent` is deprecated; greenlet's uv.lock
+  marker skips macOS arm64.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`,
@@ -81,7 +82,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - CI env (`DATABASE_URL=postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel`,
   `LLM_PROVIDER=anthropic`, `LIVE_BUS_BACKEND=memory`) with
   `.venv/bin/python -m pytest -p no:cacheprovider -q --ignore=tests/integration`
-  → 3121 passed, 6 greenlet errors (local only), 2026-12-18.
+  → 3136 passed, 6 greenlet errors (local only), 2026-12-18.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes
   (mypy covers the cost and SLO modules; generated files current).
 - `promtool test rules infra/observability/sentinel-slo-rules.test.yaml`:
@@ -96,8 +97,7 @@ Standing rule: batch every open fix, verify offline, then spend.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Refresh catalog and prices by 2027-01-17.
 - Spend rails are untested live (need Redis in API and worker).
-- Bound writes are untested against a real apiserver; deploy a current
-  release first.
+- Bound writes are untested against a real apiserver.
 - No Codespace: create one, then `deploy_release.sh <commit>`.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
 

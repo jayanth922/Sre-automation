@@ -2570,3 +2570,47 @@ state, or the approval proves nothing.
   someone else changed the field after approval.
 - Binding to `metadata.generation` or `resourceVersion` alone: status churn
   and unrelated edits would refuse writes the approver would still want.
+
+## A run's record counts, prices and identifies all of it (2026-12-18)
+
+**Decision.**
+- **Token budgets.** Context fitting counts in cl100k tokens × 1.15 safety ×
+  the dearest catalog tokenizer ratio (1.35 for Claude ≥4.7), because the
+  router picks the model after the budget is drawn. `spend_guard` counts in
+  cl100k units and applies the called model's own ratio once.
+- **Cache breakpoints only where a re-send can follow.** Prefixes a call never
+  re-sends get none: the supervisor's investigation plan and the planner. The
+  reflector caches only while another round is allowed.
+- **The approved remediation joins the run's record.**
+  `approval_flow.record_resumed_run` finalizes the resumed trace (success or
+  error) and folds its cost and trace into the paused `Job.result`. The live
+  summary replaces the paused one only when this process still holds the exact
+  records the paused one hashed (`records_sha256`). After a restart between
+  pause and approval, it keeps both, under
+  `accounting_scope: split_at_approval`. Recording never fails an approval.
+- **The manifest names rates and builds.** `models.prices` holds each route's
+  price table and tiered rates. `provenance.images` holds the release's
+  `SENTINEL_*_IMAGE` references, which compose passes to the API. An image
+  declared without a digest makes the run non-comparable. When no image is
+  declared, as in a local run, that is not a reason.
+
+**Reason.** The paid rehearsal's record has to be whole, and four gaps each
+undercounted it:
+- A cl100k budget can overflow a Claude 4.7 context, which spends about 35%
+  more tokens on the same text.
+- The dry run showed cache writes, at 1.25×, on prefixes nothing reads again.
+  A breakpoint breaks even at about one read in four.
+- The approved remediation's cost lived only in process memory, so the job
+  stopped at the pause.
+- Two runs' costs compare only at the same rates, on the same builds.
+
+**Consequences.**
+- Budgets truncate earlier for cheaper tokenizers.
+- A LiteLLM table move changes the manifest digest. This is intended.
+- A split record must be summed by its reader.
+
+**Rejected alternatives.**
+- A per-call accounting table in Postgres: a second ledger beside the JSONL.
+- Budgeting at the called model's ratio: that model is not known yet.
+- Refusing every run without images: every local run and every ablation would
+  fail.

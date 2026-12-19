@@ -1320,6 +1320,8 @@ async def _incident(h):
     from sre_agent.approval_flow import (
         compute_action_hash,
         current_approval_interrupt,
+        finish_resumed_run,
+        fold_resumed_run,
         resume_remediation_config,
         validate_pending_approval,
     )
@@ -1401,6 +1403,14 @@ async def _incident(h):
     # The alert path closes its run at the interrupt; the resume appends to it.
     get_model_accounting_recorder().finalize_trace(ROOT_TRACE, status="success")
     get_run_trace_recorder().finish_run(ROOT_TRACE, status="success")
+    # The job result the alert path persists at the pause.
+    paused_accounting = get_model_accounting_recorder().summary(root_trace_id=ROOT_TRACE)
+    run.paused_result = {
+        "model_accounting": paused_accounting,
+        "trace_completeness": get_run_trace_recorder().summary(
+            root_trace_id=ROOT_TRACE, model_accounting=paused_accounting
+        ),
+    }
     snapshot = await graph.aget_state(config)
     run.interrupt = current_approval_interrupt(snapshot)
     run.writes_before_approval = list(h.cluster.patches)
@@ -1444,11 +1454,16 @@ async def _incident(h):
     run.verification = run.act_report.get("verification")
     run.status = compute_incident_status(run.output, run.act_report, run.verification)
     run.final = (await graph.aget_state(resume_config)).values
-    # What the alert path persists with the incident, now over the whole run.
-    run.accounting = get_model_accounting_recorder().summary(root_trace_id=ROOT_TRACE)
-    run.trace = get_run_trace_recorder().summary(
-        root_trace_id=ROOT_TRACE, model_accounting=run.accounting
+    # What decide_action_approval folds into the job the investigation paused.
+    finish_resumed_run(ROOT_TRACE, status="success")
+    run.record = fold_resumed_run(
+        run.paused_result,
+        root_trace_id=ROOT_TRACE,
+        approval_request_id=payload["approval_request_id"],
+        status="success",
     )
+    run.accounting = run.record["model_accounting"]
+    run.trace = run.record["trace_completeness"]
     return run
 
 
@@ -1574,6 +1589,10 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
         assert forced == (site in STRUCTURED_SITES), (site, call["tool_choice"])
     # After approval, the only model call writes the verified runbook.
     assert run.calls_before_approval == len(calls) - 1
+    # The job record paused before that call and now covers it.
+    assert run.paused_result["model_accounting"]["calls"] == run.calls_before_approval
+    assert run.paused_result["trace_completeness"]["complete"] is False
+    assert run.record["accounting_scope"] == "whole_run"
     assert sites[run.calls_before_approval:] == ["runbook_writer"]
 
     # A specialist's second turn reads its first turn's cached prefix.

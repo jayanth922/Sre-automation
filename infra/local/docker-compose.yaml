@@ -162,6 +162,19 @@ services:
       # get_skill_store() falls back to an in-process dict that's lost on every
       # restart, silently discarding every skill the agent has ever learned.
       - SKILL_STORE_PATH=/app/data/skills.json
+      # The images a release pinned (scripts/deploy/release.py), so each run
+      # manifest names the builds it ran on, edge servers included. Empty
+      # outside a release, where the manifest claims none.
+      - SENTINEL_API_IMAGE=${SENTINEL_API_IMAGE:-}
+      - SENTINEL_WEB_IMAGE=${SENTINEL_WEB_IMAGE:-}
+      - SENTINEL_EDGE_EXECUTOR_REAL_IMAGE=${SENTINEL_EDGE_EXECUTOR_REAL_IMAGE:-}
+      - SENTINEL_EDGE_GITHUB_EXEC_IMAGE=${SENTINEL_EDGE_GITHUB_EXEC_IMAGE:-}
+      - SENTINEL_EDGE_GITHUB_REAL_IMAGE=${SENTINEL_EDGE_GITHUB_REAL_IMAGE:-}
+      - SENTINEL_EDGE_K8S_REAL_IMAGE=${SENTINEL_EDGE_K8S_REAL_IMAGE:-}
+      - SENTINEL_EDGE_LOKI_REAL_IMAGE=${SENTINEL_EDGE_LOKI_REAL_IMAGE:-}
+      - SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE=${SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE:-}
+      - SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE=${SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE:-}
+      - SENTINEL_EDGE_SANDBOX_REAL_IMAGE=${SENTINEL_EDGE_SANDBOX_REAL_IMAGE:-}
 
     volumes:
       - skill_store_data:/app/data

@@ -455,6 +455,20 @@ def price_tiers(
     return tiers
 
 
+def manifest_prices(model: Optional[str]) -> Optional[dict[str, Any]]:
+    """The rates ``model`` is priced at and the table they come from, as a run
+    manifest records them: every tier, per token. ``None`` when no table
+    prices it."""
+    entry = _price_table_entry(model)
+    tiers = price_tiers(entry)
+    if entry is None or not tiers:
+        return None
+    return {
+        "table": entry[PRICE_TABLE_KEY],
+        "tiers": [{"above_tokens": above, **rates} for above, rates in tiers],
+    }
+
+
 def _derived_cost(
     model: Optional[str],
     input_tokens: Optional[int],
@@ -651,6 +665,35 @@ class ModelAccountingRecorder:
     def records(self) -> tuple[dict[str, Any], ...]:
         with self._lock:
             return tuple(dict(record) for record in self._records)
+
+    def continues(self, summary: Any, *, root_trace_id: str) -> bool:
+        """Whether this process still holds, in order, every record ``summary``
+        was built from for ``root_trace_id``.
+
+        A run that pauses for approval persists its summary then; the resume can
+        land after a restart has emptied this index. Only when the records the
+        summary hashed are the first ones held now is a fresh summary a
+        superset of it rather than a replacement for it.
+        """
+        if not isinstance(summary, dict):
+            return False
+        count = summary.get("calls")
+        if not isinstance(count, int) or count < 0:
+            return False
+        held = [
+            record
+            for record in self.records()
+            if record["trace"]["root_trace_id"] == root_trace_id
+        ]
+        if count > len(held):
+            return False
+        if count == 0:
+            return summary.get("records_sha256") is None
+        canonical = json.dumps(held[:count], sort_keys=True, separators=(",", ":"))
+        return (
+            hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            == summary.get("records_sha256")
+        )
 
     def summary(
         self,

@@ -1347,6 +1347,131 @@ async def notify_authorized(
         return False
 
 
+def finish_resumed_run(
+    root_trace_id: str, *, status: str, error_type: Optional[str] = None
+) -> None:
+    """Close the half of a run an approval resumed, as the alert path closed
+    the half before it: success, or the error the resume raised."""
+    from .model_accounting import get_model_accounting_recorder
+    from .trace_evidence import get_run_trace_recorder
+
+    get_model_accounting_recorder().finalize_trace(
+        root_trace_id, status=status, reason=error_type
+    )
+    get_run_trace_recorder().finish_run(
+        root_trace_id, status=status, error_type=error_type
+    )
+
+
+def fold_resumed_run(
+    paused_result: Dict[str, Any],
+    *,
+    root_trace_id: str,
+    approval_request_id: str,
+    status: str,
+    error_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fold the finished resumed half of a run into the job's result, which
+    the investigation persisted when it paused at the approval gate.
+
+    Without this the job's record ends at the approval request: the cluster
+    write, its verification and the runbook writer's model call are missing
+    from its cost and from its trace evidence, which still reports the act
+    path as entered but unfinished.
+
+    When this process still holds every record the paused summary was built
+    from, the whole run is re-summarized in place of it. When it does not -- a
+    restart between pause and approval -- the paused summary is kept and the
+    resumed half is recorded beside it, under ``accounting_scope:
+    "split_at_approval"``, so no cost is overwritten by a smaller one.
+    """
+    from .model_accounting import get_model_accounting_recorder
+    from .trace_evidence import get_run_trace_recorder
+
+    accounting_recorder = get_model_accounting_recorder()
+    trace_recorder = get_run_trace_recorder()
+    model_accounting = accounting_recorder.summary(root_trace_id=root_trace_id)
+    trace_completeness = trace_recorder.summary(
+        root_trace_id=root_trace_id, model_accounting=model_accounting
+    )
+
+    result = dict(paused_result)
+    resumed = {
+        "approval_request_id": str(approval_request_id),
+        "status": status,
+        "error_type": error_type,
+    }
+    if accounting_recorder.continues(
+        paused_result.get("model_accounting"), root_trace_id=root_trace_id
+    ):
+        result["model_accounting"] = model_accounting
+        result["trace_completeness"] = trace_completeness
+        result["accounting_scope"] = "whole_run"
+    else:
+        result["model_accounting_after_approval"] = model_accounting
+        result["trace_completeness_after_approval"] = trace_completeness
+        result["accounting_scope"] = "split_at_approval"
+    result["resumed_after_approval"] = resumed
+    return result
+
+
+async def record_resumed_run(
+    state_values: Any,
+    *,
+    approval_request_id: str,
+    status: str,
+    error_type: Optional[str] = None,
+) -> None:
+    """``finish_resumed_run``, then ``fold_resumed_run`` applied to the run's
+    job row under its lock.
+
+    Never raises: the cluster write already happened, and failing to record
+    its cost must not turn into a failed approval.
+    """
+    from sqlalchemy import select, update
+
+    from backend import database, models
+
+    metadata = state_values.get("metadata") if isinstance(state_values, dict) else None
+    root_trace_id = str((metadata or {}).get("root_trace_id") or "")
+    job_id = (metadata or {}).get("job_id")
+    if not root_trace_id:
+        logger.warning("Resumed run has no root trace; its cost is not recorded")
+        return
+    try:
+        finish_resumed_run(root_trace_id, status=status, error_type=error_type)
+        if not job_id:
+            logger.warning("Resumed run %s has no job to record it on", root_trace_id)
+            return
+        async with database.AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    select(models.Job)
+                    .where(models.Job.id == uuid.UUID(str(job_id)))
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                logger.warning("Job %s of a resumed run is gone", job_id)
+                return
+            paused = json.loads(row.result) if row.result else {}
+            folded = fold_resumed_run(
+                paused if isinstance(paused, dict) else {},
+                root_trace_id=root_trace_id,
+                approval_request_id=approval_request_id,
+                status=status,
+                error_type=error_type,
+            )
+            await db.execute(
+                update(models.Job)
+                .where(models.Job.id == row.id)
+                .values(result=json.dumps(folded))
+            )
+            await db.commit()
+    except Exception:
+        logger.exception("Recording the resumed run on job %s failed", job_id)
+
+
 async def decide_action_approval(
     *,
     approval_request_id: str,
@@ -1474,7 +1599,8 @@ async def decide_action_approval(
         ):
             raise ApprovalValidationError("hash_mismatch")
         # Remediate under the run identity the plan was proposed under.
-        config = resume_config(snapshot.values)
+        paused_state = snapshot.values
+        config = resume_config(paused_state)
 
         cas = await db.execute(
             update(models.ApprovalRequest)
@@ -1553,7 +1679,16 @@ async def decide_action_approval(
             )
     except Exception as exc:
         state_store.set(session_id, {"status": "ERROR", "error": str(exc)}, ttl=3600)
+        await record_resumed_run(
+            paused_state,
+            approval_request_id=str(pending.id),
+            status="error",
+            error_type=type(exc).__name__,
+        )
         raise RuntimeError("Approved action failed to resume") from exc
+    await record_resumed_run(
+        paused_state, approval_request_id=str(pending.id), status="success"
+    )
 
     # Terminal live state. Without this the last thing written is the final
     # node's "RUNNING", so "what's happening right now" keeps answering with a
