@@ -10,7 +10,9 @@ x-env-files: &sentinel-env-files
 
 x-sentinel-api-image: &sentinel-api-image
   platform: linux/amd64
-  image: sentinel/api:local
+  # A release pins every Sentinel image to a CI-built digest
+  # (scripts/deploy/deploy_release.sh); the defaults are local builds.
+  image: ${SENTINEL_API_IMAGE:-sentinel/api:local}
   build:
     context: ../..
     dockerfile: infra/local/Dockerfile
@@ -254,6 +256,7 @@ services:
     build:
       context: ../../apps/dashboard
       dockerfile: ../../infra/local/Dockerfile.dashboard
+    image: ${SENTINEL_WEB_IMAGE:-sentinel/web:local}
     container_name: sre-dashboard
     # Without this the dashboard is the one service that does not come back
     # after a Codespace resume, and the UI reads as broken when it is not.

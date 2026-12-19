@@ -13,7 +13,7 @@ control writes, approvals, status transitions and operator-facing claims.
 3. **$0 full-path dry run**: done (`dry-run`, `tests/test_dry_run_e2e.py`).
 4. Act 1 rehearsal 3 (paid, ~$1.50–2.00), then the live demo. ← next
 5. **Burn-rate paging, own SLOs and dashboard**: done (`burn-rate-paging`).
-6. Reproducible delivery: CI-built images, no `docker cp`.
+6. **Reproducible delivery**: done (`ci-images`).
 7. Judge calibration (`causal_chain`/`evidence_support`); replay evals gate CI.
 Standing rule: batch every open fix, verify offline, then spend.
 
@@ -34,8 +34,8 @@ Standing rule: batch every open fix, verify offline, then spend.
 - **Models** (`model_catalog.py`, 2026-12-18): retired id → successor; Claude
   ≥4.7 gets no temperature and 1.35x tokens; lines move by eval only.
 - **Prices**: LiteLLM's pinned table plus a dated overlay (`model_prices.py`)
-  for served models it lacks. Cost comes from reported usage, cache writes at
-  their TTL, long-context tiers as billed; records carry `cost_rates`/`cost_basis`.
+  for served models it lacks. Cost is reported usage as billed (cache TTLs,
+  long-context tiers); records carry `cost_rates`/`cost_basis`.
 - Resume carries run identity (`RUN_IDENTITY_KEYS`): post-approval calls share
   the run's trace and spend ledger.
 - **Self SLOs** (`self_slis.py` → `slo_alerting.py`): intake 99.9%,
@@ -43,6 +43,8 @@ Standing rule: batch every open fix, verify offline, then spend.
   tiers. `infra/observability/` is generated (`--check` gate, promtool in CI).
   Terminal job writes report their outcome after commit (AST-tested). The
   webhook drops `sentinel_self="true"` alerts.
+- **Releases** (`docs/operations/releases.md`): only CI-built images, deployed
+  by attested digest (`deploy_release.sh`); boot restarts the recorded release.
 - Same-service alerts fold into one threaded incident.
 - Console is one origin: `apps/dashboard/proxy.ts` forwards to run-time `API_URL`.
 - New artifact fields need a producer→consumer round-trip test.
@@ -50,21 +52,19 @@ Standing rule: batch every open fix, verify offline, then spend.
 ## Completed or verified work
 - Two paid v2 campaigns: NOT_DEMONSTRATED; never quote #70's MTTR.
 - Stack pushed 2026-12-18: `safe-rollback` (PR #61) → `spend-rails` →
-  `frontend-audit` → `dry-run`; `burn-rate-paging` pushed, no PR.
-- Dry run (2026-12-18): alert to runbook-licensed, approved rollback to a
-  cleared probe, both model backends, only the edges faked.
+  `frontend-audit` → `dry-run` → `burn-rate-paging` → `ci-images` (no PRs).
 - Act 1 rehearsals 2026-10-18 ($1.19, $1.37): UNRESOLVED (harness bugs fixed).
 
 ## Active problem
-- PR #61 CI: all green except the release-evaluation gate (and the quality
-  gate that requires it). It fails closed on protected paths (`executor.py`,
-  `model_router.py`) until a real paired eval produces a bundle.
+- PR #61 CI: green except the release-evaluation gate (and the quality gate
+  needing it), which fails closed on protected paths until a real paired eval
+  produces a bundle.
 - Restart, scale and env/limits patches lack an observed-state precondition.
 - No run grades better than `INCOMPLETE`: `_semantic_criterion` has no judge.
 - Free follow-ups: Opus structured calls write unread cache; post-approval
   cost misses the persisted summary; compaction ignores the catalog token
-  ratio; the run manifest lacks the price table; `create_react_agent` is
-  deprecated; uv.lock's greenlet marker skips macOS arm64 (6 local errors).
+  ratio; the run manifest lacks prices and image digests; `create_react_agent`
+  is deprecated; greenlet's uv.lock marker skips macOS arm64.
 
 ## Relevant files
 - Rollback: `src/sre_agent/{rollback_binding,executor,mutation_gateway}.py`,
@@ -74,16 +74,18 @@ Standing rule: batch every open fix, verify offline, then spend.
 - Self SLOs: `src/sre_agent/{self_slis,slo_alerting,job_store}.py`,
   `infra/observability/README.md`.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
+- Delivery: `.github/workflows/images.yml`, `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
 - CI env (`DATABASE_URL=postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel`,
   `LLM_PROVIDER=anthropic`, `LIVE_BUS_BACKEND=memory`) with
   `.venv/bin/python -m pytest -p no:cacheprovider -q --ignore=tests/integration`
-  → 3007 passed, 6 greenlet errors (local only), 2026-12-18.
+  → 3060 passed, 6 greenlet errors (local only), 2026-12-18.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes
   (mypy covers the cost and SLO modules; generated files current).
 - `promtool test rules infra/observability/sentinel-slo-rules.test.yaml`:
   promtool 3.5.0 → SUCCESS, 7 cases; 3 seeded rule mutants all caught.
+- `tests/test_release_delivery.py` → 53 passed (fake GHCR, gh, docker).
 - `apps/dashboard`: `npx tsc --noEmit && npm run lint && npm run build`.
 
 ## Known blockers or risks
@@ -91,14 +93,14 @@ Standing rule: batch every open fix, verify offline, then spend.
 - FAST (Haiku 4.5) is past its "not sooner than" date; evaluate Haiku 5.5.
   Catalog and price overlay refresh due by 2027-01-17.
 - Spend rails are untested live (need Redis in API and worker).
-- Rebuild the executor edge image before any live rollback, else every
-  rollback is blocked. Untested against a real apiserver.
-- No Codespace: create one, then `scripts/dev/codespace_boot.sh`.
+- Rollback is untested against a real apiserver; a stale executor image
+  blocks it, so deploy a current release first.
+- No Codespace: create one, then `deploy_release.sh <commit>`. GHCR packages
+  may need making public once.
 - Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
 
 ## Next bounded task
-Step 6 (free): CI-built images deployed by digest, no `docker cp`. Then step 4
-prep (`spend_guard status`, price the run; paid run needs approval). CI runs
-only on PRs and master: a PR is needed for the `slo-rules` job. Follow-ups: a Helm
-`ServiceMonitor`/`PrometheusRule`; multiwindow verdicts in `api/v1/slos.py`.
-User: hand-label the 25 judge cases.
+Step 4 prep: `spend_guard status`, price the run; the paid run needs approval
+and a Codespace on a deployed release. CI runs only on PRs and master.
+Follow-ups: Helm `ServiceMonitor`/`PrometheusRule`; multiwindow verdicts in
+`api/v1/slos.py`; GHCR retention. User: hand-label the 25 judge cases.

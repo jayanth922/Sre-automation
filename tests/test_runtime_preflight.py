@@ -98,7 +98,8 @@ def test_docker_and_compose_build_one_verified_runtime():
     assert "SENTINEL_RUNTIME_MANIFEST=/app/.sentinel-runtime.json" in dockerfile
     assert "&sentinel-api-image" in compose
     assert compose.count("<<: *sentinel-api-image") == 2
-    assert "image: sentinel/api:local" in compose
+    # One image for both; a release pins it by digest (test_release_delivery).
+    assert "image: ${SENTINEL_API_IMAGE:-sentinel/api:local}" in compose
     assert "from .runtime_preflight import verify_runtime" in worker
     assert 'build sre-agent-api\n' in deploy
     assert "--force-recreate sre-agent-api temporal-worker" in deploy

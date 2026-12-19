@@ -2484,3 +2484,40 @@ reached Sentinel, it would spend the budget the alert reports on.
 - Sloth or Pyrra: another toolchain, and still no producer-side completeness
   test.
 - Single-window alerts: slow to clear, and noisy on short spikes.
+
+## What runs is what CI built: signed images, deployed by digest (2026-12-18)
+
+**Decision.** `images.yml` builds every Sentinel image once per pushed commit
+and publishes it to GHCR as `sha-<commit>`, with an SBOM and signed SLSA
+provenance. `deploy_release.sh` deploys only digests that pass
+`gh attestation verify` against that workflow, a GitHub-hosted runner and
+that exact commit. It recreates the containers with `--no-build`, then checks
+every container against its pinned reference, and API and worker parity
+against the released commit. Only after those checks pass does it record the
+release in `.sentinel-release.env`. Codespace boot restarts that record and
+never builds.
+
+**Reason.** Images were built on the Codespace and patched with `docker cp`,
+so "what ran" could not be known after the fact. Edge code is baked into its
+image, so an edit stayed invisible until someone synced it by hand. A stale
+executor image blocks every rollback. A digest-pinned, attested release turns
+that into a check that either passes or names the container that differs.
+
+**Consequences.**
+- Publishing runs on `push` only. On a pull request `github.sha` is a
+  synthetic merge commit, so provenance for it would name a commit no branch
+  contains. `ci.yml` still builds every image for pull requests.
+- One list of images is held consistent across the workflow, `ci.yml`,
+  `release.py`, both compose files and the deploy script by
+  `tests/test_release_delivery.py`.
+- Packages may start private. The fix is a one-time visibility change, or
+  `GHCR_TOKEN`.
+- Local development keeps its `sentinel/*:local` builds. They are never a
+  release.
+
+**Rejected alternatives.**
+- Mutable tags such as `latest` or a branch name: the deployed code can change
+  without a deploy.
+- BuildKit's built-in provenance: it is unsigned.
+- Building on the target host: it reproduces nothing, and needs the source
+  and toolchain wherever the service runs.

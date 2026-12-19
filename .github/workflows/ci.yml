@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
 
+# Nothing here writes to the repository or a registry; images.yml publishes.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Build one revision once, recreate both entrypoints, then prove parity.
+#
+# Local development only. A live environment runs CI-built images pinned by
+# verified digest: scripts/deploy/deploy_release.sh <commit>.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

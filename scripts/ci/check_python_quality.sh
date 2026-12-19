@@ -56,6 +56,8 @@ MYPY_TARGETS=(
   # What pages the operator about Sentinel itself.
   src/sre_agent/slo_alerting.py
   src/sre_agent/self_slis.py
+  # What decides which images run.
+  scripts/deploy/release.py
 )
 "${MYPY[@]}" \
   --follow-imports=skip \

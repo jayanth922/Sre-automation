@@ -34,6 +34,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/k8s_real/Dockerfile
+    image: ${SENTINEL_EDGE_K8S_REAL_IMAGE:-sentinel/edge-k8s_real:local}
     container_name: mcp-k8s
     volumes:
       - ${HOME}/.kube:/root/.kube:ro
@@ -54,6 +55,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/prometheus_real/Dockerfile
+    image: ${SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE:-sentinel/edge-prometheus_real:local}
     container_name: mcp-prometheus
     env_file:
       - .env
@@ -73,6 +75,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/loki_real/Dockerfile
+    image: ${SENTINEL_EDGE_LOKI_REAL_IMAGE:-sentinel/edge-loki_real:local}
     container_name: mcp-loki
     env_file:
       - .env
@@ -92,6 +95,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/github_real/Dockerfile
+    image: ${SENTINEL_EDGE_GITHUB_REAL_IMAGE:-sentinel/edge-github_real:local}
     container_name: mcp-github
     env_file:
       - .env
@@ -109,6 +113,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/runbooks_notion/Dockerfile
+    image: ${SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE:-sentinel/edge-runbooks_notion:local}
     container_name: mcp-runbooks
     environment:
       - HOST=0.0.0.0
@@ -129,6 +134,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/github_exec/Dockerfile
+    image: ${SENTINEL_EDGE_GITHUB_EXEC_IMAGE:-sentinel/edge-github_exec:local}
     container_name: mcp-github-exec
     env_file:
       - .env
@@ -148,6 +154,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/executor_real/Dockerfile
+    image: ${SENTINEL_EDGE_EXECUTOR_REAL_IMAGE:-sentinel/edge-executor_real:local}
     container_name: mcp-executor
     volumes:
       - ${HOME}/.kube:/root/.kube:ro
@@ -175,6 +182,7 @@ services:
     build:
       context: .
       dockerfile: mcp_servers/sandbox_real/Dockerfile
+    image: ${SENTINEL_EDGE_SANDBOX_REAL_IMAGE:-sentinel/edge-sandbox_real:local}
     container_name: mcp-sandbox
     volumes:
       - ${HOME}/.kube:/root/.kube:ro
