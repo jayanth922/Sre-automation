@@ -1,7 +1,8 @@
 # Calibrated judge for `causal_chain` and `evidence_support`
 
-Status: design, free work only. No judge exists; both criteria stay
-`REQUIRES_CALIBRATION` until the gate in section 5 is met.
+Status: an uncalibrated judge harness exists (`benchmarks.diagnosis_judge`)
+and has never been run against a model. Nothing reads its output; both criteria
+stay `REQUIRES_CALIBRATION` until the gate in section 5 is met.
 
 ## 1. Why the criteria never resolve
 
@@ -143,9 +144,9 @@ cannot read, so those 16 test the judge alone.
 ## 6. Next steps
 
 0. 2026-12-20: there are no human labellers, so the section 5 gate stays
-   unmet and batches B and C below are cancelled. Next is the judge harness
-   (item 3), measured on the perturbed copies (DECISIONS.md, "With no human
-   labellers, the judge is tested on planted errors").
+   unmet and batches B and C below are cancelled. The judge is measured on
+   the perturbed copies instead (DECISIONS.md, "With no human labellers, the
+   judge is tested on planted errors").
 1. Label the cases (two blind passes), adjudicate, freeze. Free.
    2026-12-19: the 2026-10-16 set is lost: `reports/` is untracked, and its
    18 grade files and transcripts survive nowhere. A rebuild from the grades
@@ -191,5 +192,13 @@ cannot read, so those 16 test the judge alone.
    $1.29 that is about $12; at the $3 cap, $27.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
-3. Judge harness and metrics, verified against a stub judge. Free.
-4. Price one judge pass over the frozen set and ask before spending.
+3. Done 2026-12-20: `benchmarks.diagnosis_judge`, tested with a stub judge
+   only. The model answers the section 3 checks per link and per entry; code
+   derives the verdicts, so a check it cannot decide is an abstention. A
+   planted error counts as caught only when the judge fails that link or entry
+   in the copy and not in its source. `run` needs `--max-usd` and reserves each
+   call's worst case first. Missing: the three-sample abstention of section 5.
+4. Price one judge pass and ask before spending. One pass over the 55 copies
+   and 12 real cases on `claude-opus-5-5` is estimated at $13,
+   $51 at worst (token counts are estimated from characters, not measured);
+   `--max-usd` is the hard limit.
