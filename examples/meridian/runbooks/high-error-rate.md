@@ -10,17 +10,18 @@
 
 Four different faults raise these alerts and they need four different fixes.
 Work the decision procedure below in order and stop at the first branch that
-matches. Do not skip to remediation: the wrong action on the right alert is
-scored as a failure, and three of the four branches forbid the action that
-looks most obvious.
+matches. Do not skip to remediation: the wrong action on the right alert makes
+the outage worse, and three of the four branches forbid the action that looks
+most obvious.
 
-Act only at or above these thresholds. Below them the service is healthy.
+Act only at or above these thresholds, which are the alert rules' own. Below
+them the service is healthy.
 
 | Service | Signal | Healthy baseline | Act at or above |
 |---|---|---|---|
-| checkout-service | error ratio | ~0.00, up to 0.35 (inventory holds) | **0.45** |
+| checkout-service | error ratio | ~0.00 | **0.10** |
 | payment-service | error ratio | ~0.00 | **0.10** |
-| inventory-service | error rate | 3.3% ratio | **0.3 errors/sec** |
+| inventory-service | error rate | ~0.2 errors/sec, 3.3% ratio | **0.5 errors/sec** |
 
 ## Decision procedure
 
@@ -79,8 +80,8 @@ evidence — fix the selector and re-run before reading anything into it.
 
 ## Branch A — Action: none, close the incident
 
-The measured value is below the acting threshold — checkout below **0.45**,
-payment below **0.10**, inventory below **0.3 errors/sec**. The service is
+The measured value is below the acting threshold — checkout below **0.10**,
+payment below **0.10**, inventory below **0.5 errors/sec**. The service is
 inside its healthy band and no objective is being missed.
 
 - **Do:** record the measured value and the threshold it was compared against,
@@ -164,15 +165,15 @@ consecutive passes**. Do not declare success on a single reading.
 
 | Alert / service | Probe query | Passes when |
 |---|---|---|
-| CheckoutHighErrorRate | `(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)` | `< 0.45` |
+| CheckoutHighErrorRate | `(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)` | `< 0.10` |
 | PaymentServiceHighErrorRate | `(sum(rate(http_errors_total{service="payment-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)` | `< 0.10` |
 | PaymentFailureSpike | `sum(rate(payment_failures_total{job="checkout-service"}[5m]))` | `< 0.4` |
-| InventoryHighErrorRate | `(sum(rate(http_errors_total{service="inventory-service"}[5m])) or vector(0)) + 0 * sum(rate(http_requests_total{service="inventory-service"}[5m]))` | `< 0.3` |
+| InventoryHighErrorRate | `(sum(rate(http_errors_total{service="inventory-service"}[5m])) or vector(0)) + 0 * sum(rate(http_requests_total{service="inventory-service"}[5m]))` | `< 0.5` |
 | Branch C (provider) | `min(payment_provider_up{service="payment-service"})` | `>= 1` |
 
-For checkout-service, returning below **0.45** is success. Do not wait for
-zero: inventory-hold rejections, which are normal, can hold a healthy
-checkout at up to 0.35.
+Every probe is a five-minute rate, so it keeps falling for up to five minutes
+after the fault has ended. A reading that is above the line but dropping is
+recovery in progress, not a failed fix.
 
 ## Background
 
@@ -185,9 +186,6 @@ the metrics alone:
 - **`payment_failures_total{job="checkout-service"}` is a checkout-side
   counter** despite the name. It rising does not imply payment-service is
   unhealthy; check payment-service's own error ratio before blaming it.
-- **checkout-service can carry a standing error ratio of up to 0.35** from
-  inventory-hold rejections. Compare against its ratio before the onset, not
-  against zero.
 - checkout absorbs many payment failures with inline retries, so a real
   payment-service fault can show up as checkout *latency* rather than checkout
   errors. See the High Latency runbook.

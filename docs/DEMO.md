@@ -55,9 +55,9 @@ run an image with `get_rollout_state` (rebuilt since safe rollback landed):
 an older one cannot be read for a rollback target, so the rollback is blocked
 before approval and the demo ends in an escalation.
 
-The bench holds the alert until its probe reads above 0.45, as the real rule
-would: about 3–4 minutes after the rollout, while the five-minute rate fills
-(`BENCH_FAULT_VISIBLE_SEC`, default 360). Posting it earlier lets the agent's
+The bench holds the alert until its probe reads above 0.45, about 3–4 minutes
+after the rollout, while the five-minute rate fills (`BENCH_FAULT_VISIBLE_SEC`,
+default 360). The live rule is stricter: above 0.10 for two minutes. Posting it earlier lets the agent's
 first probe read the fault as sub-threshold and close the incident with no
 action, which is what the first rehearsal did.
 

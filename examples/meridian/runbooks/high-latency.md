@@ -44,8 +44,8 @@ percentile has not moved, the objective is not being missed.
 (sum(rate(http_errors_total{service="<service>"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="<service>"}[5m])), 1)
 ```
 
-If the error ratio is *also* above its threshold (checkout 0.45, payment
-0.10), stop using this runbook and work **High Error Rate** instead.
+If the error ratio is *also* above its threshold (0.10 for both checkout and
+payment), stop using this runbook and work **High Error Rate** instead.
 
 **Step 3 — For CheckoutHighLatency only: is payment-service the source?**
 
@@ -71,7 +71,7 @@ payment p95 below **1.0 s**, inventory db p90 below **1.0 s**.
 - **Do NOT** restart, roll back, revert, scale, patch or change config.
 
 Perturbing a few calls is not an incident. Acting here disrupts a healthy
-service and is scored as a failure.
+service.
 
 ## Branch B — Action: restart or scale (checkout's own latency)
 
