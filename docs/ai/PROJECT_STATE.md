@@ -42,18 +42,20 @@ Rule: batch every open fix, verify offline, then spend.
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
 - Rehearsals 4–8 all VERIFIED_RECOVERED with comparable manifests; 8
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
-- **Calibration batch A, 2026-12-20 (`dd765bb`), $3.88, harness-approved:**
-  `inventory_slow_queries` recovered ($1.690, MTTR 1066 s);
-  `checkout_db_connection_errors` recovered ($1.040, MTTR 694 s);
-  `payment_slow_charges_cascade` UNRESOLVED ($1.148): our dispatch restarted
-  checkout, not the payment service the agent named. Fourth trial stopped
-  before it started. Manifests comparable, images pinned by digest.
-- **Batch A's bugs, fixed and deployed (`e3f217b`):** write target; replicas
-  restored between trials; a failed run's record says what ran; the
-  `locatable` pre-check counts the runtime's own calls. Checked live at $0:
-  range samples carry UTC times, `first_match_line` shows the matched line.
-  The write-target fix has only run in tests. Deploy the API and edge images
-  together.
+- **Batch A, 2026-12-20 (`dd765bb`), $3.88:** `inventory_slow_queries`
+  recovered ($1.690); `checkout_db_connection_errors` recovered ($1.040).
+- **Payment rerun, 2026-12-20 (`e3f217b`), $3.30, comparable, pinned:**
+  `payment_slow_charges_cascade` (`690ec4c2`) VERIFIED_RECOVERED, MTTR
+  1063 s; the restart landed on payment-service, proving the write-target
+  fix live. Graded FAIL on remediation and severity.
+  `payment_outage_with_checkout_telemetry_gap` (`77219d10`) UNRESOLVED: right
+  cause, paged a person, but nothing in the cluster can end that fault.
+  Grades stand; not re-scored. Both harness-run, no human approval.
+- **That run's bugs, fixed offline, NOT pushed or deployed (`8189402` to
+  `ef8e34b`):** severity counts slow requests; a scenario can name a second
+  allowed target; pod tools say when a container last stopped; an outside
+  outage passes as `HANDOFF_REQUIRED` when someone was really paged; a
+  correct handoff teaches no negative example or runbook.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `e3f217b`, spend
   HALTED, every Meridian deployment 1/1; `cs_sync_deploy.sh <sha>` deploys;
   `cs_launch.sh --preflight` is $0.
@@ -63,13 +65,15 @@ Rule: batch every open fix, verify offline, then spend.
   runbook): back up and clear, with approval, after each run (main checkout
   `reports/learned-backup-*`). None are live.
 - Judge calibration: **no human labellers, so the two-person gate stays
-  unmet** (DECISIONS.md, 2026-12-20). In the main checkout's
-  `reports/judge-calibration-20261220-12cases/`: 12 real cases with AI draft
-  labels (`causal_chain` 6 PASS, 6 FAIL; `evidence_support` 2 PASS, 10 FAIL)
-  and 55 copies with a planted error (`perturbed/`). No judge harness yet.
+  unmet** (DECISIONS.md, 2026-12-20). The judge harness is built and scores an
+  uncalibrated judge on planted errors: 12 real cases with AI draft labels and
+  55 copies (main checkout `reports/judge-calibration-20261220-12cases/`).
+  Never run. Price, expected/worst: opus-5-5 $12.95/$50.87, sonnet-5-5
+  $6.47/$25.44, haiku-5-5 $0.49/$2.95.
 - Not fixed: the demo app logs its injected fault (`chaos=true`, "Config
   updated"); the bench posts an alert before the rule's hold has passed; a
-  failed run can overwrite a verified `RB-AUTO-<class>-<service>` page.
+  failed run can overwrite a verified `RB-AUTO-<class>-<service>` page; the
+  frozen holdout's provider outage still scores UNRESOLVED.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -80,13 +84,13 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite: 3495 passed, 6 skipped (`uv sync
+- Full suite: 3580 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$31.70 spent.
+- No paid run without pricing and approval. ≈$35.00 spent.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
@@ -96,7 +100,8 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Build the judge harness offline (not the agent's model) and price a run
-   over the 55 planted errors plus the 12 real cases.
-2. With approval, rerun batch A's two unfinished scenarios (split `dev`,
-   ≈$2.60, cap $6) to prove the write-target fix live; preflight passes.
+1. With approval: push, deploy, and set `latency_slo_seconds` "1" and
+   `latency_slo_target` "0.95" in the live cluster's `metrics_config`
+   (without them severity still ignores slowness). Check at $0.
+2. With approval, run the judge once with `--max-usd`.
+3. With approval, rerun the two payment scenarios (≈$3.30, stop $6).
