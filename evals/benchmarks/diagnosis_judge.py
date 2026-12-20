@@ -43,6 +43,9 @@ CHARS_PER_TOKEN_WORST = 2.0
 CHARS_PER_TOKEN_EXPECTED = 2.8
 EXPECTED_OUTPUT_TOKENS = 6_000
 CONTEXT_TOKENS = 1_000_000
+USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"
+)
 
 PASS, FAIL, ABSTAIN = "PASS", "FAIL", "INSUFFICIENT_EVIDENCE"
 CANNOT_TELL, LAST_LINK = "CANNOT_TELL", "LAST_LINK"
@@ -316,6 +319,7 @@ def judge_one(send: Callable[[dict[str, Any]], Any], view: Mapping[str, Any], mo
         "judge_sha256": judge_sha256(),
         "stop_reason": message.stop_reason,
         "cost_usd": _usage_cost(message.usage, model),
+        "tokens": {name: getattr(message.usage, name, None) or 0 for name in USAGE_FIELDS},
         "answer": None,
         "error": None,
     }
@@ -415,6 +419,45 @@ def _flagged(answer: Mapping[str, Any], plant: Mapping[str, Any], *, in_copy: bo
     return answer["entries"][detail["evidence"]]["faithful"] == FAIL
 
 
+def _checks(answer: Mapping[str, Any], plant: Mapping[str, Any]) -> dict[tuple[str, int], str]:
+    """The checks on parts of the claim that this plant left as they were."""
+    kind, detail = plant["kind"], plant["detail"]
+    out = {
+        ("faithful", e["entry"]): e["faithful"]
+        for e in answer["entries"]
+        if e["entry"] != detail.get("evidence")
+    }
+    if kind == "drop_link":
+        return out  # the links after the dropped one are renumbered
+    for link in answer["links"]:
+        i = link["link"]
+        near = kind == "swap_cause_effect" and i in (detail["link"] - 1, detail["link"])
+        for check in LINK_CHECKS:
+            if link[check] == LAST_LINK or (near and (check == "leads_to_next" or i == detail["link"])):
+                continue
+            out[check, i] = link[check]
+    return out
+
+
+def _tally_untouched(
+    tally: dict[str, dict[str, int]],
+    copy: Mapping[str, Any],
+    source: Mapping[str, Any],
+    plant: Mapping[str, Any],
+) -> None:
+    before = _checks(source, plant)
+    for spot, state in _checks(copy, plant).items():
+        if spot not in before:
+            continue
+        row = tally.setdefault(
+            spot[0], {"not_failed": 0, "then_failed": 0, "failed": 0, "failed_again": 0}
+        )
+        was = before[spot] == FAIL
+        row["failed" if was else "not_failed"] += 1
+        if state == FAIL:
+            row["failed_again" if was else "then_failed"] += 1
+
+
 def score(
     rows: Sequence[Mapping[str, Any]],
     plants: Sequence[Mapping[str, Any]],
@@ -425,10 +468,15 @@ def score(
     A plant is `caught` when the judge fails the planted spot in the copy and
     not in the source. One it fails in both is `already_failed`: it says
     nothing about the planted error, so it is not counted either way.
+
+    `untouched` is the judge read twice on text nobody edited. `then_failed` out
+    of `not_failed` is the rate a plant would be "caught" by chance, and
+    `failed_again` out of `failed` is how far one FAIL can be relied on.
     """
     answers = {r["blind_case_id"]: r["answer"] for r in rows}
     unlocatable = unlocatable or {}
     kinds: dict[str, dict[str, Any]] = {}
+    untouched: dict[str, dict[str, int]] = {}
     for plant in plants:
         tally = kinds.setdefault(
             plant["kind"],
@@ -441,7 +489,9 @@ def score(
         source = answers.get(plant["source_blind_case_id"])
         if copy is None or source is None:
             tally["no_answer"] += 1
-        elif _flagged(source, plant, in_copy=False):
+            continue
+        _tally_untouched(untouched, copy, source, plant)
+        if _flagged(source, plant, in_copy=False):
             tally["already_failed"] += 1
         elif _flagged(copy, plant, in_copy=True):
             tally["caught"] += 1
@@ -462,6 +512,7 @@ def score(
         "judge_sha256": sorted({r["judge_sha256"] for r in rows}),
         "cost_usd": round(sum(r["cost_usd"] for r in rows), 4),
         "planted": kinds,
+        "untouched": untouched,
         "real_case_verdicts": real,
         "calibrated": False,
         "note": (

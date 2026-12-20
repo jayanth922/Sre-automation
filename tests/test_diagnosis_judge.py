@@ -155,6 +155,7 @@ def test_cost_counts_cache_reads_and_writes_at_their_own_rates():
     )
     row = dj.judge_one(lambda _: message, _view(), MODEL)
     assert row["cost_usd"] == pytest.approx((1_000 * 4 + 100_000 * 0.20 + 10_000 * 5) / 1e6)
+    assert row["tokens"]["cache_read_input_tokens"] == 100_000
 
 
 def test_run_writes_private_answers_and_a_rerun_pays_only_for_what_is_missing(tmp_path):
@@ -273,3 +274,33 @@ def test_command_line_prices_and_scores_without_calling_anything(tmp_path, capsy
     assert dj.main(argv) == 0
     tally = json.loads(capsys.readouterr().out)["planted"]["invent_reference"]
     assert tally["precheck"] == 1 and tally["missed"] == 1
+
+
+def test_the_score_shows_how_the_judge_does_on_text_nobody_edited():
+    source, copy = _answer(), _answer()
+    source["entries"][0]["faithful"] = "FAIL"  # not repeated in the copy
+    copy["entries"][1]["faithful"] = "FAIL"  # the planted spot, not noise
+    copy["entries"][2]["faithful"] = "FAIL"  # noise
+    copy["links"][0]["grounded"] = "FAIL"  # noise
+    plant = [_plant("change_number", {"evidence": 1})]
+    report = dj.score([_row("src", source), _row("copy", copy)], plant)
+    assert report["planted"]["change_number"]["caught"] == 1
+    assert report["untouched"]["faithful"] == {
+        "not_failed": 1, "then_failed": 1, "failed": 1, "failed_again": 0,
+    }
+    assert report["untouched"]["grounded"]["then_failed"] == 1
+    assert report["untouched"]["grounded"]["not_failed"] == 3
+
+
+def test_the_links_a_plant_touches_are_not_counted_as_untouched():
+    copy = _answer()
+    copy["links"][0]["leads_to_next"] = copy["links"][1]["mechanism"] = "FAIL"
+    swapped = dj.score(
+        [_row("src", _answer()), _row("copy", copy)],
+        [_plant("swap_cause_effect", {"link": 1})],
+    )["untouched"]
+    assert sum(row["then_failed"] for row in swapped.values()) == 0
+    dropped = dj.score(
+        [_row("src", _answer()), _row("copy", _answer(2))], [_plant("drop_link", {"link": 1})]
+    )["untouched"]
+    assert set(dropped) == {"faithful"}

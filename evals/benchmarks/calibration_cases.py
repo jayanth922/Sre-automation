@@ -94,6 +94,7 @@ class CalibrationCaseSet:
     # None when no transcript store was given; see `attach_transcripts`.
     transcripts_attached: Optional[int] = None
     transcripts_missing: Optional[int] = None
+    reports_restored: Optional[int] = None
     cases_without_transcripts: Optional[int] = None
     # Attached because they share a finding's root trace, not because a
     # finding references them (the Kubernetes prescan).
@@ -412,6 +413,34 @@ def render_transcript(canonical: bytes) -> dict[str, Any]:
     }
 
 
+def restore_cut_reports(
+    events: Sequence[Any], transcripts: Mapping[str, bytes]
+) -> tuple[list[Any], int]:
+    """Put back the end of reports the timeline used to cut at 8000 characters.
+
+    Runs recorded before that cut was removed lost the last part of a long
+    report, which is where the runtime's own readings are. A reviewer or judge
+    then finds a correctly quoted number nowhere in the record and fails it.
+    The transcript a finding references holds the whole report, so it replaces
+    the copy only when that copy is a shortened version of it.
+    """
+    out, restored = [], 0
+    for event in events:
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if isinstance(payload, dict) and event.get("event_type") == "finding":
+            ref = payload.get("evidence_artifact_ref")
+            canonical = transcripts.get(ref.get("sha256")) if isinstance(ref, dict) else None
+            shown = payload.get("raw_response")
+            full = json.loads(canonical).get("raw_response") if canonical else None
+            if isinstance(shown, str) and isinstance(full, str) and shown.endswith("..."):
+                kept, whole = " ".join(shown[:-3].split()), " ".join(full.split())
+                if kept and len(whole) > len(kept) + 3 and whole.startswith(kept):
+                    event = {**event, "payload": {**payload, "raw_response": full}}
+                    restored += 1
+        out.append(event)
+    return out, restored
+
+
 def transcript_digests(events: Sequence[Any]) -> list[str]:
     """Digests of the specialist transcripts a run's findings reference."""
     digests: list[str] = []
@@ -479,7 +508,7 @@ def attach_transcripts(
     by_run: dict[str, list[str]] = {}
     for origin in sorted(trace_index):
         by_run.setdefault(origin.root_trace_id, []).append(origin.sha256)
-    attached = missing = without = from_runs = unattached_cases = 0
+    attached = missing = without = from_runs = unattached_cases = restored = 0
     cases = []
     for case in case_set.review_cases:
         review_input = case["review_input"]
@@ -503,6 +532,8 @@ def attach_transcripts(
             rendered.append(render_transcript(canonical))
             attached += 1
             from_runs += int(position >= referenced)
+        events, put_back = restore_cut_reports(events, transcripts)
+        restored += put_back
         without += int(not digests)
         present = {transcript.get("source") for transcript in rendered}
         unattached = [s for s in _internal_sources(events) if s not in present]
@@ -512,6 +543,7 @@ def attach_transcripts(
                 **case,
                 "review_input": {
                     **review_input,
+                    "timeline_events": events,
                     "specialist_transcripts": rendered,
                     "missing_transcripts": len(digests) - len(rendered),
                     "unattached_sources": unattached,
@@ -523,6 +555,7 @@ def attach_transcripts(
         review_cases=tuple(cases),
         transcripts_attached=attached,
         transcripts_missing=missing,
+        reports_restored=restored,
         cases_without_transcripts=without,
         transcripts_by_run=from_runs,
         cases_with_unattached_sources=unattached_cases,
@@ -572,6 +605,7 @@ def write_case_set(
         "input_sha256s": list(case_set.input_sha256s),
         "transcripts_attached": case_set.transcripts_attached,
         "transcripts_missing": case_set.transcripts_missing,
+        "reports_restored": case_set.reports_restored,
         "cases_without_transcripts": case_set.cases_without_transcripts,
         "transcripts_by_run": case_set.transcripts_by_run,
         "cases_with_unattached_sources": case_set.cases_with_unattached_sources,

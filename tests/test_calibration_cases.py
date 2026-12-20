@@ -349,3 +349,31 @@ def test_manifest_records_transcript_coverage(tmp_path):
     assert payload["cases_without_transcripts"] == 1
     assert payload["transcripts_attached"] == 0
     assert payload["input_sha256s"] == [payload["input_sha256"]]
+
+
+def _report_event(shown: str, full: str) -> tuple[dict, dict]:
+    canonical = json.dumps({"messages": [], "raw_response": full}).encode()
+    sha = hashlib.sha256(canonical).hexdigest()
+    event = {
+        "event_type": "finding",
+        "payload": {"raw_response": shown, "evidence_artifact_ref": {"sha256": sha}},
+    }
+    return event, {sha: canonical}
+
+
+def test_a_report_the_timeline_cut_is_put_back_from_its_transcript():
+    full = "## Report\n\nerrors rose\nRunbook query probe: peak 1.495"
+    event, store = _report_event("## Report errors rose Run...", full)
+    events, restored = calibration_cases.restore_cut_reports([event], store)
+    assert restored == 1
+    assert events[0]["payload"]["raw_response"] == full
+    assert event["payload"]["raw_response"].endswith("...")  # the input is not edited
+
+
+@pytest.mark.parametrize(
+    "shown", ["## Report errors rose", "## Another report...", "## Report errors rose..."]
+)
+def test_a_report_that_was_not_cut_is_left_alone(shown):
+    event, store = _report_event(shown, "## Report\nerrors rose")
+    assert calibration_cases.restore_cut_reports([event], store) == ([event], 0)
+    assert calibration_cases.restore_cut_reports([event], {}) == ([event], 0)
