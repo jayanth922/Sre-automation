@@ -73,7 +73,7 @@ Rule: batch every open fix, verify offline, then spend.
   FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases and both
   verdicts per criterion.
 - Deployed (`3e34dd0`): `list_events` by deployment had missed pod events
-  (three unseen absences claimed); no live pod event seen since.
+  (three unseen absences claimed); a live restart now shows all.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
