@@ -67,9 +67,10 @@ Rule: batch every open fix, verify offline, then spend.
   memory, indexed runbook): back up and clear, with approval, after each
   run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6,7,8}/`).
   All cleared as of 2026-12-20.
-- Judge calibration: 5 real cases in the main checkout's
-  `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
-  gate needs 2 people (not `ai-`) on ≥20 real cases.
+- Judge calibration: 6 real cases in the main checkout's
+  `reports/judge-calibration-20261219-6cases/` (sixth = rehearsal 8), AI
+  drafts for all 6. The gate needs 2 people (not `ai-`) on ≥20 real cases
+  and both verdicts per criterion; every `evidence_support` draft is FAIL.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -96,7 +97,8 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Two people label the 5 cases (`label-sheet.html`); rehearsal 8 can be the
-   sixth. The gate needs ≥15 more real runs, across other scenarios.
+1. Two people label the 6 cases (`label-sheet.html`). Rehearsals 5–7 can be
+   added free (grades and transcripts are on the Codespace); then ≥11 more
+   real runs, on other scenarios.
 2. No further paid run is needed for the rehearsal goal. A run for
    calibration cases needs pricing and approval first.
