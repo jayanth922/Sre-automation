@@ -382,6 +382,21 @@ async def test_an_unreadable_latency_objective_is_unknown_not_healthy(prometheus
     assert "slo_burn_rate" not in metrics and "slo_breached" not in metrics
 
 
+def test_the_saturation_examples_read_memory_as_well_as_cpu():
+    """CPU alone calls a service that is about to be OOM-killed nearly idle."""
+    root = Path(__file__).parents[1]
+    example = mp.SEVERITY_EXAMPLES["saturation_query"]
+    meridian = json.loads((root / "examples/meridian/deployment/metrics-config.json").read_text())
+    settings = (root / "apps/dashboard/app/(dashboard)/clusters/[id]/settings/page.tsx").read_text()
+    for query in (example, meridian["saturation_query"]):
+        assert 'resource="cpu"' in query and 'resource="memory"' in query
+        # Without distinct labels `or` keeps only the first ratio.
+        assert '"resource", "cpu"' in query and '"resource", "memory"' in query
+        assert query.startswith("max(")
+        assert query.count("(") == query.count(")")
+    assert example in settings, "the settings page shows a different example"
+
+
 @pytest.mark.asyncio
 async def test_an_unreadable_latency_objective_never_hides_an_error_breach(prometheus):
     prometheus({'status=~"5.."': 1.0, "_bucket": None, "_count": 2.0, "[5m]": 2.0})

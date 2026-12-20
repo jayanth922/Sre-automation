@@ -40,10 +40,10 @@ const METRIC_FIELDS: {
   {
     key: "saturation_query",
     label: "Saturation ratio query (optional)",
-    def: 'avg(rate(process_cpu_seconds_total{job="$service"}[5m])) / avg(kube_pod_container_resource_limits{resource="cpu",container="$service"})',
+    def: 'max(label_replace(avg(rate(process_cpu_seconds_total{job="$service"}[5m])) / avg(kube_pod_container_resource_limits{resource="cpu",container="$service"}), "resource", "cpu", "", "") or label_replace(max(process_resident_memory_bytes{job="$service"}) / max(kube_pod_container_resource_limits{resource="memory",container="$service"}), "resource", "memory", "", ""))',
     kind: "input",
     optional: true,
-    help: "Must return 0.0–1.0, not a percentage. $service is replaced with the alerting service's name, so the reading describes that service rather than a cluster-wide average. Separate from the CPU query above, whose unit is yours to choose.",
+    help: "Must return 0.0–1.0, not a percentage. $service is replaced with the alerting service's name, so the reading describes that service rather than a cluster-wide average. The example takes the larger of CPU and memory use. Separate from the CPU query above, whose unit is yours to choose.",
   },
   {
     key: "slo_target",

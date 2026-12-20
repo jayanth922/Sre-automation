@@ -62,9 +62,21 @@ SEVERITY_EXAMPLES: Dict[str, str] = {
     # the reading describes the service that is actually on fire rather than
     # a cluster-wide average that dilutes it. A query without `$service` is
     # used verbatim.
+    #
+    # The larger of CPU and memory: a service about to be OOM-killed is full
+    # whatever its CPU reads. `label_replace` keeps the two ratios apart, since
+    # `or` would drop the second of two series with the same empty label set;
+    # either one alone still answers when the other is not exported.
     "saturation_query": (
-        'avg(rate(process_cpu_seconds_total{job="$service"}[5m])) '
-        '/ avg(kube_pod_container_resource_limits{resource="cpu",container="$service"})'
+        "max("
+        'label_replace(avg(rate(process_cpu_seconds_total{job="$service"}[5m])) '
+        '/ avg(kube_pod_container_resource_limits{resource="cpu",container="$service"}), '
+        '"resource", "cpu", "", "")'
+        " or "
+        'label_replace(max(process_resident_memory_bytes{job="$service"}) '
+        '/ max(kube_pod_container_resource_limits{resource="memory",container="$service"}), '
+        '"resource", "memory", "", "")'
+        ")"
     ),
     # Availability target as a fraction, e.g. 0.99 for "99% of requests
     # succeed". The error budget is 1 - slo_target.
