@@ -52,11 +52,13 @@ Rule: batch every open fix, verify offline, then spend.
   and stated right (round 2; round 1 skipped `get_golden_signals`). Close
   recorded as "Closed by the benchmark harness". No lane hit its limit.
 - **`f9329dc` fixes rehearsal 5's three free bugs** (deployed in `853d473`):
-  (1) `get_golden_signals` leads with a `summary` key naming every reading,
-  and a digest cut says it is a cut, not absence. (2) The bench approval
-  runs as a task, so the oracle keeps polling (it was blind for 5 min,
-  which inflated MTTR). (3) `mark-resolved` takes `closed_by`; the harness
+  a `summary` key leads `get_golden_signals`; a digest cut says so; the
+  bench approval runs as a task, so the oracle keeps polling; the harness
   close is a system event, "Closed by the benchmark harness".
+- **`131530c` (local, not pushed or deployed):** the runtime calls
+  `get_golden_signals` before the metrics lane's first turn, through the
+  lane's own tool. Its summary goes in the brief and the lane report.
+  Prompt and graph hashes change.
 - 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
 - `853d473` (CI images, 10 signed digests) is deployed on Codespace
   `sentinel-rehearsal-r6479vgrgj6254pj`, spend HALTED, preflight PASS.
@@ -81,7 +83,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite in CI's env at `f9329dc`: 3398 passed, 6 skipped (`uv sync --frozen --python
+- Full suite in CI's env at `131530c`: 3417 passed, 6 skipped (`uv sync --frozen --python
   3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
@@ -98,6 +100,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Candidate fix: metrics specialist calls `get_golden_signals` first
-   (saves a round; changes prompt hashes). Batch with the next fixes.
+1. With approval: push `8ff93bb`..`131530c`, deploy after CI, price
+   rehearsal 7. It checks that round 1 now covers latency and saturation.
 2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
