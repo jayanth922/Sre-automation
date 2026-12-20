@@ -942,6 +942,48 @@ def test_the_duplicate_is_only_visible_after_targets_are_canonicalized():
     assert requests[0]["action"]["target"] == "inventory-service"
 
 
+def test_a_write_runs_on_the_deployment_the_plan_names_not_the_alerted_one():
+    """Seen live 2026-12-20: a slow payment-service fired CheckoutHighLatency,
+    the approved plan restarted payment-service, and checkout-service was
+    restarted instead because the alert's label replaced the target."""
+    plan = FakePlan(
+        [
+            FakeAction("restart", "payment-service", {"namespace": "demo-app"}),
+            FakeAction("restart", "inventory-service", {"namespace": "demo-app"}),
+        ]
+    )
+
+    requests = _autonomous_requests(plan)
+
+    assert [r["action"]["target"] for r in requests] == [
+        "payment-service",
+        "inventory-service",
+    ]
+
+
+@pytest.mark.parametrize(
+    "target, expected",
+    [
+        ("payment-service", "payment-service"),
+        ("`deployment/payment-service`", "payment-service"),
+        ("demo-app/payment-service", "payment-service"),
+        ("payment-service pods (canary only)", "payment-service"),
+        ("deployment/payment-service (all pods)", "payment-service"),
+        ("inventory-service:process-handler-pods", "inventory-service"),
+        ("the inventory deployment", "inventory-service"),
+        # Prose about some other service is never run on the alerted one.
+        ("the payment deployment", ""),
+        ("the payment-service deployment behind inventory", ""),
+        ("planner prose target", ""),
+        ("", ""),
+    ],
+)
+def test_write_target_names_an_object_or_nothing(target, expected):
+    from sre_agent.executor import write_target
+
+    assert write_target(target, "inventory-service") == expected
+
+
 def test_the_same_action_type_with_different_parameters_is_not_a_duplicate():
     """The contrast that gives the dedup its meaning: identity is the whole
     mutation, not the action type or the target alone."""

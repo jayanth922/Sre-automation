@@ -144,6 +144,32 @@ def test_a_negated_call_prescribes_nothing():
     assert not authorize_plan([_act("scale", "api")], [rb], "X").authorized
 
 
+def test_a_placeholder_step_covers_the_alerted_service_and_no_other():
+    """Writes run on the deployment the plan names, so `<service>` has to mean
+    the alerted service: otherwise it would authorize restarting anything."""
+    rb = parse_runbook(
+        "rb", "Alert Name: X\n\n## Action\n\nrestart_deployment(name=\"<service>\")\n"
+    )
+
+    def verdict(target):
+        return authorize_plan([_act("restart", target)], [rb], "X", "checkout-service")
+
+    assert verdict("checkout-service").authorized
+    assert verdict("the checkout deployment").authorized
+    assert not verdict("payment-service").authorized
+    assert not verdict("the payment deployment").authorized
+
+
+def test_a_named_dependency_step_covers_that_dependency(library):
+    def verdict(target):
+        return authorize_plan(
+            [_act("restart", target)], library, "CheckoutHighLatency", "checkout-service"
+        )
+
+    assert verdict("payment-service").authorized
+    assert not verdict("load-generator").authorized
+
+
 def test_calls_outside_an_action_section_prescribe_nothing():
     rb = parse_runbook(
         "rb", "Alert Name: X\n\n## Diagnosis\n\nrestart_deployment(name=\"api\")\n"

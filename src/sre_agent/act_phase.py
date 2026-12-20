@@ -55,6 +55,7 @@ from .executor import (
     live_tool_for_action,
     missing_capability_reason,
     withheld_mutations,
+    write_target,
 )
 from .mutation_gateway import (
     ESCALATING_REJECTIONS,
@@ -1030,8 +1031,8 @@ def build_live_action_requests(
     environment = str(getattr(context, "environment", "production") or "production")
     risk_score = _plan_risk_score(plan)
 
-    # The Planner's target is display text. The alert's service/app label is
-    # the canonical resource identifier for cluster actions.
+    # The Planner's target may be display text; `write_target` resolves it, and
+    # falls back to the alert's service/app label only for prose about it.
     alert_labels = _get(_get(state, "alert_context"), "labels", {}) or {}
     canonical_service = str(
         alert_labels.get("service") or alert_labels.get("app") or ""
@@ -1080,11 +1081,13 @@ def build_live_action_requests(
         # A pod recreation keeps the pod it names: no pod is called after its
         # service, and binding proved this one belongs to it.
         if (
-            canonical_service
-            and action_payload["action_type"] in EXECUTOR_TOOL_MAP
+            action_payload["action_type"] in EXECUTOR_TOOL_MAP
             and not addresses_pod(action)
         ):
-            live_action = _with_target(action, canonical_service)
+            # Unresolved prose keeps its text: binding refused it already.
+            resolved = write_target(action_payload["target"], canonical_service)
+            if resolved:
+                live_action = _with_target(action, resolved)
 
         # A plan that names the same mutation twice applies it twice. The
         # idempotency key above hashes `action_index`, so two identical actions
@@ -1097,7 +1100,7 @@ def build_live_action_requests(
         # Deduplicating after canonicalization is the point, because that is
         # what creates most of these: two actions the planner wrote against
         # different display text ("inventory-service", "the inventory
-        # deployment") are both rewritten onto the alert's canonical service
+        # deployment") are both resolved to the one deployment they mean
         # just above, and only then are they visibly the same mutation. Doing
         # it here rather than at the gateway also keeps it deterministic --
         # the boundary's answer would depend on a live idempotency store and

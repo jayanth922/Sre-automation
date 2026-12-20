@@ -306,6 +306,39 @@ def test_a_restart_runs_on_the_expected_template_as_a_compare_and_swap(server):
     assert cluster.template_hash() != TEMPLATE_HASH
 
 
+def _bound_names(*actions):
+    """The deployments binding reads and records, for an alert on checkout."""
+    asked = []
+
+    async def caller(tool, args):
+        asked.append(args.get("deployment") or args.get("name"))
+        return json.dumps({"error": "not needed here"})
+
+    state = _bind(_state(*actions), caller)
+    records = [
+        *state["metadata"].get("rollback_bindings", []),
+        *state["metadata"].get("write_preconditions", []),
+    ]
+    return [r["deployment"] for r in records], [r.get("reason", "") for r in records], asked
+
+
+@pytest.mark.parametrize("action_type", ["restart", "scale", "rollback"])
+def test_a_write_is_bound_to_the_deployment_the_plan_names(action_type):
+    """The alert is on checkout; the fault, and the plan, are on payment."""
+    names, _, asked = _bound_names(_action(action_type, "payment-service", replicas=3))
+
+    assert names == ["payment-service"]
+    assert set(asked) == {"payment-service"}
+
+
+@pytest.mark.parametrize("action_type", ["restart", "rollback"])
+def test_a_write_whose_target_is_unclear_is_refused_without_a_read(action_type):
+    names, reasons, asked = _bound_names(_action(action_type, "the payment deployment"))
+
+    assert names == [""] and asked == []
+    assert "names no deployment" in reasons[0]
+
+
 def test_a_restart_after_another_deploy_is_refused_as_drift(server):
     cluster = Cluster()
     cluster.deploy()

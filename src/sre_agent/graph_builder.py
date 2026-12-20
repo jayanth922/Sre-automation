@@ -2297,9 +2297,8 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
     alert_runbooks: List[Any] = []
     if runbook_only:
         alert_name = alert_context.alert_name if alert_context else ""
-        alert_service = (
-            (alert_context.labels or {}).get("service", "") if alert_context else ""
-        )
+        alert_labels = (alert_context.labels or {}) if alert_context else {}
+        alert_service = alert_labels.get("service") or alert_labels.get("app") or ""
         content_tool = next(
             (t for t in tools if "get_runbook_content" in getattr(t, "name", "")), None
         )
@@ -2736,7 +2735,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
 
         if runbook_only:
             verdict = authorize_plan(
-                plan.actions, alert_runbooks, alert_context.alert_name
+                plan.actions, alert_runbooks, alert_context.alert_name, alert_service
             )
             if not verdict.authorized:
                 logger.warning(f"📘 PlannerNode: plan rejected — {verdict.reason}")

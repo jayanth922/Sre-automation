@@ -75,7 +75,7 @@ def binds(tool_name: Optional[str]) -> bool:
 
 def addresses_pod(action: Any) -> bool:
     """A pod recreation is dispatched against the pod it names; every other
-    write against the alert's service, whatever text the planner wrote."""
+    write against the deployment `executor.write_target` resolves."""
     from .executor import executor_tool_for_action
 
     return _KIND_BY_TOOL.get(str(executor_tool_for_action(action) or "")) == POD
@@ -219,6 +219,7 @@ async def bind_preconditions(
         build_executor_tool_caller,
         executor_tool_for_action,
         live_resource_name,
+        write_target,
     )
 
     plan = _get(state, "remediation_plan")
@@ -228,15 +229,14 @@ async def bind_preconditions(
         return {}
 
     metadata = dict(_get(state, "metadata", {}) or {})
-    # The act phase dispatches every cluster write against the alert's service
-    # label, not the planner's display text: bind the object it will address.
+    # Bind the object the act phase will address: `write_target` decides it there too.
     labels = _get(_get(state, "alert_context"), "labels", {}) or {}
     canonical = str(_get(labels, "service") or _get(labels, "app") or "").strip()
 
     def resource(action: Any) -> str:
         if addresses_pod(action):
             return live_resource_name(_get(action, "target", ""))
-        return live_resource_name(canonical or _get(action, "target", ""))
+        return write_target(_get(action, "target", ""), canonical)
 
     def namespace_of(action: Any) -> str:
         params = _get(action, "parameters", {}) or {}

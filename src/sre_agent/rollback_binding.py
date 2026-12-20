@@ -212,7 +212,7 @@ async def bind_rollbacks(
     history each one was read from. Any binding the planner wrote itself is
     replaced — the target comes from the cluster, never from the model.
     """
-    from .executor import build_executor_tool_caller, live_resource_name
+    from .executor import build_executor_tool_caller, write_target
 
     plan = _get(state, "remediation_plan")
     actions = list(_get(plan, "actions", []) or [])
@@ -224,7 +224,7 @@ async def bind_rollbacks(
     canonical = str(_get(labels, "service") or _get(labels, "app") or "").strip()
 
     def resource(action: Any) -> str:
-        return live_resource_name(canonical or _get(action, "target", ""))
+        return write_target(_get(action, "target", ""), canonical)
 
     caller_error = ""
     if tool_caller is None:

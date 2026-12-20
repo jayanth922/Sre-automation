@@ -94,9 +94,16 @@ class RunbookBranch:
     heading: str
     prescriptions: Tuple[Prescription, ...]
 
-    def covers(self, tool: str, target: str) -> bool:
+    def covers(self, tool: str, target: str, service: str = "") -> bool:
+        """``<service>`` in a runbook is the alerted service, so once that is
+        known a placeholder step covers it and no other deployment."""
         return any(
-            p.tool == tool and p.target in (WILDCARD, target) for p in self.prescriptions
+            p.tool == tool
+            and (
+                p.target == target
+                or (p.target == WILDCARD and (not service or target == service))
+            )
+            for p in self.prescriptions
         )
 
 
@@ -249,14 +256,24 @@ def source_unavailable_verdict(alert_name: str, error: Any) -> RunbookVerdict:
 
 
 def authorize_plan(
-    actions: Sequence[Any], runbooks: Sequence[Runbook], alert_name: str
+    actions: Sequence[Any],
+    runbooks: Sequence[Runbook],
+    alert_name: str,
+    service: str = "",
 ) -> RunbookVerdict:
-    """Is every mutating action prescribed by one branch of one runbook for this alert?"""
+    """Is every mutating action prescribed by one branch of one runbook for this alert?
+
+    Each action is judged on the deployment it would run on (`write_target`),
+    not on the planner's wording.
+    """
+    from .executor import write_target
+
+    service = _normalize_target(service)
     applicable = applicable_runbooks(runbooks, alert_name)
     mutating = [
         (
             action_tool(a),
-            _normalize_target(getattr(a, "target", "")),
+            write_target(getattr(a, "target", ""), service),
             f"{str(getattr(a, 'action_type', '')).lower()} {getattr(a, 'target', '')}",
         )
         for a in actions
@@ -277,7 +294,7 @@ def authorize_plan(
         )
     for rb in applicable:
         for branch in rb.branches:
-            if all(tool and branch.covers(tool, target) for tool, target, _ in mutating):
+            if all(tool and branch.covers(tool, target, service) for tool, target, _ in mutating):
                 return RunbookVerdict(
                     authorized=True, runbook=rb.title, url=rb.url, branch=branch.heading,
                     reason=f"Every action is prescribed by '{rb.title}' → '{branch.heading}'.",
@@ -286,7 +303,7 @@ def authorize_plan(
         label
         for tool, target, label in mutating
         if not tool
-        or not any(b.covers(tool, target) for rb in applicable for b in rb.branches)
+        or not any(b.covers(tool, target, service) for rb in applicable for b in rb.branches)
     )
     titles = ", ".join(rb.title for rb in applicable)
     if unprescribed:

@@ -505,6 +505,40 @@ def live_resource_name(target: Any) -> str:
     return match.group(0) if match else text
 
 
+# `payment-service`, `deployment/payment-service`, `meridian/payment-service`.
+_NAMED_OBJECT_RE = re.compile(
+    r"(?:[a-z0-9][-a-z0-9.]*/)*([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)"
+)
+
+
+def write_target(target: Any, service: Any = "") -> str:
+    """The deployment a planned write runs on, or "" when that is unclear.
+
+    The runbook check, the binding and the dispatch all call this, so the
+    object that was authorized is the object that changes. A target that names
+    an object is that object, whichever service the alert came from: a slow
+    dependency is fixed on the dependency. Only prose ("the inventory
+    deployment") falls back to the alerted ``service``, and only when it
+    mentions that service; anything else is refused at binding, not guessed.
+    """
+    text = str(target or "").strip().strip("`'\"").strip().lower()
+    named = _NAMED_OBJECT_RE.fullmatch(text)
+    if named:
+        return named.group(1)
+    alerted = live_resource_name(service)
+    if not alerted:
+        return live_resource_name(text)
+    # "checkout-service:handler-pods", "payment-service pods (canary only)".
+    lead = _NAMED_OBJECT_RE.fullmatch(re.split(r"[\s:(,]", text, maxsplit=1)[0])
+    if lead and (lead.group(1) == alerted or "-" in lead.group(1) or "/" in lead.group(0)):
+        return lead.group(1)
+    words = set(re.findall(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", text))
+    others = {w for w in words if w.endswith("-service")} - {alerted}
+    if not others and words & {alerted, alerted.removesuffix("-service")}:
+        return alerted
+    return ""
+
+
 _RESOURCE_FIELD_ALIASES = {
     "memory": ("memory", "proposed_memory_limit", "memory_limit", "new_memory_limit"),
     "cpu": ("cpu", "proposed_cpu_limit", "cpu_limit", "new_cpu_limit"),

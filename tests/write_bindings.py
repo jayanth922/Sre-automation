@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from sre_agent.executor import executor_tool_for_action, live_resource_name
+from sre_agent.executor import executor_tool_for_action, live_resource_name, write_target
 from sre_agent.rollback_binding import _get, _replace
 from sre_agent.write_preconditions import (
     _KIND_BY_TOOL,
@@ -44,8 +44,8 @@ def bound(
 ) -> Dict[str, Any]:
     """``parameters`` with the precondition the binder would record.
 
-    ``service`` is the alert's service label, which the act phase dispatches
-    against in place of the planner's target. Unchanged when the write binds
+    ``service`` is the alert's service label, which prose targets fall back
+    to (``executor.write_target``). Unchanged when the write binds
     nothing (a read, a notification, a config change with no surface a tool
     can change) or is already bound.
     """
@@ -56,7 +56,7 @@ def bound(
         return params
     params["namespace"] = str(params.get("namespace") or namespace)
     # A pod recreation keeps the pod it names (`addresses_pod`).
-    name = live_resource_name(target if kind == POD else service or target)
+    name = live_resource_name(target) if kind == POD else write_target(target, service)
     if kind == TEMPLATE:
         binding: Dict[str, Any] = {
             "deployment": name,

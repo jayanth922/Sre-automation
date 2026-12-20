@@ -344,7 +344,7 @@ def test_live_act_hands_the_exact_action_batch_to_temporal(monkeypatch):
         actions=[
             RemediationAction(
                 action_type="restart",
-                target="planner prose target",
+                target="inventory-service pods (all replicas)",
                 parameters={"namespace": "demo-app"},
                 safety_check="ok",
             ),
