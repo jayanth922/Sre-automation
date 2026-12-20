@@ -371,7 +371,7 @@ def test_the_kubernetes_reader_has_a_timeline_role_but_no_queue_role():
     assert timeline_specialist_role("unknown_agent") == "system"
 
 
-def _kubernetes_lane(monkeypatch, report):
+def _kubernetes_lane(monkeypatch, report, artifact=None):
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
     from langchain_core.messages import AIMessage
 
@@ -388,7 +388,7 @@ def _kubernetes_lane(monkeypatch, report):
         return "paraphrase"
 
     async def fake_artifact_metadata(state, **kwargs):
-        return {}, None
+        return {}, artifact
 
     monkeypatch.setattr(agent_nodes, "emit_timeline_event", fake_emit)
     monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", fake_narrate)
@@ -436,3 +436,69 @@ def test_the_kubernetes_report_lands_on_the_timeline_without_a_narration_call(mo
     assert event["speaker_role"] == "kubernetes_specialist"
     assert event["payload"]["agent_name"] == "kubernetes_agent"
     assert "CACHE_TTL from 300 to 5" in event["payload"]["raw_response"]
+
+
+# --------------------------------------------------------------------------
+# The timeline keeps the report the diagnosis was written from
+# --------------------------------------------------------------------------
+
+_PROBE_LINE = "sum(rate(payment_failures_total[5m])): peak 1.495, latest 1.424"
+
+
+def _long_report(chars):
+    """A report that ends, as the metrics lane's do, in the runtime's reading."""
+    body = "## Errors\n" + "- `http_errors_total` rose\n" * (chars // 27)
+    return f"{body}\nRunbook query probe:\n{_PROBE_LINE}"
+
+
+def _stored_and_read(monkeypatch, report, artifact):
+    """What the timeline stored, and what the graph's state carries on.
+
+    The fake lane calls no tools, so the node adds its own note after the report.
+    """
+    node, emitted, _ = _kubernetes_lane(monkeypatch, report, artifact)
+    out = asyncio.run(
+        node(
+            {
+                "current_query": "Investigate CheckoutHighErrorRate",
+                "alert_context": {"alert_name": "CheckoutHighErrorRate", "labels": {}},
+                "metadata": {"incident_id": "11111111-1111-1111-1111-111111111111"},
+                "agent_results": {},
+            }
+        )
+    )
+    [event] = emitted
+    return event["payload"]["raw_response"], out["agent_results"]["kubernetes_agent"]
+
+
+@pytest.mark.parametrize("chars", [9_000, 30_000])
+def test_the_stored_report_is_the_one_the_diagnosis_read(monkeypatch, chars):
+    """It was cut at 8000 characters, from the end, where the runtime puts its
+    own readings: rehearsals 6 to 8 (2026-12-20) lost them, and a labeller could
+    not find values that the diagnosis had quoted correctly."""
+    stored, read = _stored_and_read(
+        monkeypatch, _long_report(chars), {"sha256": "a" * 64}
+    )
+
+    assert stored == read
+    assert _PROBE_LINE in stored
+    assert ("middle omitted" in stored) is (chars > 12_000)
+    assert len(stored) <= 12_000
+    # Line breaks too: they are how a later brief finds the report's sections.
+    assert stored.startswith("## Errors\n- ")
+
+
+def test_without_an_evidence_artifact_the_timeline_keeps_the_whole_report(monkeypatch):
+    """The omission points at the artifact. With none, this is the only copy."""
+    report = _long_report(30_000)
+    stored, read = _stored_and_read(monkeypatch, report, None)
+
+    assert stored == read
+    assert stored.startswith(report)
+
+
+def test_the_stored_final_response_is_not_cut():
+    final = "## Root cause\n" + "- evidence line\n" * 700 + "Automatic execution is disabled."
+    _, payload = build_supervisor_summary_content(final, {}, "Investigate")
+
+    assert payload["raw_final_response"] == final

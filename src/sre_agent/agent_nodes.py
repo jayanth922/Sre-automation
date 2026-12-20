@@ -1569,7 +1569,9 @@ class BaseAgentNode:
                 finding_content, finding_payload = build_specialist_finding_content(
                     specialist_agent_name,
                     state.get("current_query", ""),
-                    agent_response,
+                    # What the rest of the graph reads, not the longer original:
+                    # a diagnosis is checked against what it was written from.
+                    state_agent_response,
                     narrative=narrative_text,
                 )
                 finding_payload["narrative"] = narrative_text or finding_content

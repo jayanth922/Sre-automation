@@ -71,10 +71,10 @@ Rule: batch every open fix, verify offline, then spend.
   `reports/judge-calibration-20261219-9cases/` (rehearsals 5–8 included), AI
   labels for all: `causal_chain` 4 PASS, 5 FAIL; `evidence_support` 1 PASS
   (close), 8 FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases.
-- Deployed (`3e34dd0`): `list_events` by deployment had missed pod events
-  (three unseen absences claimed); a live restart now shows all.
-- Deployed (`5b571fb`): `first_match_in_window` had ignored its pattern
-  (misread as onset, rehearsals 5, 7); now matches raw Loki.
+- Deployed (`3e34dd0`): `list_events` by deployment includes pod events.
+- Deployed (`5b571fb`): `first_match_in_window` honours its pattern.
+- Not deployed: the timeline stores the report the diagnosis read; it had
+  cut at 8000 characters, losing the closing probe readings.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -85,7 +85,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite with the onset fix: 3461 passed, 6 skipped (`uv sync
+- Full suite with the timeline fix: 3465 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
