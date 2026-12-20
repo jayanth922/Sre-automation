@@ -1277,7 +1277,8 @@ def apply_skill_learning(
     """Self-improving loop: propose prior skills; record only verified successes.
 
     Dry-run, blocked, failed, and unknown outcomes become negative exemplars and
-    never increment successful skill counts. ``store`` is injectable for tests.
+    never increment successful skill counts. A handoff to a person records
+    neither. ``store`` is injectable for tests.
     """
     from .skill_store import (
         get_skill_store,
@@ -1354,7 +1355,7 @@ def apply_skill_learning(
             run_manifest_sha256=run_manifest_sha256,
             config_fingerprint=config_fingerprint,
         )
-    elif incident_id:
+    elif incident_id and eligibility.outcome_class != "handed_off":
         try:
             negative = build_negative_exemplar(
                 eligibility=eligibility,

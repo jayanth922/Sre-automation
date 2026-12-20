@@ -108,6 +108,64 @@ def test_a_successful_page_is_not_a_successful_fix():
     assert eligibility.eligible_for_success is False
 
 
+_PAGED = {"action_type": "escalate", "target": "payment-service", "status": "EXECUTED"}
+
+
+def _handoff_report(*planned):
+    return ActReport(
+        severity="SEV2",
+        severity_rationale="test",
+        plan_present=True,
+        aggregate_decision="autonomous",
+        action_reports=[{"action_type": name, "decision": "auto"} for name in planned],
+        # The planning pass leaves every action here as a dry run.
+        executed=[{"action_type": name, "status": "DRY_RUN"} for name in planned],
+        summary="1/1 action(s) dry-run-executed",
+    )
+
+
+def test_handing_an_outage_to_a_person_is_learned_as_neither_good_nor_bad():
+    """77219d10, 2026-12-20: a payment provider's own outage, rightly escalated,
+    was recorded as a negative example of class `dry_run`."""
+    store = skill_store.InMemorySkillStore()
+    learned = apply_skill_learning(
+        {"alert_context": _alert(), "incident_id": "inc-1"},
+        _handoff_report("escalate"),
+        store=store,
+        live_results=[_PAGED],
+    )
+    assert learned["learning_eligibility"]["outcome_class"] == "handed_off"
+    assert learned["learning_eligibility"]["eligible_for_success"] is False
+    assert learned["recorded_skill"] is None
+    assert learned["negative_exemplar"] is None
+    assert store.all() == []
+
+
+@pytest.mark.parametrize(
+    "planned, live_results",
+    [
+        # Nobody was reached.
+        (("escalate",), [{**_PAGED, "status": "ERROR"}]),
+        (("escalate",), []),
+        # A change was wanted and did not land.
+        (("restart", "escalate"), [_PAGED]),
+        (
+            ("escalate",),
+            [_PAGED, {"action_type": "restart", "status": "REFUSED"}],
+        ),
+        # Reading is not telling anyone.
+        (("inspect",), [{"action_type": "inspect", "status": "EXECUTED"}]),
+    ],
+)
+def test_only_a_page_that_went_out_on_a_plan_with_no_change_is_a_handoff(
+    planned, live_results
+):
+    eligibility = vl.assess_learning_eligibility(
+        act_report=_handoff_report(*planned), live_results=live_results
+    )
+    assert eligibility.outcome_class != "handed_off"
+
+
 def test_memory_metadata_requires_verified_success():
     eligibility = vl.assess_learning_eligibility(
         verification_outcome={"status": "FAILED"},

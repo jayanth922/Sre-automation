@@ -466,7 +466,7 @@ async def _publish_run_runbook(
 
     Only a verified recovery becomes a successful exemplar. A blocked, dry-run,
     failed or unknown outcome may leave a negative postmortem marked as such,
-    never a successful runbook.
+    never a successful runbook. A handoff to a person leaves neither.
     """
     if not current_ablation().writes_learned_memory:
         # A runbook is learned memory too: it is indexed for recall, and the
@@ -488,6 +488,10 @@ async def _publish_run_runbook(
             executed=report_payload.get("executed"),
             human_approved=human_approved,
         ).to_dict()
+    if eligibility.get("outcome_class") == "handed_off":
+        logger.info("📝 ACT: incident handed to a person — no runbook written")
+        report_payload["generated_runbook"] = None
+        return
     rb_input = input_from_act(
         state, report, skill_id=skill_id, live_results=report_payload.get("live_results")
     )

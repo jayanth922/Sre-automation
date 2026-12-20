@@ -458,3 +458,28 @@ def test_an_experiment_freezes_runbook_generation_with_the_rest_of_memory(
             "generated_runbook": None,
             "negative_runbook": "https://notion.test/runbook",
         }
+
+
+def test_a_handoff_to_a_person_writes_no_runbook(monkeypatch):
+    """A negative page would tell the next run not to escalate an outage only
+    the provider can end."""
+    import sre_agent.runbook_generator as runbook_generator
+
+    async def write(*_args, **_kwargs):
+        raise AssertionError("a handoff must not be written up")
+
+    monkeypatch.setattr(runbook_generator, "write_runbook", write)
+    monkeypatch.setattr(runbook_generator, "write_runbook_generative", write)
+    monkeypatch.setattr(graph_builder, "current_ablation", lambda: _Ablation(True))
+
+    payload: dict = {}
+    asyncio.run(
+        graph_builder._publish_run_runbook(
+            {},
+            object(),
+            payload,
+            eligibility={"eligible_for_success": False, "outcome_class": "handed_off"},
+            human_approved=False,
+        )
+    )
+    assert payload == {"generated_runbook": None}
