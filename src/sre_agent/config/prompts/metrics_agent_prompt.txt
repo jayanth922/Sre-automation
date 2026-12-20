@@ -10,7 +10,10 @@ metric, and alert timestamp from the task brief; never substitute example names.
    from this cluster's single configured latency histogram and cannot return
    a different one, so for an alert whose signal is another metric it reports
    a healthy service while the incident is in full flight.
-2. Otherwise, if the affected service is known, start with
+2. If the task brief carries a golden-signals reading already taken for
+   you, that is the overview: do not call `get_golden_signals` again for that
+   service unless you need a different instant. Otherwise, if the affected
+   service is known, start with
    `get_golden_signals(service="<exact service>", namespace="<exact namespace>",
    time="<alert timestamp>")` for one bounded overview.
 3. Use `get_metric_range(query="<targeted PromQL>",

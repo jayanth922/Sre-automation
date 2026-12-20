@@ -42,7 +42,10 @@ from .narrative import (
 )
 from .prompt_loader import prompt_loader
 from .runbook_probe import (
+    GOLDEN_SIGNALS_PROBE_SOURCE,
+    RUNBOOK_PROBE_SOURCE,
     metrics_probe_caller,
+    probe_golden_signals,
     probe_payload,
     probe_runbook_queries,
 )
@@ -260,26 +263,48 @@ def _bounded_lines(text: str, limit: int) -> str:
     )
 
 
-# Matched against text that may already have been cut to a cap, so it is
+# Matched against text that may already have been cut to a cap, so each is
 # the opening clause rather than the whole note: a truncated copy still
 # answers "is this lane already carrying the probe?" correctly.
 _PROBE_NOTE_HEADER = "Runbook query probe -- measured by the runtime"
+_GOLDEN_NOTE_HEADER = "Golden signals probe -- measured by the runtime"
+
+# (envelope source, note header, what kind of number it is), in report order.
+_PROBE_NOTES = (
+    (
+        RUNBOOK_PROBE_SOURCE,
+        _PROBE_NOTE_HEADER,
+        "so these are arithmetic over live series and not a model's claim",
+    ),
+    (
+        GOLDEN_SIGNALS_PROBE_SOURCE,
+        _GOLDEN_NOTE_HEADER,
+        "so these are the tool's own readings and not a model's claim",
+    ),
+)
 
 
-def _probe_measurement_note(runbook_probe_block: str) -> str:
-    """The runbook probe's numbers, restated as a finding of the runtime's."""
-    payload = probe_payload(runbook_probe_block)
-    if not payload:
-        return ""
-    return (
-        f"{_PROBE_NOTE_HEADER} before this lane's "
-        "first turn, so these are arithmetic over live series and not a "
-        "model's claim:\n" + payload[:_PROBE_SALVAGE_MAX_CHARS]
-    )
+def _probe_measurement_note(probe_blocks: str, existing: str = "") -> str:
+    """Each probe's numbers, restated as a finding of the runtime's.
+
+    A note whose header `existing` already carries is left out, so text that
+    has been through here once is never given the same note twice.
+    """
+    notes: List[str] = []
+    for source, header, provenance in _PROBE_NOTES:
+        if header in (existing or ""):
+            continue
+        payload = probe_payload(probe_blocks, source=source)
+        if payload:
+            notes.append(
+                f"{header} before this lane's first turn, {provenance}:\n"
+                + payload[:_PROBE_SALVAGE_MAX_CHARS]
+            )
+    return "\n\n".join(notes)
 
 
 def _salvaged_evidence(
-    messages: List[Any], runbook_probe_block: str, existing: str = ""
+    messages: List[Any], probe_blocks: str, existing: str = ""
 ) -> str:
     """Everything the runtime already holds for a lane that reported nothing.
 
@@ -289,8 +314,8 @@ def _salvaged_evidence(
     anything twice.
     """
     parts: List[str] = []
-    probe_note = _probe_measurement_note(runbook_probe_block)
-    if probe_note and _PROBE_NOTE_HEADER not in (existing or ""):
+    probe_note = _probe_measurement_note(probe_blocks, existing)
+    if probe_note:
         parts.append(probe_note)
     if _EVIDENCE_DIGEST_HEADER not in (existing or ""):
         digest = _partial_evidence_digest(
@@ -806,6 +831,30 @@ class BaseAgentNode:
             )
             return ""
 
+    async def _probe_golden_signals(self, state: AgentState) -> str:
+        """Read the alerting service's golden signals before the first turn.
+
+        Rehearsal 6 (2026-12-19) left this to the model: its first metrics
+        round ran nine range queries and never the overview, and a second
+        round was paid for just to measure latency and saturation. Fail-soft
+        like the runbook probe: any failure leaves the lane as it was.
+        """
+        try:
+            caller = metrics_probe_caller(self.tools, required="get_golden_signals")
+            if caller is None:
+                return ""
+            return await probe_golden_signals(
+                alert_service(state.get("alert_context")), tool_caller=caller
+            )
+        except Exception as probe_error:
+            logger.warning(
+                "%s - golden-signals probe skipped (%s): %s",
+                self.name,
+                type(probe_error).__name__,
+                probe_error,
+            )
+            return ""
+
     async def __call__(self, state: AgentState) -> Dict[str, Any]:
         """Process the current state and return updated state."""
         try:
@@ -878,8 +927,17 @@ class BaseAgentNode:
             # Kept, not merely passed. These are the runtime's own numbers for
             # the runbook's gating query; if the lane that receives them never
             # reports, they are still the best evidence in the incident.
-            runbook_probe_block = (
-                await self._probe_runbook_queries(state) if runbook_hints else ""
+            # The golden-signals overview is read alongside: one call, no
+            # model turn, and the lane never has to remember to make it.
+            if runbook_hints:
+                runbook_probe_block, golden_signals_block = await asyncio.gather(
+                    self._probe_runbook_queries(state),
+                    self._probe_golden_signals(state),
+                )
+            else:
+                runbook_probe_block, golden_signals_block = "", ""
+            probe_blocks = "\n\n".join(
+                block for block in (runbook_probe_block, golden_signals_block) if block
             )
             agent_prompt = build_specialist_task_brief(
                 specialist_role=specialist_role,
@@ -892,6 +950,7 @@ class BaseAgentNode:
                 ),
                 runbook_query_hints=runbook_hints,
                 runbook_probe=runbook_probe_block,
+                golden_signals_probe=golden_signals_block,
                 own_earlier_report=state.get("earlier_round_report"),
             )
 
@@ -1378,7 +1437,7 @@ class BaseAgentNode:
             # wrote is not a finding, and its results are still unreported.
             if not model_text_captured or cut_short_reason in _STOPPED_MID_ROUND:
                 salvage = _salvaged_evidence(
-                    all_messages, runbook_probe_block, agent_response
+                    all_messages, probe_blocks, agent_response
                 )
                 if salvage:
                     agent_response = (
@@ -1402,8 +1461,8 @@ class BaseAgentNode:
             # is a fact about the lane; the probe is arithmetic over live
             # series either way, and it is the only exact query string and
             # observation time anyone downstream ever gets.
-            probe_note = _probe_measurement_note(runbook_probe_block)
-            if probe_note and _PROBE_NOTE_HEADER not in (agent_response or ""):
+            probe_note = _probe_measurement_note(probe_blocks, agent_response)
+            if probe_note:
                 # Appended last on purpose: the finding is cut before it
                 # enters the next lane's brief, so the lane's own prose comes
                 # first there, while the reflector -- which reads the whole
@@ -1414,7 +1473,7 @@ class BaseAgentNode:
                     else probe_note
                 )
                 logger.info(
-                    "%s - carried the runbook probe into the lane report",
+                    "%s - carried the runtime's probes into the lane report",
                     self.name,
                 )
 

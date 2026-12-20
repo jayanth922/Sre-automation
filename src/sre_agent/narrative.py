@@ -368,6 +368,7 @@ def build_specialist_task_brief(
     namespace_scope: Optional[str] = None,
     runbook_query_hints: bool = False,
     runbook_probe: Optional[str] = None,
+    golden_signals_probe: Optional[str] = None,
     own_earlier_report: Any = None,
 ) -> str:
     """Build a rich task brief that the specialist LLM receives as its user prompt.
@@ -446,6 +447,13 @@ def build_specialist_task_brief(
         if probe_block:
             lines.append(probe_block)
             lines.append("")
+
+    # Also measured before the first turn, and shown with or without a
+    # runbook: it is the overview the lane would otherwise spend a turn on.
+    golden_block = (golden_signals_probe or "").strip()
+    if golden_block:
+        lines.append(golden_block)
+        lines.append("")
 
     prior_block = _format_prior_findings(prior_findings)
     if prior_block:
