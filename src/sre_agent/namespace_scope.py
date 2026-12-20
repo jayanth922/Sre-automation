@@ -240,9 +240,12 @@ def _enforce_investigation_query_scope(
                 "the firing alert's name (a free-text query alone is too broad)"
             )
     elif tool_name == "list_pods":
-        if not str(args.get("label_selector") or "").strip():
+        if not any(
+            str(args.get(key) or "").strip() for key in ("label_selector", "pod_ip")
+        ):
             raise InvestigationQueryScopeError(
-                "list_pods requires the affected workload label_selector"
+                "list_pods requires the affected workload label_selector, or "
+                "the pod_ip of a client address to identify"
             )
         args["limit"] = min(_positive_int(args.get("limit"), 50), 50)
     elif tool_name == "list_events":

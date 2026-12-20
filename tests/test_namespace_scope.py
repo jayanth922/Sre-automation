@@ -389,6 +389,11 @@ def test_specialist_kubernetes_reads_require_the_alert_target():
         "limit": 50,
     }
 
+    by_address = enforce_tool_arguments(
+        "list_pods", {"pod_ip": "10.42.0.7"}, _context(), investigation_scope=True
+    )
+    assert by_address == {"namespace": "demo-app", "pod_ip": "10.42.0.7", "limit": 50}
+
 
 def test_specialist_runbook_search_requires_structured_incident_scope():
     with pytest.raises(InvestigationQueryScopeError, match="exact alert name"):

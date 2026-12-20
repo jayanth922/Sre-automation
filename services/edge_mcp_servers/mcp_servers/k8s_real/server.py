@@ -8,6 +8,7 @@ operations through the Model Context Protocol.
 """
 
 import asyncio
+import ipaddress
 import logging
 import os
 import time
@@ -17,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from spec_view import (
     format_container_spec,
@@ -486,7 +487,16 @@ class ListPodsParams(BaseModel):
         None, description="Namespace to filter by, or omit for all namespaces"
     )
     label_selector: Optional[str] = Field(None, description="Label selector to filter pods")
+    pod_ip: Optional[str] = Field(
+        None, description="Return only the pod that has this IP address"
+    )
     limit: int = Field(default=200, ge=1, le=2000, description="Maximum number of pods to return")
+
+    @field_validator("pod_ip")
+    @classmethod
+    def _one_address(cls, value: Optional[str]) -> Optional[str]:
+        # It goes into a field selector, where a comma would add a clause.
+        return str(ipaddress.ip_address(value.strip())) if value else None
 
 
 class ListServicesParams(BaseModel):
@@ -852,24 +862,25 @@ async def handle_list_namespaces(params: ListNamespacesParams) -> str:
 async def handle_list_pods(params: ListPodsParams) -> str:
     """List pods in the cluster."""
     logger.info(
-        f"Listing pods (namespace: {params.namespace!r}, label_selector: {params.label_selector!r}, limit: {params.limit})"
+        f"Listing pods (namespace: {params.namespace!r}, label_selector: {params.label_selector!r}, "
+        f"pod_ip: {params.pod_ip!r}, limit: {params.limit})"
     )
 
     api = get_k8s_api()
     if not api:
         return "Error: Kubernetes client not initialized."
 
+    filters: Dict[str, Any] = {"label_selector": params.label_selector}
+    if params.pod_ip:
+        filters["field_selector"] = f"status.podIP={params.pod_ip}"
     try:
         if params.namespace:
             pod_list = await asyncio.to_thread(
-                api.list_namespaced_pod,
-                params.namespace,
-                label_selector=params.label_selector,
+                api.list_namespaced_pod, params.namespace, **filters
             )
         else:
             pod_list = await asyncio.to_thread(
-                api.list_pod_for_all_namespaces,
-                label_selector=params.label_selector,
+                api.list_pod_for_all_namespaces, **filters
             )
 
         pods = [_format_pod_entry(pod) for pod in pod_list.items[: params.limit]]
@@ -1134,9 +1145,11 @@ async def list_namespaces(limit: int = 100) -> str:
 
 
 @mcp.tool()
-async def list_pods(namespace: str = None, label_selector: str = None, limit: int = 200) -> str:
-    """List pods in the cluster."""
-    return await handle_list_pods(ListPodsParams(namespace=namespace, label_selector=label_selector, limit=limit))
+async def list_pods(namespace: str = None, label_selector: str = None, pod_ip: str = None, limit: int = 200) -> str:
+    """List pods in the cluster. Pass pod_ip to find the pod behind a client address."""
+    return await handle_list_pods(
+        ListPodsParams(namespace=namespace, label_selector=label_selector, pod_ip=pod_ip, limit=limit)
+    )
 
 
 @mcp.tool()

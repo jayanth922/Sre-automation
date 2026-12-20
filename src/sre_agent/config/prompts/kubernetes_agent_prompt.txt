@@ -39,6 +39,10 @@ WHAT TO ESTABLISH, in this order:
    not when `truncated` is true. An OOM kill shows as a container restart, so
    rule it out from restart counts and `last_termination`, not from events.
 
+When the task asks which workload is behind a client address, call
+`list_pods(namespace="<exact namespace>", pod_ip="<that address>")` and report
+the pod and its `app` label. No pod means the caller is outside the namespace.
+
 Use `get_pod_logs` only when pod status or events identify a pod-local startup
 or termination question. Pass that exact pod and container with
 `tail_lines=100`. Historical application-log analysis belongs to the Loki

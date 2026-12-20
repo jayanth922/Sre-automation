@@ -195,6 +195,15 @@ FAULT_MODE_CHOICE_RULE = (
     "names the main fault in words"
 )
 
+# "Implicated by the evidence" let a diagnosis that blamed the caller in words
+# name the alerting service in this field (2026-12-20, incident fae9a83b).
+AFFECTED_SERVICE_RULE = (
+    "Name the service the cause is in, which is not always the one that "
+    "alerted: it may be a failing dependency, or the caller behind an abnormal "
+    "request volume. Name another service only when a reading places the cause "
+    "there; otherwise name the alerting one and list the source as an unknown"
+)
+
 
 class CausalLink(BaseModel):
     """One explicit cause→effect link used by structured evaluation."""
@@ -231,7 +240,8 @@ class ReflectorAnalysis(BaseModel):
         ..., description="Primary hypothesis explaining the incident"
     )
     affected_service: Optional[str] = Field(
-        None, description="Exact service identifier implicated by the evidence"
+        None,
+        description="Exact service identifier. " + AFFECTED_SERVICE_RULE + ".",
     )
     fault_mode: Optional[str] = Field(
         None,

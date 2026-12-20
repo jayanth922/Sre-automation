@@ -19,6 +19,7 @@ import pytest
 
 from sre_agent import graph_builder, model_router
 from sre_agent.agent_state import (
+    AFFECTED_SERVICE_RULE,
     FAULT_MODE_CHOICE_RULE,
     FAULT_MODES,
     ReflectorAnalysis,
@@ -179,6 +180,18 @@ def test_overlapping_labels_have_one_rule_in_both_places_the_model_reads(reflect
     description = ReflectorAnalysis.model_fields["fault_mode"].description or ""
     assert FAULT_MODE_CHOICE_RULE in "\n".join(prompts[0])
     assert FAULT_MODE_CHOICE_RULE in description
+
+
+def test_the_prompt_asks_for_the_sender_of_abnormal_traffic(reflector):
+    """The words "a client" were the whole root cause of fae9a83b (2026-12-20)."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    prompt = "\n".join(prompts[0])
+    assert AFFECTED_SERVICE_RULE in prompt
+    assert "Until a reading names the sender, it is a decisive unknown" in prompt
 
 
 def test_the_choice_rule_names_no_label():

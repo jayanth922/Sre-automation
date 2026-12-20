@@ -26,6 +26,7 @@ from .agent_nodes import (
     retain_earlier_round,
 )
 from .agent_state import (
+    AFFECTED_SERVICE_RULE,
     FAULT_MODE_CHOICE_RULE,
     FAULT_MODES,
     AgentState,
@@ -1926,6 +1927,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
        fault_mode taken verbatim from this closed vocabulary:
        {fault_mode_vocabulary}
        {FAULT_MODE_CHOICE_RULE}.
+       {AFFECTED_SERVICE_RULE}.
        Leave either null when the evidence is insufficient; never invent a
        fault_mode outside that list
     3. Provide an ordered causal_chain AND a non-empty evidence list -- a
@@ -1964,7 +1966,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     - Errors: Are error rates elevated?
     - Saturation: Are resources (CPU, memory, disk) saturated?
 
-    Three claims these diagnoses kept getting wrong. Each needs its reading:
+    Four claims these diagnoses kept getting wrong. Each needs its reading:
     - Onset. A log result marked partial_result holds only the newest lines,
       so its oldest line is not when anything began. Take an onset from
       first_match_in_window (and its note) of a call whose query or pattern
@@ -1979,6 +1981,12 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
       that fired the alert, and its description gives the value when it
       fired. A runbook threshold says when to act or when a fix worked; never
       write that crossing it fired the alert, unless alert_rule says so.
+    - Who is sending the traffic. When errors grow only because requests grew,
+      the cause is the sender, and "a client" does not say whom to hand it to.
+      The client address on an access-log line names the last hop: match it to
+      a pod_ip (kubernetes_agent). If that pod is a gateway or proxy it only
+      forwards; read its own access log (logs_agent) for the hop before it.
+      Until a reading names the sender, it is a decisive unknown.
 
     Return your analysis in JSON format matching ReflectorAnalysis schema.
     """
