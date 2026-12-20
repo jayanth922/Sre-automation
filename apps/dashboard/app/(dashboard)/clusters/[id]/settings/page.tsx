@@ -18,9 +18,10 @@ interface ConnCheck {
 // Mirrors backend examples (src/sre_agent/metrics_profile.EXAMPLES and
 // SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The first 7
 // fields are required: Prometheus-backed queries refuse to run for this
-// cluster until every one is set explicitly. The last 2 are optional and
-// feed the severity engine; leaving them unset is safe, it just means every
-// remediation plan needs a human.
+// cluster until every one is set explicitly. The rest are optional and
+// feed the severity engine. Leaving the saturation query or the availability
+// target unset is safe, it just means every remediation plan needs a human.
+// The two latency fields are set together or not at all.
 const METRIC_FIELDS: {
   key: string
   label: string
@@ -51,6 +52,22 @@ const METRIC_FIELDS: {
     kind: "input",
     optional: true,
     help: "A fraction between 0 and 1. The error budget is 1 − this, and the burn rate is measured against it.",
+  },
+  {
+    key: "latency_slo_seconds",
+    label: "Latency SLO threshold in seconds (optional)",
+    def: "1",
+    kind: "input",
+    optional: true,
+    help: "Must be one of the latency histogram's own bucket bounds. Without a latency SLO, a service that is slow but never fails is rated as healthy. Set it together with the target below.",
+  },
+  {
+    key: "latency_slo_target",
+    label: "Latency SLO target (optional)",
+    def: "0.95",
+    kind: "input",
+    optional: true,
+    help: "The fraction of requests, between 0 and 1, that must finish within the threshold above.",
   },
 ]
 

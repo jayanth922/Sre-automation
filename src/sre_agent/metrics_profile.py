@@ -10,7 +10,8 @@ honest "not configured". A cluster with an incomplete profile fails loudly
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional
+import math
+from typing import Dict, List, Optional, Tuple
 
 # Every field a cluster must set explicitly in Settings -> AI & metrics before
 # any Prometheus-backed query runs for it. (EXAMPLES below are shown in the UI
@@ -48,7 +49,12 @@ EXAMPLES: Dict[str, str] = {
 # A cluster that sets neither keeps today's behaviour exactly: urgency stays
 # unmeasured, severity escalates to UNKNOWN, and every plan needs a human.
 # That is the safe direction to fail, so these stay optional.
-SEVERITY_KEYS: List[str] = ["saturation_query", "slo_target"]
+SEVERITY_KEYS: List[str] = [
+    "saturation_query",
+    "slo_target",
+    "latency_slo_seconds",
+    "latency_slo_target",
+]
 
 SEVERITY_EXAMPLES: Dict[str, str] = {
     # Must return 0.0–1.0 (a ratio, not a percentage), and should return one
@@ -63,6 +69,24 @@ SEVERITY_EXAMPLES: Dict[str, str] = {
     # Availability target as a fraction, e.g. 0.99 for "99% of requests
     # succeed". The error budget is 1 - slo_target.
     "slo_target": "0.99",
+    # The latency objective, read off `latency_histogram`: this fraction of
+    # requests finishes within this many seconds. Without it severity sees
+    # failures only, and a service that is slow but never fails measures as
+    # healthy. Set both or neither; the seconds must be one of the
+    # histogram's own bucket bounds, because no other value can be counted.
+    "latency_slo_seconds": "1",
+    "latency_slo_target": "0.95",
+}
+
+_LATENCY_SLO_KEYS = ("latency_slo_seconds", "latency_slo_target")
+
+# Numeric severity fields: exclusive upper bound (the lower is 0), and what to
+# tell an operator whose value does not fit.
+_FRACTION = "expected a fraction strictly between 0 and 1, such as 0.99"
+_SEVERITY_NUMBERS: Dict[str, Tuple[float, str]] = {
+    "slo_target": (1.0, _FRACTION),
+    "latency_slo_target": (1.0, _FRACTION),
+    "latency_slo_seconds": (math.inf, "expected a positive number of seconds"),
 }
 
 # Which Prometheus label carries the Kubernetes namespace. Not customer-
@@ -131,20 +155,23 @@ def resolve(raw: Optional[str], namespace: Optional[str] = None) -> Dict[str, st
             val = data.get(key)
             if val is None or (isinstance(val, str) and not val.strip()):
                 continue
-            if key == "slo_target":
+            if key in _SEVERITY_NUMBERS:
+                upper, expectation = _SEVERITY_NUMBERS[key]
                 try:
-                    target = float(val)
+                    number = float(val)
                 except (TypeError, ValueError):
-                    raise MetricsProfileMalformed(
-                        key, val, "expected a number such as 0.99"
-                    )
-                if not 0.0 < target < 1.0:
-                    raise MetricsProfileMalformed(
-                        key, val, "expected a fraction strictly between 0 and 1"
-                    )
-                cfg[key] = str(target)
+                    raise MetricsProfileMalformed(key, val, expectation)
+                if not 0.0 < number < upper:
+                    raise MetricsProfileMalformed(key, val, expectation)
+                cfg[key] = str(number)
             elif isinstance(val, str):
                 cfg[key] = val.strip()
+        # Half a latency objective measures nothing, and would look configured.
+        for key, other in (_LATENCY_SLO_KEYS, _LATENCY_SLO_KEYS[::-1]):
+            if key in cfg and other not in cfg:
+                raise MetricsProfileMalformed(
+                    other, data.get(other), f"required when {key!r} is set"
+                )
 
     cfg["namespace_label"] = NAMESPACE_LABEL
     cfg["namespace"] = (namespace or "").strip()
@@ -256,3 +283,29 @@ def slo_target(c: Dict[str, str]) -> Optional[float]:
     """Availability target as a fraction, or None if the cluster set none."""
     raw = c.get("slo_target")
     return float(raw) if raw else None
+
+
+def latency_slo(c: Dict[str, str]) -> Optional[Tuple[float, float]]:
+    """``(seconds, target fraction)``, or None if the cluster set none."""
+    if not c.get("latency_slo_seconds"):
+        return None
+    return float(c["latency_slo_seconds"]), float(c["latency_slo_target"])
+
+
+def q_sev_timed(c: Dict[str, str], service: str, window: str) -> str:
+    """Rate of all requests the latency histogram counted."""
+    sel = _sel(c, f'{c["service_label"]}="{service}"')
+    return f"sum(rate({c['latency_histogram']}_count{sel}[{window}]))"
+
+
+def q_sev_fast(c: Dict[str, str], service: str, window: str, seconds: float) -> str:
+    """Rate of requests that finished within ``seconds``.
+
+    Client libraries write a whole-number bound as `1` or as `1.0`, so both
+    are matched; a histogram only ever carries one of them.
+    """
+    bound = f"{seconds:g}"
+    spellings = [bound] if "." in bound else [bound, f"{bound}.0"]
+    le = "|".join(x.replace(".", "\\\\.") for x in spellings)
+    sel = _sel(c, f'{c["service_label"]}="{service}"', f'le=~"{le}"')
+    return f"sum(rate({c['latency_histogram']}_bucket{sel}[{window}]))"

@@ -100,6 +100,20 @@ def error_ratio(
     return (errors or 0.0) / total
 
 
+def slow_ratio(
+    fast: Optional[float], total: Optional[float], *, reached: bool
+) -> Optional[float]:
+    """Fraction of requests slower than the objective, or None if unknown.
+
+    Unlike an error series, the bucket series always exists when requests were
+    timed and the bound is a real bucket. So an empty one is not a measured
+    zero: it means the objective names a bound the histogram does not have.
+    """
+    if not reached or fast is None or total is None or total <= 0:
+        return None
+    return _clamp01(1.0 - fast / total)
+
+
 def _clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
 
@@ -168,13 +182,47 @@ async def measure_severity_signals(
                 f"({q_errors}) - ({q_errors_prev})",
             )
 
+        # One burn rate per objective the cluster set. The worst one is the
+        # service's burn rate: meeting the error objective does not make up
+        # for missing the latency one.
+        burns: Dict[str, Optional[float]] = {}
         target = mp.slo_target(profile)
-        if target is not None and rate_now is not None:
+        if target is not None:
             budget = 1.0 - target
-            record("slo_burn_rate", rate_now / budget, f"error_rate / {budget:g}")
-            # A bool, not a float, so it bypasses `record`'s numeric contract.
-            measured["slo_breached"] = rate_now > budget
-            sources["slo_breached"] = f"error_rate > {budget:g}"
+            burns[f"error_rate / {budget:g}"] = (
+                None if rate_now is None else rate_now / budget
+            )
+        objective = mp.latency_slo(profile)
+        if objective is not None:
+            seconds, latency_target = objective
+            q_timed = mp.q_sev_timed(profile, service, SEVERITY_WINDOW)
+            q_fast = mp.q_sev_fast(profile, service, SEVERITY_WINDOW, seconds)
+            timed, _ = await _scalar(client, base, q_timed)
+            fast, fast_ok = await _scalar(client, base, q_fast)
+            slow = slow_ratio(fast, timed, reached=fast_ok)
+            if slow is None and timed and fast_ok:
+                logger.warning(
+                    "SeverityTelemetry: %s has no bucket at latency_slo_seconds=%g; "
+                    "the latency objective cannot be measured",
+                    profile["latency_histogram"],
+                    seconds,
+                )
+            budget = 1.0 - latency_target
+            burns[f"share of requests over {seconds:g}s / {budget:g}"] = (
+                None if slow is None else slow / budget
+            )
+
+        known = {source: burn for source, burn in burns.items() if burn is not None}
+        if known:
+            source, burn = max(known.items(), key=lambda item: item[1])
+            # An objective that was set but not read could be the one being
+            # missed, so only a breach may be reported without it. "Within
+            # budget" needs them all.
+            if burn > 1.0 or len(known) == len(burns):
+                record("slo_burn_rate", burn, source)
+                # A bool, not a float, so it bypasses `record`'s contract.
+                measured["slo_breached"] = burn > 1.0
+                sources["slo_breached"] = f"{source} > 1"
 
         q_sat = mp.q_sev_saturation(profile, service)
         if q_sat:
