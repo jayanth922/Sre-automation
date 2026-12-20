@@ -1,8 +1,8 @@
 # Scenario datasets
 
 `v2/` is the default content-addressed benchmark dataset. `v3/` is v2 plus
-the missing-data category, opt-in via `BENCH_DATASET_VERSION=v3` and **not yet
-runnable** — see "v3: measuring missing data" below. `v1/` is retained
+the missing-data category, opt-in via `BENCH_DATASET_VERSION=v3` — see "v3:
+measuring missing data" below. `v1/` is retained
 unchanged for reproducibility of older runs. `dataset.json` pins the SHA-256 of
 every split — and, from schema 2, of the fixture manifest — and the loader
 rejects any unrecorded edit.
@@ -201,13 +201,12 @@ at 1 and hides the gap behind a target that still looks healthy — a different
 and rarer fault — whereas 503 is what a broken exporter really does and leaves
 the honest signal an investigator is supposed to find.
 
-**v3's three missing-data scenarios cannot be run yet.** `metrics_enabled` is a change to the *meridian-shop*
-reference workload, and until that change is pushed and the checkout-service
-image rebuilt and redeployed, injecting the knob is a no-op against a running
-cluster and the scenarios would silently measure nothing. The dataset validates
-and is asserted by the test suite; only the live arm is blocked. `v2` remains
-the `BENCH_DATASET_VERSION` default precisely so nothing picks v3 up by
-accident in the meantime.
+`metrics_enabled` lives in the *meridian-shop* reference workload. The
+checkout-service deployed on the rehearsal cluster has it (read live on
+2026-12-20), but none of the three scenarios has been run. Against a build
+without the knob the injection is a no-op and the scenario measures nothing, so
+check that `GET /admin/config` on checkout-service lists it first. `v2` remains
+the `BENCH_DATASET_VERSION` default so nothing picks v3 up by accident.
 
 ### v3 dev: a deploy that only a rollback fixes
 

@@ -155,6 +155,24 @@ cannot read, so those 16 test the judge alone.
    criteria in all three. They are a draft, not calibration data: the model knew
    the outcomes and shares the agent's family, so the gate refuses `ai-` raters.
    Labels that all fail cannot measure agreement either; the set needs passes.
+   2026-12-20: 9 real cases, of which 8 can be labelled: the 2026-09-21 smoke
+   run's transcripts are gone, so its evidence cannot be checked. Plan for the
+   other 12, in three batches with no alert repeated inside a batch, so one
+   trial's learned runbook does not answer the next. Holdout is left out, since
+   each batch's bugs get fixed. Memory runs last: only a restart clears it.
+   - A (dev): `inventory_slow_queries`, `checkout_db_connection_errors`,
+     `payment_slow_charges_cascade`, `payment_outage_with_checkout_telemetry_gap`.
+   - B (train): `payment_charge_error_spike`, `checkout_high_latency`,
+     `inventory_subthreshold_slow_queries`,
+     `checkout_exporter_down_no_service_fault`.
+   - C (train): `payment_errors_and_slow_charges`,
+     `checkout_payment_failure_spike`, `payment_subthreshold_slow_charges`,
+     `checkout_leak_and_latency`.
+   - Spares: `checkout_errors_and_latency` (dev), `payment_dependency_cascade`
+     (train).
+   Price: the eight rehearsals averaged $1.33 (0.99-1.67), so about $5.33 a
+   batch and $16 in all; at the $3 incident cap, $12 and $36. After A, stop if
+   no case looks like an `evidence_support` PASS: more would not help.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
 3. Judge harness and metrics, verified against a stub judge. Free.

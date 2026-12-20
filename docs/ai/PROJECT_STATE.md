@@ -70,8 +70,9 @@ Rule: batch every open fix, verify offline, then spend.
 - Judge calibration: 9 real cases in the main checkout's
   `reports/judge-calibration-20261219-9cases/` (rehearsals 5–8 included), AI
   labels for all: `causal_chain` 4 PASS, 5 FAIL; `evidence_support` 1 PASS
-  (close), 8 FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases.
-- Deployed (`3e34dd0`): `list_events` by deployment includes pod events.
+  (close), 8 FAIL. One lost its transcripts; 8 are labellable.
+  The gate needs 2 people (not `ai-`) on ≥20 real cases.
+- Deployed (`3e34dd0`): `list_events` includes pod events.
 - Deployed (`5b571fb`): `first_match_in_window` honours its pattern.
 - Deployed (`dd765bb`): the timeline stores the report the diagnosis read; it had
   cut at 8000 characters, losing the closing probe readings.
@@ -101,7 +102,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Two people must label (`label-sheet.html`); then ≥11 more real runs,
-   on other scenarios.
-2. The rehearsal goal needs no further paid run; calibration runs need
-   pricing and approval first.
+1. 12 more real runs: batches A–C in `CALIBRATION_DESIGN.md` section 6,
+   ≈$5.33 each (cap $12), approval per batch.
+2. Two people then label (`label-sheet.html`).
