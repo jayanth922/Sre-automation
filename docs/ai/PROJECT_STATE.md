@@ -50,7 +50,7 @@ Rule: batch every open fix, verify offline, then spend.
   $0.98, every gradable criterion passes.
   `payment_outage_with_checkout_telemetry_gap` (`0e784c94`)
   HANDOFF_REQUIRED, $1.01: right cause, someone paged, remediation and
-  severity pass; diagnosis FAILs on the label. $0.66 went to a cascade.
+  severity pass; diagnosis FAILs on the label. $0.66 went to cascades.
   Harness-approved, no human approval. Nothing was learned.
 - **Its bugs, fixed and deployed (`cff3f9d`):** one choice rule for
   overlapping fault labels (unproven live); golden signals report `scrape_up`;
@@ -101,11 +101,11 @@ Rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-Fix offline, then price, the last three dev scenarios. None can pass:
+Fix offline, then run with approval, the last three dev scenarios:
 - `checkout_errors_and_latency`: injects 32% errors, probe fails past 45%.
-- `checkout_leak_with_inventory_noise`: the leak is real memory, so the pod
-  likely dies (256Mi) before the probe trips; severity stays SEV4 because
-  `saturation_query` reads CPU only.
-- `inventory_404_traffic_surge`: only `escalate` is allowed but
-  `recovery_owner` is not `external`, so it can only score UNRESOLVED.
+- `checkout_leak_with_inventory_noise`: real memory, so the pod likely
+  dies (256Mi) before the probe trips; `saturation_query` reads CPU only.
+- `inventory_404_traffic_surge`: needs `recovery_owner: external`.
 - Severity rates 32% failing checkouts SEV3 (impact 0.65, cut-off 0.66).
+Price (15 trials: mean $1.32, $0.98–$1.88; cascades $0–$0.66 each): the three
+≈$4.20; plus the payment outage again ≈$5.80, stop $9.
