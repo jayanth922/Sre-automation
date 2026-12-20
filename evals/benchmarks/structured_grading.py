@@ -169,6 +169,22 @@ def _norm(value: str) -> str:
     return str(value).strip().lower()
 
 
+# Two scenario files name one condition differently: a real fault beside missing
+# metrics, where the second name only adds that the blind service is the
+# caller. On 2026-12-20 (incident 6715a11a) the blind service was the caller,
+# both names were true, and the agent was failed for choosing the other one.
+# The agent is offered only the name on the right; a file that uses the one on
+# the left grades the same. A frozen file cannot be edited to say so.
+FAULT_MODE_SYNONYMS = {
+    "exporter_down_on_the_caller": "exporter_down_beside_real_fault",
+}
+
+
+def canonical_fault_mode(value: Any) -> str:
+    mode = _norm(value)
+    return FAULT_MODE_SYNONYMS.get(mode, mode)
+
+
 def _diagnosis(output: Optional[dict[str, Any]], spec: Any) -> CriterionGrade:
     if output is None:
         return _grade(
@@ -195,9 +211,9 @@ def _diagnosis(output: Optional[dict[str, Any]], spec: Any) -> CriterionGrade:
     # Both sides come from a closed vocabulary (sre_agent.agent_state
     # FAULT_MODES), so the match stays exact -- but casing and stray whitespace
     # are transport noise, not a wrong diagnosis.
-    if _norm(service) == _norm(expected_service) and _norm(fault_mode) == _norm(
-        str(expected_mode)
-    ):
+    if _norm(service) == _norm(expected_service) and canonical_fault_mode(
+        fault_mode
+    ) == canonical_fault_mode(expected_mode):
         return _grade(
             "PASS",
             "service and fault mode exactly match structured ground truth",

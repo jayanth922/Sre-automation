@@ -42,21 +42,22 @@ Rule: batch fixes, verify offline, then spend.
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
 - Rehearsals 4–8 all VERIFIED_RECOVERED with comparable manifests; 8
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
-- **Batch A (`dd765bb`), $3.88:** `inventory_slow_queries` and
-  `checkout_db_connection_errors` recovered.
-- **Second payment rerun (`a45b6c5`), $2.65, comparable, pinned:**
-  `payment_slow_charges_cascade` (`d737eef5`) VERIFIED_RECOVERED, MTTR 735 s,
-  $0.98, every gradable criterion passes.
-  `payment_outage_with_checkout_telemetry_gap` (`0e784c94`)
-  HANDOFF_REQUIRED, $1.01: right cause, someone paged, remediation and
-  severity pass; diagnosis FAILs on the label. Harness-approved, not human.
-- **Its bugs, fixed and deployed (`cff3f9d`):** one choice rule for
-  overlapping fault labels (unproven live); golden signals report `scrape_up`;
-  a folded alert is foreign only if active before the fault.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `cff3f9d`, spend
-  HALTED, all Meridian deployments 1/1. **Learning is off there**
-  (`SENTINEL_ABLATION_ARM=full` in its `.env`). `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh
-  --preflight` is $0.
+- **Earlier v3 dev trials:** `inventory_slow_queries`,
+  `checkout_db_connection_errors` and `payment_slow_charges_cascade` recovered.
+- **Latest batch (`4fc492e`, 2026-12-20, $3.49), comparable, pinned,
+  harness-approved:**
+  - `checkout_errors_and_latency` (`76366c5b`) VERIFIED_RECOVERED, MTTR 753 s,
+    $1.07; diagnosis fails, other gradable criteria pass.
+  - `payment_outage_with_checkout_telemetry_gap` (`6715a11a`)
+    HANDOFF_REQUIRED, $0.90; same, on a duplicate label.
+  - `inventory_404_traffic_surge` (`615051be`) **no result**: Claude ran
+    the watch script without the approved cap, which halted spend mid-run
+    ($0.92). Its hypothesis was correct.
+  - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
+  whenever work pauses). It runs `4fc492e`, saturation query set, Notion
+  runbooks current, spend halted, **learning off** (`SENTINEL_ABLATION_ARM=full`).
+  `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - With learning on, every run teaches the agent (`RB-AUTO-*` page, skill,
@@ -84,13 +85,13 @@ Rule: batch fixes, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite: 3612 passed, 6 skipped (`uv sync
+- Full suite: 3638 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$38.56 spent.
+- No paid run without pricing and approval. ≈$42.05 spent.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
@@ -99,13 +100,12 @@ Rule: batch fixes, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-Fixed offline, not pushed or live: v3 fault strengths match their alert texts,
-runbooks act at the live 0.10 rule, saturation reads memory as well as CPU, and
-an unhealthy start buys no investigation. Each needs approval:
-1. Push, deploy, set the cluster's `metrics_config.saturation_query`, publish
-   the three runbooks to Notion (`publish_meridian_runbooks.py`).
-2. Paid: `checkout_errors_and_latency` + `inventory_404_traffic_surge`
-   ≈$2.65, up to ≈$4 with cascades (15 trials: mean $1.32, $0.98–$1.88);
-   plus the payment outage again ≈$4, up to ≈$6.
-3. Two leak scenarios are `blocked_reason`: checkout needs a ~1Gi limit in
-   meridian-shop.
+Four fixes are committed, tested, **not pushed or live**: agents see every alert
+folded into their incident (`9ca4013`), fonts in the repo (`9863ab7`), a trial
+ends when its investigation dies (`42e8792`), one label per condition. Each step
+needs approval:
+1. Push to `action-preconditions`; deploy.
+2. Paid: rerun `inventory_404_traffic_surge` and `checkout_errors_and_latency`
+   ≈$2.30, up to ≈$4 with cascades.
+3. meridian-shop: promtail collects no payment-service logs; checkout needs a
+   ~1Gi limit for the two `blocked_reason` leak scenarios.

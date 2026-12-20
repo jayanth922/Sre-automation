@@ -469,9 +469,40 @@ def test_every_shipped_scenario_fault_mode_is_offered_to_the_diagnosing_agent():
     from sre_agent.agent_state import FAULT_MODES
 
     shipped = _shipped_fault_modes()
+    gradable = {grading.canonical_fault_mode(mode) for mode in shipped}
 
     assert shipped, "no scenario taxonomy was found to check"
-    assert shipped <= set(FAULT_MODES), sorted(shipped - set(FAULT_MODES))
+    assert gradable <= set(FAULT_MODES), sorted(gradable - set(FAULT_MODES))
+
+
+def test_two_names_for_one_condition_are_offered_once_and_grade_the_same():
+    """Incident 6715a11a was failed for the other name of the right answer."""
+    from sre_agent.agent_state import FAULT_MODES
+
+    assert grading.FAULT_MODE_SYNONYMS
+    for synonym, label in grading.FAULT_MODE_SYNONYMS.items():
+        assert synonym not in FAULT_MODES
+        assert label in FAULT_MODES
+        assert label not in grading.FAULT_MODE_SYNONYMS
+        for expected, answered in (
+            (synonym, label), (label, synonym), (synonym, synonym), (label, label)
+        ):
+            assert _diagnosis_state(expected, answered) == "PASS"
+        assert _diagnosis_state(synonym, "provider_outage") == "FAIL"
+        assert _diagnosis_state(label, "exporter_down_without_fault") == "FAIL"
+
+
+def _diagnosis_state(expected_mode, answered_mode, *, service="checkout-service"):
+    scenario = _scenario()
+    scenario.taxonomy = {"fault_mode": expected_mode}
+    scenario.ground_truth_service = "checkout-service"
+    output = {"diagnosis": {"service": service, "fault_mode": answered_mode}}
+    return grading._diagnosis(output, scenario).state
+
+
+def test_a_synonym_never_excuses_the_wrong_service():
+    for synonym, label in grading.FAULT_MODE_SYNONYMS.items():
+        assert _diagnosis_state(synonym, label, service="payment-service") == "FAIL"
 
 
 def test_grader_read_only_set_still_excludes_the_handoff():

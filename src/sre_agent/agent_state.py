@@ -156,6 +156,11 @@ class InvestigationFindings(BaseModel):
 # tests/test_structured_grading.py asserts every shipped scenario's
 # taxonomy.fault_mode appears here, so a new scenario cannot introduce a mode
 # the diagnosing agent is never offered.
+#
+# One condition gets one label. Two names for the same condition are a coin
+# toss for the agent and a wrong answer half the time, so a synonym a scenario
+# file already uses is merged by the grader (`FAULT_MODE_SYNONYMS` in
+# structured_grading.py) and is not offered here.
 FAULT_MODES: tuple[str, ...] = (
     "bad_deploy",
     "charge_failure",
@@ -163,7 +168,6 @@ FAULT_MODES: tuple[str, ...] = (
     "concurrent_benign_signal",
     "db_connectivity",
     "exporter_down_beside_real_fault",
-    "exporter_down_on_the_caller",
     "exporter_down_without_fault",
     "latency",
     "latency_cascade",

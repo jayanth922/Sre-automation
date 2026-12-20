@@ -2762,3 +2762,22 @@ five-minute-rate noise.
 **Rejected.** Editing the holdout; scoring blocked scenarios as failures; and
 lowering the severity cut-off so a 32% fault reads SEV2, when the scenario's own
 text says 55.8%.
+
+## One condition has one fault label; a synonym in a frozen file is merged by the grader (2026-12-20)
+
+**Decision.** The agent is no longer offered `exporter_down_on_the_caller`. The
+grader reads it as `exporter_down_beside_real_fault` on both sides
+(`FAULT_MODE_SYNONYMS`). The service must still match exactly.
+
+**Reason.** The payment outage with checkout's metrics missing (`6715a11a`) was
+diagnosed correctly, with both conditions named, and failed for using the other
+name. Checkout is the caller, so both names were true. No wording of the
+overlap rule can choose between two names for the same thing.
+
+**Consequences.** This makes the diagnosis check looser for any scenario using
+either name, the frozen holdout included, so holdout diagnosis rates from before
+and after are not comparable for it. The rubric version stays at v1, as with
+earlier rule fixes. The run that exposed this keeps its FAIL.
+
+**Rejected.** Editing the holdout; re-scoring the run; and defining the two
+labels apart in the prompt, which needs the holdout's contents to do honestly.
