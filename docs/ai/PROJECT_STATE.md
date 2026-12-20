@@ -51,21 +51,22 @@ Rule: batch every open fix, verify offline, then spend.
   comparable, 10 images pinned by digest, trace complete (67 spans); no tool
   failures; spend HALTED at exit, no aftermath. Approved by the harness, not
   a person. Structured grade INCOMPLETE only for want of a calibrated judge.
-- **Rehearsal 8's free bug, fixed and committed locally, not pushed:** an
+- **Rehearsal 8's free bug, fixed, pushed and deployed (`3cd447d`):** an
   error counter has no series before its first error, so a healthy service
   read "errors not measured". Golden signals, `nl_query`'s error ratio and
   nine runbook queries now read measured zero, only where requests were
-  counted; unscraped still reads no data. Checked on live Prometheus. The
-  runbooks reach the agent only once published to Notion
-  (`publish_meridian_runbooks.py`); then regenerate the corpus snapshot.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `2ff7875`, spend
+  counted; unscraped still reads no data. Verified live. The four Notion
+  runbooks were republished (served text matches the drafts; coverage 22/22).
+  The `v{2,3}` corpus snapshots still describe the previous 25-page database;
+  the live one has 9.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `3cd447d`, spend
   HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
   memory, indexed runbook): back up and clear, with approval, after each
-  run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6,7}/`).
-  Rehearsal 8's are not yet cleared.
+  run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6,7,8}/`).
+  All cleared as of 2026-12-20.
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
   gate needs 2 people (not `ai-`) on ≥20 real cases.
@@ -95,9 +96,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push, let CI sign images, deploy; publish the four runbooks
-   to Notion; back up and clear rehearsal 8's learned items, restart api and
-   worker.
-2. Two people label the 5 cases (`label-sheet.html`); rehearsal 8 can be the
-   sixth; ≥15 more real runs, across other scenarios.
-3. No further paid run is needed for the rehearsal goal.
+1. Two people label the 5 cases (`label-sheet.html`); rehearsal 8 can be the
+   sixth. The gate needs ≥15 more real runs, across other scenarios.
+2. No further paid run is needed for the rehearsal goal. A run for
+   calibration cases needs pricing and approval first.
