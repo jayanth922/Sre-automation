@@ -488,7 +488,9 @@ async def _publish_run_runbook(
             executed=report_payload.get("executed"),
             human_approved=human_approved,
         ).to_dict()
-    rb_input = input_from_act(state, report, skill_id=skill_id)
+    rb_input = input_from_act(
+        state, report, skill_id=skill_id, live_results=report_payload.get("live_results")
+    )
     if eligibility.get("eligible_for_success"):
         rb_input.verification_status = "RESOLVED"
         try:

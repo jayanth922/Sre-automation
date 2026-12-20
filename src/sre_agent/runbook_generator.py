@@ -81,26 +81,42 @@ def runbook_filename(inp: RunbookInput) -> str:
     return f"{runbook_id(inp)}.md"
 
 
-def input_from_act(state: Any, report: Any, skill_id: Optional[str] = None) -> RunbookInput:
-    """Build a RunbookInput from graph state + an ActReport."""
+def input_from_act(
+    state: Any,
+    report: Any,
+    skill_id: Optional[str] = None,
+    live_results: Optional[List[Dict[str, Any]]] = None,
+) -> RunbookInput:
+    """Build a RunbookInput from graph state + an ActReport.
+
+    ``live_results`` is what really ran. The report's own ``executed`` is the
+    plan-time dry run, which leaves out every write that waited for approval.
+    """
     from .skill_store import signature_from_alert  # reuse the same signature logic
 
     alert = _get(state, "alert_context")
     sig = signature_from_alert(alert)
     labels = _get(alert, "labels", {}) or {}
     severity_label = str(_get(alert, "severity", labels.get("severity", "warning")) or "warning")
-    namespace = str(labels.get("namespace", "demo-app"))
+    metadata = _get(state, "metadata", {}) or {}
+    namespace = str(
+        labels.get("namespace") or _get(metadata, "cluster_namespace") or "demo-app"
+    )
 
     reflector = _get(state, "reflector_analysis")
     hypothesis = str(_get(reflector, "hypothesis", "See investigation summary.") or "See investigation summary.")
     confidence = _get(reflector, "confidence", None)
 
-    # Prefer the actions actually executed; else the proposed action reports.
+    # Prefer what ran live, then the dry run, then the proposed action reports.
+    live = [
+        item for item in live_results or []
+        if str(_get(item, "status", "")).upper() in {"EXECUTED", "OK", "SUCCESS"}
+    ]
     executed = _get(report, "executed", None) or []
     proposed = _get(report, "action_reports", None) or []
-    actions = executed or proposed
+    actions = live or executed or proposed
 
-    incident_id = _get(state, "incident_id") or _get(_get(state, "metadata", {}) or {}, "incident_id")
+    incident_id = _get(state, "incident_id") or _get(metadata, "incident_id")
 
     return RunbookInput(
         alert_name=sig.alert_name,
@@ -180,6 +196,15 @@ def generate_runbook_markdown(inp: RunbookInput) -> str:
     steps_md = "\n".join(steps) if steps else "1. No automated remediation recorded; investigate manually."
 
     skill_line = f"\nThis remediation is stored as reusable skill `{inp.skill_id}`.\n" if inp.skill_id else ""
+    recurs = (
+        "- If this recurs, the agent will propose the stored skill automatically.\n"
+        if inp.skill_id else ""
+    )
+    resolved = str(inp.verification_status or "").lower() == "resolved"
+    remediation = (
+        "Remediation (what the agent applied)" if resolved
+        else "Remediation attempted (not a verified fix: do not repeat it as one)"
+    )
 
     return f"""---
 {fm}
@@ -204,7 +229,7 @@ Use this runbook when **{inp.alert_name}** fires on **{inp.service}**
 
 {inp.hypothesis}{conf}
 
-## Remediation (what the agent applied)
+## {remediation}
 
 {steps_md}
 {skill_line}
@@ -217,8 +242,7 @@ Use this runbook when **{inp.alert_name}** fires on **{inp.service}**
 ## Prevention / next steps
 
 - Add or tune an SLO alert for this failure class if missing.
-- If this recurs, the agent will propose the stored skill automatically.
-- Promote this auto-runbook to an owned, reviewed runbook.
+{recurs}- Promote this auto-runbook to an owned, reviewed runbook.
 """
 
 

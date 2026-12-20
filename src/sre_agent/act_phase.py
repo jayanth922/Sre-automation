@@ -1359,7 +1359,24 @@ def apply_skill_learning(
             negative = build_negative_exemplar(
                 eligibility=eligibility,
                 incident_id=str(incident_id),
-                summary=getattr(report, "summary", "") or eligibility.outcome_class,
+                # The report's own summary is the plan-time one; say what ran.
+                summary=live_outcome_summary(
+                    {
+                        key: _get(report, key)
+                        for key in (
+                            "summary", "severity", "aggregate_decision",
+                            "action_reports", "remediation_halted", "live_error",
+                        )
+                    }
+                    | {
+                        "live_results": live_results,
+                        "verification": verification and {
+                            "status": _get(verification, "status", "UNKNOWN"),
+                            "detail": _get(verification, "detail", "no detail"),
+                        },
+                    }
+                )
+                or eligibility.outcome_class,
                 actions=live
                 or list(getattr(report, "executed", None) or [])
                 or list(getattr(report, "action_reports", None) or []),

@@ -248,6 +248,33 @@ def test_the_status_the_graph_really_computes_does_not_block_promotion():
     )
 
 
+def test_a_failed_live_run_is_remembered_by_what_ran_not_by_its_dry_run():
+    report = ActReport(
+        severity="SEV4",
+        severity_rationale="test",
+        plan_present=True,
+        aggregate_decision="requires_approval",
+        executed=[{"action_type": "escalate", "target": "payment-service"}],
+        summary="SEV4: plan requires_approval; 1/3 action(s) dry-run-executed",
+    )
+
+    result = apply_skill_learning(
+        {"alert_context": _alert(), "incident_id": "inc-9"},
+        report,
+        store=skill_store.InMemorySkillStore(),
+        verification_outcome={"status": "FAILED", "detail": "alert still firing after 600s"},
+        live_results=[
+            {"action_type": "restart", "target": "payment-service", "status": "EXECUTED"}
+        ],
+        human_approved=True,
+    )
+
+    summary = result["negative_exemplar"]["summary"]
+    assert "1/1 mutating action(s) EXECUTED" in summary
+    assert "FAILED (alert still firing after 600s)" in summary
+    assert "dry-run" not in summary
+
+
 def test_a_verified_run_records_a_skill_rather_than_a_negative_exemplar():
     """The same thing again through `apply_skill_learning`, the caller that
     actually decides between `record_successful_remediation` and
