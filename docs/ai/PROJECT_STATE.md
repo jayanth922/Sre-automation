@@ -59,7 +59,7 @@ Rule: batch every open fix, verify offline, then spend.
   runbooks were republished (served text matches the drafts; coverage 22/22).
   The `v{2,3}` corpus snapshots still describe the previous 25-page database;
   the live one has 9.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `3cd447d`, spend
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `3e34dd0`, spend
   HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
@@ -72,8 +72,8 @@ Rule: batch every open fix, verify offline, then spend.
   AI labels for all 6: `causal_chain` 2 PASS, 4 FAIL; `evidence_support` 6
   FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases and both
   verdicts per criterion.
-- Fixed, not deployed: `list_events` by deployment missed pod events
-  (three runs claimed unseen absences); it states its scope.
+- Deployed (`3e34dd0`): `list_events` by deployment had missed pod events
+  (three unseen absences claimed); no live pod event seen since.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
