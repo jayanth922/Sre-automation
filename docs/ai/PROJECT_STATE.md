@@ -50,13 +50,14 @@ Rule: batch every open fix, verify offline, then spend.
   fix live. Graded FAIL on remediation and severity.
   `payment_outage_with_checkout_telemetry_gap` (`77219d10`) UNRESOLVED: right
   cause, paged a person, but nothing in the cluster can end that fault.
-  Grades stand; not re-scored. Both harness-run, no human approval.
-- **That run's bugs, fixed offline, NOT pushed or deployed (`8189402` to
-  `ef8e34b`):** severity counts slow requests; a scenario can name a second
+  Grades stand; not re-scored. Both harness-run, no human approval. The
+  second's plan quoted the first from memory: not independent trials.
+- **That run's bugs, fixed and deployed (`ce17766`):** severity counts slow
+  requests (set live; 06:28's burn of 14.1 now gives SEV3, in band); a scenario can name a second
   allowed target; pod tools say when a container last stopped; an outside
   outage passes as `HANDOFF_REQUIRED` when someone was really paged; a
   correct handoff teaches no negative example or runbook.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `e3f217b`, spend
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `ce17766`, spend
   HALTED, every Meridian deployment 1/1; `cs_sync_deploy.sh <sha>` deploys;
   `cs_launch.sh --preflight` is $0.
 
@@ -73,7 +74,8 @@ Rule: batch every open fix, verify offline, then spend.
 - Not fixed: the demo app logs its injected fault (`chaos=true`, "Config
   updated"); the bench posts an alert before the rule's hold has passed; a
   failed run can overwrite a verified `RB-AUTO-<class>-<service>` page; the
-  frozen holdout's provider outage still scores UNRESOLVED.
+  frozen holdout's provider outage still scores UNRESOLVED; trials in one
+  campaign share learned memory (`SENTINEL_ABLATION_ARM=full` freezes writes).
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -100,8 +102,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push, deploy, and set `latency_slo_seconds` "1" and
-   `latency_slo_target` "0.95" in the live cluster's `metrics_config`
-   (without them severity still ignores slowness). Check at $0.
-2. With approval, run the judge once with `--max-usd`.
-3. With approval, rerun the two payment scenarios (≈$3.30, stop $6).
+1. With approval, run the judge once with `--max-usd`.
+2. With approval, rerun the two payment scenarios with learning frozen
+   (≈$3.30, stop $6).
