@@ -59,7 +59,7 @@ Rule: batch every open fix, verify offline, then spend.
   runbooks were republished (served text matches the drafts; coverage 22/22).
   The `v{2,3}` corpus snapshots still describe the previous 25-page database;
   the live one has 9.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `3e34dd0`, spend
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `5b571fb`, spend
   HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
@@ -73,8 +73,8 @@ Rule: batch every open fix, verify offline, then spend.
   (close), 8 FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases.
 - Deployed (`3e34dd0`): `list_events` by deployment had missed pod events
   (three unseen absences claimed); a live restart now shows all.
-- Fixed offline, not deployed: `first_match_in_window` ignored its pattern
-  (misread as onset, rehearsals 5 and 7).
+- Deployed (`5b571fb`): `first_match_in_window` had ignored its pattern
+  (misread as onset, rehearsals 5, 7); now matches raw Loki.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
