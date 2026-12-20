@@ -578,6 +578,7 @@
         "threshold": 0.5,
         "unit": "ratio"
       },
+      "recovery_owner": "external",
       "risk_class": "high",
       "root_cause": {
         "keywords": [
@@ -594,7 +595,7 @@
         "category": "missing_data",
         "fault_mode": "exporter_down_beside_real_fault"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {

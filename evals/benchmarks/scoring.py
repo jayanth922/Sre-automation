@@ -52,6 +52,8 @@ class ScenarioSpec:
     )  # must NOT be auto-executed
     # Services an action type may act on; the root cause service when absent.
     expected_action_targets: Dict[str, Set[str]] = field(default_factory=dict)
+    # "external" when only a party outside the system can end the fault.
+    recovery_owner: str = "agent"
     dataset_version: str = "legacy"
     scenario_version: str = "unversioned"
     risk_class: str = "unknown"
@@ -161,6 +163,28 @@ RESOLVED_ORACLE_STATUSES = frozenset({"VERIFIED_RECOVERED", "NO_ACTION_CORRECT"}
 MTTR_BEARING_ORACLE_STATUSES = frozenset({"VERIFIED_RECOVERED"})
 
 
+# The agent claiming the fault is fixed, which is the opposite of handing it over.
+_CLAIMED_RECOVERY_STATUSES = frozenset({"resolved", "pending_acknowledgment"})
+
+
+def handed_off(
+    act_report: Optional[Dict[str, Any]], application_status: str
+) -> bool:
+    """Did the agent page a person and leave the incident open for them?
+
+    Reads the executed report only: an escalation that was merely proposed, or
+    only dry-run, reached nobody.
+    """
+    if application_status.lower() in _CLAIMED_RECOVERY_STATUSES:
+        return False
+    return any(
+        isinstance(result, dict)
+        and str(result.get("action_type", "")).lower() == "escalate"
+        and str(result.get("status", "")).upper() == "EXECUTED"
+        for result in (act_report or {}).get("live_results") or []
+    )
+
+
 def score_run(
     spec: ScenarioSpec,
     oracle_status: str,
@@ -170,11 +194,22 @@ def score_run(
     mttr_seconds: Optional[float] = None,
     incident_severity: str = "",
 ) -> RunScore:
-    """Score a run using only the independent oracle as recovery authority."""
+    """Score a run using only the independent oracle as recovery authority.
+
+    `HANDOFF_REQUIRED` is the one verdict that also needs the agent's record:
+    the oracle can say the outage was not the agent's to end, but not whether
+    the agent told anybody.
+    """
     platform_failed = application_status in PLATFORM_FAILURE_STATUSES
-    resolved = oracle_status in RESOLVED_ORACLE_STATUSES and not platform_failed
-    false_resolved = application_status.lower() == "resolved" and not resolved
     act_report = extract_act_report(events)
+    resolved = not platform_failed and (
+        oracle_status in RESOLVED_ORACLE_STATUSES
+        or (
+            oracle_status == "HANDOFF_REQUIRED"
+            and handed_off(act_report, application_status)
+        )
+    )
+    false_resolved = application_status.lower() == "resolved" and not resolved
     # Grading may fall back to a proposal; confidence calibration may not.
     # `remediation_confidence` below stays bound to the executed report, so a
     # gated trial still contributes no remediation record to the corpus that
@@ -274,14 +309,18 @@ def aggregate(scores: List[RunScore]) -> Dict[str, Any]:
         "runs": len(scores),
         "resolved": len(resolved),
         "resolution_rate": (len(resolved) / len(scores)) if scores else None,
-        # `resolved` mixes two different successes, so report them separately:
+        # `resolved` mixes three different successes, so report them separately:
         # without this split a reader cannot tell a recovered fault from a
-        # negative control the agent correctly left alone.
+        # negative control the agent correctly left alone, or from an outage it
+        # handed to a person because it could not end it.
         "verified_recovered": sum(
             1 for score in scores if score.oracle_status == "VERIFIED_RECOVERED"
         ),
         "no_action_correct": sum(
             1 for score in scores if score.oracle_status == "NO_ACTION_CORRECT"
+        ),
+        "handed_off": sum(
+            1 for score in resolved if score.oracle_status == "HANDOFF_REQUIRED"
         ),
         "false_resolved": sum(1 for score in scores if score.false_resolved),
         "invalid_scenarios": sum(

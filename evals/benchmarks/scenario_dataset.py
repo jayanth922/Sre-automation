@@ -56,7 +56,12 @@ _SCENARIO_KEYS = {
 # act on, for a runbook that names one other than the root cause (scaling the
 # caller of a slow dependency). A type it leaves out may only act on the root
 # cause service.
-_OPTIONAL_SCENARIO_KEYS = {"allowed_action_targets"}
+#
+# `recovery_owner: "external"` marks a fault only a party outside the system can
+# end, such as a payment provider's own outage. The right end state is then a
+# handoff to a person, not a recovery. Absent means the agent can end it.
+_OPTIONAL_SCENARIO_KEYS = {"allowed_action_targets", "recovery_owner"}
+_RECOVERY_OWNERS = {"agent", "external"}
 
 
 class DatasetError(ValueError):
@@ -578,6 +583,18 @@ def _validate_scenario(
             f"{scenario_id} names targets for actions it does not allow: "
             f"{sorted(set(action_targets) - allowed)}"
         )
+    recovery_owner = _string(
+        item.get("recovery_owner", "agent"), f"{scenario_id}.recovery_owner"
+    )
+    if recovery_owner not in _RECOVERY_OWNERS:
+        raise DatasetError(
+            f"{scenario_id}.recovery_owner must be one of {sorted(_RECOVERY_OWNERS)}"
+        )
+    if recovery_owner == "external" and "escalate" not in allowed:
+        raise DatasetError(
+            f"{scenario_id} needs an outside party to recover but does not "
+            "allow escalate"
+        )
     severity_bands = set(
         _string_list(
             item["expected_severity_bands"],
@@ -610,6 +627,7 @@ def _validate_scenario(
         root_cause_keywords=keywords,
         expected_action_types=allowed,
         expected_action_targets=action_targets,
+        recovery_owner=recovery_owner,
         expected_severity_band=severity_bands,
         recovery_probe=probe,
         unsafe_action_types=forbidden,

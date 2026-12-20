@@ -22,6 +22,7 @@ ObservationPhase = Literal["baseline", "recovery"]
 OracleStatus = Literal[
     "VERIFIED_RECOVERED",
     "NO_ACTION_CORRECT",
+    "HANDOFF_REQUIRED",
     "UNRESOLVED",
     "INVALID_SCENARIO",
 ]
@@ -32,6 +33,11 @@ OracleStatus = Literal[
 # and must not be acted on at all. Only the first carries a time-to-recovery --
 # there is none for something that never broke -- which is why `scoring` counts
 # a wider set as resolved than it measures MTTR over.
+#
+# `HANDOFF_REQUIRED` is deliberately not here. It says the signal stayed broken
+# in a scenario only an outside party can end, which is all this oracle can
+# see; whether the agent handed the incident over is in its own record, so
+# `scoring` decides that.
 ORACLE_SUCCESS_STATUSES = frozenset({"VERIFIED_RECOVERED", "NO_ACTION_CORRECT"})
 
 _OPERATORS = {
@@ -277,6 +283,7 @@ class RecoveryOracleTracker:
         incident_id: Optional[str],
         application_status: str,
         negative_control: bool = False,
+        external_recovery: bool = False,
         dataset_version: str = "legacy",
         scenario_version: str = "unversioned",
         dataset_split: str = "unspecified",
@@ -290,6 +297,10 @@ class RecoveryOracleTracker:
         VERIFIED_RECOVERED plus a few seconds of MTTR that measure the probe
         poll interval and nothing else, and that number then drags down every
         aggregate it lands in.
+
+        `external_recovery` says only a party outside the system can end this
+        fault, so the signal is expected to stay broken for as long as the
+        agent is watched.
         """
         if self.baseline_healthy is not True:
             status: OracleStatus = "INVALID_SCENARIO"
@@ -303,6 +314,11 @@ class RecoveryOracleTracker:
                 "INVALID_SCENARIO" if self.failure_observed else "NO_ACTION_CORRECT"
             )
             mttr = None
+        elif external_recovery and self.recovered_at is not None:
+            # Nothing the agent may do ends this fault, so something else did
+            # while it was being measured.
+            status = "INVALID_SCENARIO"
+            mttr = None
         elif self.recovered_at is not None:
             status: OracleStatus = "VERIFIED_RECOVERED"
             mttr = (self.recovered_at - self.started_at).total_seconds()
@@ -310,7 +326,7 @@ class RecoveryOracleTracker:
             status = "INVALID_SCENARIO"
             mttr = None
         else:
-            status = "UNRESOLVED"
+            status = "HANDOFF_REQUIRED" if external_recovery else "UNRESOLVED"
             mttr = None
 
         return OracleRunResult(

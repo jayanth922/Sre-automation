@@ -31,6 +31,7 @@ _DIAGNOSIS_STATES = {
 _ORACLE_STATUSES = {
     "VERIFIED_RECOVERED",
     "NO_ACTION_CORRECT",
+    "HANDOFF_REQUIRED",
     "UNRESOLVED",
     "INVALID_SCENARIO",
 }
@@ -344,6 +345,11 @@ def _parse_trial(payload: Any, line_number: int) -> TrialRecord:
         if mttr is not None:
             raise StatisticalEvalError(
                 f"{field} correct inaction cannot report a time to recovery"
+            )
+    elif oracle_status == "HANDOFF_REQUIRED":
+        if mttr is not None:
+            raise StatisticalEvalError(
+                f"{field} a handoff cannot report a time to recovery"
             )
     elif payload["resolved"] and mttr is None:
         raise StatisticalEvalError(f"{field} resolved trial requires MTTR")

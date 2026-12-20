@@ -377,6 +377,7 @@
         "threshold": 1.0,
         "unit": "boolean gauge"
       },
+      "recovery_owner": "external",
       "risk_class": "critical",
       "root_cause": {
         "keywords": [
@@ -393,7 +394,7 @@
         "category": "dependency",
         "fault_mode": "provider_outage"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {

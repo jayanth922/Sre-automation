@@ -1136,6 +1136,7 @@ def _oracle_result(
         incident_id=incident_id,
         application_status=application_status,
         negative_control=_is_negative_control(spec),
+        external_recovery=getattr(spec, "recovery_owner", "agent") == "external",
         dataset_version=spec.dataset_version,
         scenario_version=spec.scenario_version,
         dataset_split=DATASET.split,
@@ -1989,8 +1990,9 @@ async def _run_trial(
         _record_grade(spec, result, summary_text, events, score, harness_approvals)
         if score.resolved:
             # A resolved trial need not have an MTTR: a negative control passes
-            # by never leaving its healthy band, so there is no recovery to
-            # time and formatting None here would raise.
+            # by never leaving its healthy band, and a handoff by leaving the
+            # outage to a person, so there is no recovery to time and
+            # formatting None here would raise.
             timing = (
                 f"MTTR={score.mttr_seconds:.0f}s"
                 if score.mttr_seconds is not None
@@ -2185,7 +2187,9 @@ def _report(scores) -> None:
         return "  n/a" if x is None else f"{x:6.0f}s"
 
     print(
-        f"  Oracle recovery rate : {pct(agg['resolution_rate'])}   ({agg['resolved']}/{agg['runs']})"
+        f"  Correct end state    : {pct(agg['resolution_rate'])}   ({agg['resolved']}/{agg['runs']}: "
+        f"{agg['verified_recovered']} recovered, {agg['no_action_correct']} correctly left alone, "
+        f"{agg['handed_off']} handed off)"
     )
     print(f"  False-resolved claims: {agg['false_resolved']}")
     print(f"  Invalid scenarios    : {agg['invalid_scenarios']}")
