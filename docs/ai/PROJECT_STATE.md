@@ -50,8 +50,8 @@ Rule: batch every open fix, verify offline, then spend.
   fix live. Graded FAIL on remediation and severity.
   `payment_outage_with_checkout_telemetry_gap` (`77219d10`) UNRESOLVED: right
   cause, paged a person, but nothing in the cluster can end that fault.
-  Grades stand; not re-scored. Both harness-run, no human approval. The
-  second's plan quoted the first from memory: not independent trials.
+  Grades stand; not re-scored. Both harness-run, no human approval. Not
+  independent: the second's plan quoted the first from memory.
 - **That run's bugs, fixed and deployed (`ce17766`):** severity counts slow
   requests (set live; 06:28's burn of 14.1 now gives SEV3, in band); a scenario can name a second
   allowed target; pod tools say when a container last stopped; an outside
@@ -66,16 +66,19 @@ Rule: batch every open fix, verify offline, then spend.
   runbook): back up and clear, with approval, after each run (main checkout
   `reports/learned-backup-*`). None are live.
 - Judge calibration: **no human labellers, so the two-person gate stays
-  unmet** (DECISIONS.md, 2026-12-20). The judge harness is built and scores an
-  uncalibrated judge on planted errors: 12 real cases with AI draft labels and
-  55 copies (main checkout `reports/judge-calibration-20261220-12cases/`).
-  Never run. Price, expected/worst: opus-5-5 $12.95/$50.87, sonnet-5-5
-  $6.47/$25.44, haiku-5-5 $0.49/$2.95.
+  unmet** (DECISIONS.md, 2026-12-20). `claude-haiku-5-5` run once, 67 of 67
+  answered, $0.91 (estimate was $0.49): finds planted wrong numbers (8/8),
+  invented references (11/11), swaps (9/11) and overstatements (8/10), but
+  failed all 12 real causal chains and is unstable. Use it on single evidence
+  entries only; it opens no gate. Data: main checkout
+  `reports/judge-calibration-20261220-12cases/`.
 - Not fixed: the demo app logs its injected fault (`chaos=true`, "Config
   updated"); the bench posts an alert before the rule's hold has passed; a
   failed run can overwrite a verified `RB-AUTO-<class>-<service>` page; the
-  frozen holdout's provider outage still scores UNRESOLVED; trials in one
-  campaign share learned memory (`SENTINEL_ABLATION_ARM=full` freezes writes).
+  frozen holdout's provider outage still scores UNRESOLVED.
+- Trials in one campaign share learned memory; the bench now flags it
+  (`shared_learned_memory`). `SENTINEL_ABLATION_ARM=full` in the Codespace
+  `.env`, then recreating api and worker, freezes writes (not tried live).
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -86,22 +89,20 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite: 3580 passed, 6 skipped (`uv sync
+- Full suite: 3592 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$35.00 spent.
+- No paid run without pricing and approval. ≈$35.91 spent.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
 - Accepted by the owner: the Anthropic key was pasted in chat and stays.
 - Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
-- Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval, run the judge once with `--max-usd`.
-2. With approval, rerun the two payment scenarios with learning frozen
-   (≈$3.30, stop $6).
+With approval, rerun the two payment scenarios with learning frozen
+(≈$3.30, stop $6).

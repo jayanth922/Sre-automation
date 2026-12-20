@@ -2711,3 +2711,29 @@ nothing about how often a judge fails a sound run, so every report says so.
 
 **Rejected alternative.** Letting AI labels satisfy the gate. The number would
 look like calibration and mean nothing.
+
+## A cheap judge may check evidence entries, not pass or fail a diagnosis (2026-12-20)
+
+**Decision.** `claude-haiku-5-5` (one run, 67 of 67 answered, $0.91) is kept only
+as a checker of single evidence entries. Its `causal_chain` and
+`evidence_support` verdicts are not used. No stronger model is paid for until the
+questions below change.
+
+**Reason.** It caught planted errors well above chance: changed numbers 8 of 8,
+invented references 11 of 11, swapped cause and effect 9 of 11, overstated
+evidence 8 of 10. On text nobody edited it raised a new FAIL 3 to 4% of the time.
+But a verdict needs about thirty checks to pass at once, so it failed the causal
+chain of all 12 real cases, and on unchanged text a FAIL came back only 40 to 72%
+of the time. Taking the majority of its five or so reads still matched the AI
+draft labels on 5 of 12 chains. Those labels are not human, so this shows
+disagreement, not who is right.
+
+**Consequences.** Dropped links were missed 8 of 8 times. That plant does not
+measure the judge: a chain often stays sound without one corroborating link, and
+the question asked is whether the effect leads to the next cause, which it still
+does. Two faults were in the harness: five reports in four cases had lost their
+last part, with the runtime's own readings, so correctly quoted numbers were
+failed as missing (`restore_cut_reports`); and the score did not show noise
+(`untouched`). The answers already paid for were given on the cut reports and are
+not re-scored as if they had not been. The run cost 1.9 times its estimate; rows
+now keep token counts, so the next estimate can use measured ones.
