@@ -11,6 +11,7 @@ room, so redaction is tested at the source.
 
 import importlib.util
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -198,6 +199,48 @@ def test_the_read_is_namespace_scoped_and_allowed_to_the_cluster_reader():
     assert "get_rollout_history" in config["agents"]["kubernetes_agent"]["tools"]
 
 
+def _container_status(restarts, started, ended=None):
+    return SimpleNamespace(
+        restart_count=restarts,
+        state=SimpleNamespace(running=started and SimpleNamespace(started_at=started)),
+        last_state=SimpleNamespace(terminated=ended),
+    )
+
+
+def test_a_restart_count_says_when_and_why_the_container_last_stopped():
+    """payment-service, 2026-12-20: 2 restarts from a node reboot 8 hours before
+    the alert read as an unexplained crash and cost a second round."""
+    hour = datetime(2026, 12, 19, 21, 38, 17, tzinfo=timezone.utc)
+    ended = SimpleNamespace(
+        finished_at=hour, exit_code=255, reason="Error", message="token=hunter2"
+    )
+    view = spec_view.format_restarts(_container_status(2, hour + timedelta(hours=1), ended))
+    assert view == {
+        "restart_count": 2,
+        "running_since": "2026-12-19T22:38:17+00:00",
+        "last_termination": {
+            "finished_at": "2026-12-19T21:38:17+00:00",
+            "exit_code": 255,
+            "reason": "Error",
+        },
+    }
+
+
+def test_a_container_that_never_ran_or_never_stopped_has_no_times():
+    view = spec_view.format_restarts(_container_status(0, None))
+    assert view == {
+        "restart_count": 0,
+        "running_since": None,
+        "last_termination": None,
+    }
+
+
+def test_both_pod_reads_return_the_restart_times():
+    server = (_SPEC_VIEW_PATH.parent / "server.py").read_text()
+    assert server.count("**format_restarts(") == 2
+    assert '"restart_count":' not in server
+
+
 def test_the_kubernetes_prompt_asks_for_the_history_without_this_scenarios_answer():
     prompt = (
         Path(__file__).resolve().parents[1]
@@ -208,5 +251,6 @@ def test_the_kubernetes_prompt_asks_for_the_history_without_this_scenarios_answe
         / "kubernetes_agent_prompt.txt"
     ).read_text()
     assert "get_rollout_history" in prompt
+    assert "`last_termination`" in prompt
     # The worked example must not be a benchmark scenario's own fault.
     assert "ERROR_RATE" not in prompt

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from spec_view import (
     format_container_spec,
+    format_restarts,
     format_rollout_history,
     owned_replica_set_names,
     select_events,
@@ -192,7 +193,7 @@ def _format_pod_entry(pod) -> Dict[str, Any]:
             {
                 "name": status.name,
                 "ready": status.ready,
-                "restart_count": status.restart_count,
+                **format_restarts(status),
                 "image": getattr(status, "image", None),
                 "image_id": getattr(status, "image_id", None),
             }
@@ -585,7 +586,7 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
                 {
                     "name": cs.name,
                     "ready": cs.ready,
-                    "restart_count": cs.restart_count,
+                    **format_restarts(cs),
                     "state": {
                         "running": cs.state.running is not None,
                         "waiting": (
@@ -1121,7 +1122,8 @@ async def check_k8s_health() -> str:
 
 @mcp.tool()
 async def get_pod_status(pod_name: str, namespace: str = "default") -> str:
-    """Get the status of a Kubernetes pod. Returns pod phase, conditions, and container statuses."""
+    """Get the status of a Kubernetes pod. Returns pod phase, conditions, and container statuses,
+    including when each container last started and how its previous run ended."""
     return await handle_get_pod_status(GetPodStatusParams(pod_name=pod_name, namespace=namespace))
 
 

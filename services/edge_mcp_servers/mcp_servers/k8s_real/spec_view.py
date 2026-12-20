@@ -298,6 +298,40 @@ def format_rollout_history(
 
 
 # --------------------------------------------------------------------------
+# Restarts
+# --------------------------------------------------------------------------
+
+
+def format_restarts(status: Any) -> Dict[str, Any]:
+    """A container's restart count with when and why it last stopped.
+
+    A bare count cannot tell a crash now from a node reboot yesterday: on
+    2026-12-20 a count of 2 cost an incident a second investigation round that
+    this field of the same response would have answered. The termination
+    message is left out, as it is free text written by the workload.
+    """
+    running = getattr(getattr(status, "state", None), "running", None)
+    ended = getattr(getattr(status, "last_state", None), "terminated", None)
+    return {
+        "restart_count": status.restart_count,
+        "running_since": _iso(getattr(running, "started_at", None)),
+        "last_termination": (
+            {
+                "finished_at": _iso(ended.finished_at),
+                "exit_code": ended.exit_code,
+                "reason": ended.reason,
+            }
+            if ended
+            else None
+        ),
+    }
+
+
+def _iso(moment: Any) -> Optional[str]:
+    return moment.isoformat() if moment else None
+
+
+# --------------------------------------------------------------------------
 # Events
 # --------------------------------------------------------------------------
 
