@@ -72,8 +72,8 @@ Rule: batch every open fix, verify offline, then spend.
   AI labels for all 6: `causal_chain` 2 PASS, 4 FAIL; `evidence_support` 6
   FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases and both
   verdicts per criterion.
-- Open: `list_events` by deployment name misses pod events, so three runs
-  claimed absences unseen (`k8s_real/server.py`).
+- Fixed, not deployed: `list_events` by deployment missed pod events
+  (three runs claimed unseen absences); it states its scope.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -84,7 +84,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite with the rehearsal 8 fix: 3443 passed, 6 skipped (`uv sync
+- Full suite with the events fix: 3452 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.

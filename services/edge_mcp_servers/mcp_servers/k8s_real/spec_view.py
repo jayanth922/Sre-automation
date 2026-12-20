@@ -295,3 +295,112 @@ def format_rollout_history(
     if not revisions:
         result["note"] = "no retained ReplicaSet with a revision belongs to this deployment"
     return result
+
+
+# --------------------------------------------------------------------------
+# Events
+# --------------------------------------------------------------------------
+
+# The API server names a ReplicaSet's pod by cutting "<replicaset>-" to this
+# many characters and adding five random ones.
+_GENERATED_NAME_BASE = 58
+_POD_SUFFIX = re.compile(r"[a-z0-9]{5}")
+
+
+def owned_replica_set_names(deployment: Any, replica_sets: List[Any]) -> List[str]:
+    """Names of the ReplicaSets this Deployment controls."""
+    return sorted(rs.metadata.name for rs in replica_sets or [] if _owned_by(rs, deployment))
+
+
+def _is_pod_of(pod_name: str, replica_set: str) -> bool:
+    """Matched by generated name, since an evicted pod's events outlive the pod."""
+    base = f"{replica_set}-"[:_GENERATED_NAME_BASE]
+    return pod_name.startswith(base) and bool(_POD_SUFFIX.fullmatch(pod_name[len(base) :]))
+
+
+def _concerns(event: Dict[str, Any], name: str, replica_sets: List[str]) -> bool:
+    involved = event["involved_object"]
+    involved_name = involved["name"] or ""
+    if involved_name == name:
+        return True
+    if involved["kind"] == "ReplicaSet":
+        return involved_name in replica_sets
+    if involved["kind"] == "Pod":
+        return any(_is_pod_of(involved_name, rs) for rs in replica_sets)
+    return False
+
+
+def _events_covered(
+    name: Optional[str], replica_sets: Optional[List[str]], lookup_error: Optional[str]
+) -> str:
+    if not name:
+        return "events on every object in the namespace"
+    if lookup_error:
+        return (
+            f"ONLY events on objects named exactly {name}. Whether {name} is a "
+            f"Deployment could not be read ({lookup_error}), so events on its pods "
+            "may exist and be missing here."
+        )
+    if replica_sets is None:
+        return (
+            f"ONLY events on objects named exactly {name}, which is not a "
+            "Deployment in this namespace. If it is not a pod either, events on "
+            "its pods are NOT included: ask again with a pod's name."
+        )
+    if not replica_sets:
+        return f"events on the Deployment {name}, which owns no ReplicaSets and so no pods"
+    return (
+        f"events on objects named {name}, on the ReplicaSets that Deployment owns "
+        f"({', '.join(replica_sets)}), and on the pods those created, including "
+        "pods that are gone"
+    )
+
+
+def select_events(
+    events: List[Dict[str, Any]],
+    name: Optional[str],
+    limit: int,
+    *,
+    replica_sets: Optional[List[str]] = None,
+    lookup_error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The events about ``name``, newest first, and what that search covered.
+
+    Kubernetes records a probe failure, an image-pull error or an eviction
+    against the pod, never the Deployment. Matching a Deployment's name exactly
+    therefore returned its scaling events alone, and three graded runs reported
+    "no probe failures" from a search that could not have shown one.
+
+    ``replica_sets`` is None when ``name`` is not a Deployment.
+    """
+    matched = [
+        event for event in events if not name or _concerns(event, name, replica_sets or [])
+    ]
+    matched.sort(
+        key=lambda event: event["last_timestamp"] or event["first_timestamp"] or "",
+        reverse=True,
+    )
+    shown = matched[:limit]
+    result: Dict[str, Any] = {
+        "count": len(shown),
+        "matched": len(matched),
+        "truncated": len(shown) < len(matched),
+        "scope": {
+            "covers": _events_covered(name, replica_sets, lookup_error),
+            "absence": (
+                "The cluster deletes old events (after one hour by default), so an "
+                "event missing here is not retained now; that does not prove it "
+                "never happened. An OOM kill shows as a container restart, not "
+                "reliably as an event."
+            ),
+        },
+    }
+    if result["truncated"]:
+        result["partial_result"] = (
+            f"PARTIAL: only the newest {len(shown)} of {len(matched)} matching events. "
+            "An event missing here may be among the older ones left out."
+        )
+    # Last: the agent's context budget elides the middle of a long result, which
+    # must cost it events, never the statement of what was searched.
+    result["events"] = shown
+    return result

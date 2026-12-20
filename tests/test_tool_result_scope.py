@@ -21,6 +21,7 @@ import importlib.util
 import json
 import sys
 import types
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -346,3 +347,251 @@ def test_rollout_history_reports_an_api_error_as_text():
             )
         )
     assert out.startswith("Error getting rollout history")
+
+
+# --------------------------------------------------------------------------
+# Events: which objects did this search cover?
+# --------------------------------------------------------------------------
+#
+# In three graded runs (2026-12-19 and -20) the agent searched events by the
+# name `checkout-service` and reported "no probe failures, image pull errors or
+# evictions". Those are recorded against the pod, and an exact-name match
+# returned the Deployment's and Service's events alone, so the search could not
+# have shown one.
+
+
+def _at(clock):
+    return datetime.fromisoformat(f"2026-12-19T{clock}+00:00")
+
+
+def _event(kind, name, reason, at="09:48:26", **overrides):
+    fields = {
+        "metadata": SimpleNamespace(name=f"{name}.{reason}", namespace="meridian"),
+        "type": "Normal",
+        "reason": reason,
+        "message": reason,
+        "count": 1,
+        "first_timestamp": _at(at),
+        "last_timestamp": _at(at),
+        "involved_object": SimpleNamespace(
+            kind=kind, name=name, namespace="meridian", uid="uid"
+        ),
+        "source": SimpleNamespace(component="kubelet", host="node"),
+    }
+    return SimpleNamespace(**{**fields, **overrides})
+
+
+def _owned_rs(name, deployment_uid="uid-checkout"):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(
+            name=name,
+            owner_references=[
+                SimpleNamespace(
+                    kind="Deployment", controller=True, uid=deployment_uid, name="any"
+                )
+            ],
+        )
+    )
+
+
+def _api_error(status):
+    error = RuntimeError(f"HTTP {status}")
+    error.status = status
+    return error
+
+
+def _list_events(events, *, replica_sets=(), deployment_error=None, **params):
+    core, apps = MagicMock(), MagicMock()
+    core.list_namespaced_event.return_value = SimpleNamespace(items=list(events))
+    if deployment_error:
+        apps.read_namespaced_deployment.side_effect = deployment_error
+    else:
+        apps.read_namespaced_deployment.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(
+                name="checkout-service", namespace="meridian", uid="uid-checkout"
+            ),
+            spec=SimpleNamespace(
+                selector=SimpleNamespace(match_labels={"app": "checkout-service"})
+            ),
+        )
+    apps.list_namespaced_replica_set.return_value = SimpleNamespace(items=list(replica_sets))
+    with (
+        patch.object(k8s, "get_k8s_api", return_value=core),
+        patch.object(k8s, "get_apps_v1_api", return_value=apps),
+    ):
+        raw = asyncio.run(
+            k8s.handle_list_events(k8s.ListEventsParams(namespace="meridian", **params))
+        )
+    return json.loads(raw)
+
+
+def _involved(out):
+    return [event["involved_object"]["name"] for event in out["events"]]
+
+
+def test_a_deployments_events_include_those_on_its_pods():
+    out = _list_events(
+        [
+            _event("Deployment", "checkout-service", "ScalingReplicaSet", "09:48:26"),
+            _event("Service", "checkout-service", "UpdatedLoadBalancer", "09:48:27"),
+            _event("ReplicaSet", "checkout-service-55f67798b8", "SuccessfulCreate", "09:48:28"),
+            _event("Pod", "checkout-service-55f67798b8-vzjvn", "Unhealthy", "09:48:29"),
+            # An evicted pod's events outlive the pod, so no live-pod list finds them.
+            _event("Pod", "checkout-service-5bd845f74d-9xk2p", "Evicted", "09:48:30"),
+        ],
+        replica_sets=[
+            _owned_rs("checkout-service-5bd845f74d"),
+            _owned_rs("checkout-service-55f67798b8"),
+        ],
+        involved_object_name="checkout-service",
+    )
+    assert [event["reason"] for event in out["events"]] == [
+        "Evicted",
+        "Unhealthy",
+        "SuccessfulCreate",
+        "UpdatedLoadBalancer",
+        "ScalingReplicaSet",
+    ]
+    assert out["count"] == out["matched"] == 5
+    assert out["truncated"] is False and "partial_result" not in out
+    covers = out["scope"]["covers"]
+    assert "checkout-service-55f67798b8, checkout-service-5bd845f74d" in covers
+    assert "pods those created" in covers
+
+
+def test_a_deployments_events_exclude_its_neighbours():
+    """Names that merely start the same belong to other workloads."""
+    out = _list_events(
+        [
+            _event("Pod", "checkout-service-55f67798b8-vzjvn", "Started"),
+            _event("Deployment", "checkout-service-worker", "ScalingReplicaSet"),
+            _event("ReplicaSet", "checkout-service-worker-6c9d8f7b5", "SuccessfulCreate"),
+            _event("Pod", "checkout-service-worker-6c9d8f7b5-abcde", "Unhealthy"),
+            _event("Pod", "checkout-service-55f67798b8-vzjvn-debug", "Unhealthy"),
+            _event("Pod", "payment-service-65c7dc88df-tjzs6", "Unhealthy"),
+        ],
+        replica_sets=[
+            _owned_rs("checkout-service-55f67798b8"),
+            # Listed by an overlapping selector, controlled by another Deployment.
+            _owned_rs("checkout-service-worker-6c9d8f7b5", deployment_uid="uid-worker"),
+        ],
+        involved_object_name="checkout-service",
+    )
+    assert _involved(out) == ["checkout-service-55f67798b8-vzjvn"]
+
+
+def test_a_long_replica_set_name_still_finds_its_pods():
+    """The API server cuts a generated name's base to 58 characters."""
+    replica_set = "checkout-service-with-a-very-long-descriptive-name-55f67798b8"
+    pod = f"{replica_set}-"[:58] + "vzjvn"
+    assert len(pod) == 63
+    out = _list_events(
+        [_event("Pod", pod, "Unhealthy")],
+        replica_sets=[_owned_rs(replica_set)],
+        involved_object_name="checkout-service",
+    )
+    assert _involved(out) == [pod]
+
+
+def test_a_pods_own_name_returns_that_pod_and_says_so():
+    pod = "checkout-service-55f67798b8-vzjvn"
+    out = _list_events(
+        [
+            _event("Pod", pod, "Pulled"),
+            _event("Deployment", "checkout-service", "ScalingReplicaSet"),
+        ],
+        deployment_error=_api_error(404),
+        involved_object_name=pod,
+    )
+    assert _involved(out) == [pod]
+    assert f"ONLY events on objects named exactly {pod}" in out["scope"]["covers"]
+    assert "its pods are NOT included" in out["scope"]["covers"]
+
+
+def test_an_unreadable_deployment_is_not_reported_as_having_no_pod_events():
+    out = _list_events(
+        [
+            _event("Deployment", "checkout-service", "ScalingReplicaSet"),
+            _event("Pod", "checkout-service-55f67798b8-vzjvn", "Unhealthy"),
+        ],
+        deployment_error=_api_error(403),
+        involved_object_name="checkout-service",
+    )
+    assert _involved(out) == ["checkout-service"]
+    assert "could not be read" in out["scope"]["covers"]
+    assert "status 403" in out["scope"]["covers"]
+    assert "may exist and be missing here" in out["scope"]["covers"]
+
+
+def test_a_cut_event_list_keeps_the_newest_and_says_it_is_partial():
+    out = _list_events(
+        [
+            _event("Deployment", "checkout-service", "Oldest", "09:00:00"),
+            _event("Deployment", "checkout-service", "Newest", "09:48:37"),
+            _event("Deployment", "checkout-service", "Middle", "09:30:00"),
+        ],
+        involved_object_name="checkout-service",
+        limit=2,
+    )
+    assert [event["reason"] for event in out["events"]] == ["Newest", "Middle"]
+    assert (out["count"], out["matched"], out["truncated"]) == (2, 3, True)
+    assert "newest 2 of 3" in out["partial_result"]
+    # The agent's context budget elides the middle of a long result.
+    assert list(out)[-1] == "events"
+
+
+def test_a_scheduler_event_has_its_time():
+    """The scheduler leaves first/last_timestamp null. One run was graded on a
+    Scheduled time it made up because the tool returned none."""
+    scheduled = _event(
+        "Pod",
+        "checkout-service-55f67798b8-sq68s",
+        "Scheduled",
+        first_timestamp=None,
+        last_timestamp=None,
+        event_time=_at("04:01:16"),
+    )
+    recurring = _event(
+        "Pod",
+        "checkout-service-55f67798b8-sq68s",
+        "FailedScheduling",
+        first_timestamp=None,
+        last_timestamp=None,
+        event_time=_at("04:00:00"),
+        series=SimpleNamespace(count=4, last_observed_time=_at("04:02:00")),
+    )
+    out = _list_events(
+        [scheduled, recurring],
+        replica_sets=[_owned_rs("checkout-service-55f67798b8")],
+        involved_object_name="checkout-service",
+    )
+    assert [(e["reason"], e["first_timestamp"], e["last_timestamp"]) for e in out["events"]] == [
+        ("FailedScheduling", "2026-12-19T04:00:00+00:00", "2026-12-19T04:02:00+00:00"),
+        ("Scheduled", "2026-12-19T04:01:16+00:00", "2026-12-19T04:01:16+00:00"),
+    ]
+
+
+def test_an_empty_event_result_is_not_proof_nothing_happened():
+    out = _list_events(
+        [],
+        replica_sets=[_owned_rs("checkout-service-55f67798b8")],
+        involved_object_name="checkout-service",
+    )
+    assert out["count"] == 0 and out["events"] == []
+    assert "does not prove it never happened" in out["scope"]["absence"]
+    assert "OOM kill shows as a container restart" in out["scope"]["absence"]
+
+
+def test_the_agent_is_told_what_an_event_search_covers():
+    doc = " ".join((k8s.list_events.__doc__ or "").split())
+    assert "its ReplicaSets and its pods" in doc and "scope.covers" in doc
+    prompt = " ".join(
+        (
+            Path(__file__).resolve().parents[1]
+            / "src/sre_agent/config/prompts/kubernetes_agent_prompt.txt"
+        )
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    assert "also returns the events on its ReplicaSets and pods" in prompt
+    assert "only for the objects `scope.covers` names" in prompt
