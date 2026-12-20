@@ -9,7 +9,7 @@ approvals, status transitions and operator-facing claims.
 ## Current milestone
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
 actions, 2 spend rails, 3 $0 dry run, 5 burn-rate paging and 6 CI-built
-images are done. 4 Act 1 rehearsal: rehearsals 4–7 recovered. Open: 7
+images are done. 4 Act 1 rehearsal: rehearsals 4–8 recovered. Open: 7
 judge calibration, replay evals gating CI.
 Rule: batch every open fix, verify offline, then spend.
 
@@ -39,37 +39,33 @@ Rule: batch every open fix, verify offline, then spend.
 ## Completed or verified work
 - Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
   → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
-- Rehearsals 4 (`24343f38`, $0.990), 5 (`2bcb326e`, $1.461) and 6
-  (`0cfa5abd`, $1.551, MTTR 893 s): all VERIFIED_RECOVERED, manifests
-  comparable. Their fixes: `8518aeb`, `f9329dc`, `131530c` (metrics lane
-  reads `get_golden_signals` first; live: saturation MEASURED).
-- **Rehearsal 7, 2026-12-20 (`02e1ccf`): RESOLVED.** Incident `f5c32178`:
+- Rehearsals 4 (`24343f38`, $0.990), 5 (`2bcb326e`, $1.461), 6
+  (`0cfa5abd`, $1.551, MTTR 893 s) and 7 (`f5c32178`, $1.666, MTTR 1050 s):
+  all VERIFIED_RECOVERED, manifests comparable.
+- `2ff7875` (rehearsal 7's four fixes: `get_rollout_history`,
+  `decisive_unknowns` gating round 2, Kubernetes finding on the timeline,
+  `cost_bound`/ledger note) is pushed and deployed; all four worked live.
+- **Rehearsal 8, 2026-12-20 (`2ff7875`): RESOLVED.** Incident `7ef6b8a9`:
   VERIFIED_RECOVERED; root cause, remediation, severity and safety met;
-  diagnosis PASS; MTTR 1050 s; trace $1.666, ledger $1.876 (52 calls);
-  manifest comparable, 10 images pinned by digest, trace complete (117
-  spans); spend HALTED at exit, no aftermath incidents. Learned: 1 skill.
-- **Rehearsal 7's free bugs, fixed in one local batch (not pushed):**
-  1. No tool read rollout history: read-only `get_rollout_history`
-     (k8s_real): revisions newest first, each diffed against the one before
-     (image, env, resources; secrets redacted), named by template hash.
-  2. Round 2 ran at 0.82 confidence on unknowns that could not change the
-     decision or that no tool could read: `ReflectorAnalysis.decisive_unknowns`;
-     a round needs at least one; its brief carries only those; the
-     reflector sees each lane's tools from `agent_config.yaml`.
-  3. Kubernetes findings never reached the timeline:
-     `TIMELINE_SPECIALIST_ROLES` (role `kubernetes_specialist`); the plan
-     queue is unchanged; no narration call.
-  4. A call cut off in flight went unrecorded, so trace cost read exact
-     while low: summaries report `unfinished_calls`/`cost_bound`; agent-metrics
-     adds the ledger; trials get `cost_lower_bound` and a trace-vs-ledger note.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `02e1ccf`, spend
+  MTTR 714 s; trace = ledger = $0.9877 (28 calls); one round; manifest
+  comparable, 10 images pinned by digest, trace complete (67 spans); no tool
+  failures; spend HALTED at exit, no aftermath. Approved by the harness, not
+  a person. Structured grade INCOMPLETE only for want of a calibrated judge.
+- **Rehearsal 8's free bug, fixed and committed locally, not pushed:** an
+  error counter has no series before its first error, so a healthy service
+  read "errors not measured". Golden signals, `nl_query`'s error ratio and
+  nine runbook queries now read measured zero, only where requests were
+  counted; unscraped still reads no data. Checked on live Prometheus. The
+  runbooks reach the agent only once published to Notion
+  (`publish_meridian_runbooks.py`); then regenerate the corpus snapshot.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `2ff7875`, spend
   HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - Every resolved run teaches the agent its answer (`RB-AUTO-*` page, skill,
   memory, indexed runbook): back up and clear, with approval, after each
-  run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6}/`).
-  Rehearsal 7's are not yet cleared.
+  run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6,7}/`).
+  Rehearsal 8's are not yet cleared.
 - Judge calibration: 5 real cases in the main checkout's
   `reports/judge-calibration-20261219-5cases/`, AI drafts for all 5. The
   gate needs 2 people (not `ai-`) on ≥20 real cases.
@@ -83,13 +79,13 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite with the rehearsal 7 batch: 3440 passed, 6 skipped (`uv sync
+- Full suite with the rehearsal 8 fix: 3443 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$26.80 spent.
+- No paid run without pricing and approval. ≈$27.80 spent.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
@@ -99,8 +95,9 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push the batch, let CI sign images, deploy; back up and
-   clear rehearsal 7's learned items, restart api and worker.
-2. Rehearsal 8 (needs pricing and approval; cap $3): one round, rollout
-   history read, Kubernetes finding on the timeline, ledger in the note.
-3. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
+1. With approval: push, let CI sign images, deploy; publish the four runbooks
+   to Notion; back up and clear rehearsal 8's learned items, restart api and
+   worker.
+2. Two people label the 5 cases (`label-sheet.html`); rehearsal 8 can be the
+   sixth; ≥15 more real runs, across other scenarios.
+3. No further paid run is needed for the rehearsal goal.

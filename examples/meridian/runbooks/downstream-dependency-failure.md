@@ -29,7 +29,7 @@ min(payment_provider_up{service="payment-service"})
 **Step 2 — Confirm Meridian itself has not regressed.**
 
 ```
-sum(rate(http_errors_total{service="checkout-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
+(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
 ```
 
 Checkout errors during a provider outage carry the reason

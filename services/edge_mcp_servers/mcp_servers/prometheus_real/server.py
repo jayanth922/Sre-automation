@@ -630,10 +630,20 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     # `avg(<cpu-seconds counter>)` averaged a counter (a meaningless number when
     # it matched) and on a cluster without cAdvisor matched nothing, which the
     # agent then read as "saturation normal". It is measured below.
+    #
+    # Errors carry a fallback because a counter has no 5xx series until the
+    # first 5xx: rehearsal 8 (2026-12-20) read a healthy service as "errors not
+    # measured". Requests that were counted with a status, none of them 5xx,
+    # are a measured zero. `status!=""` keeps the fallback honest: a metric
+    # without that label cannot show a 5xx, so it still answers "no data".
+    target = f'{service_label}="{service}"{namespace_filter}'
     queries = {
         "latency": f'histogram_quantile(0.99, rate({latency_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
         "traffic": f'sum(rate({traffic_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
-        "errors": f'sum(rate({traffic_metric}{{{service_label}="{service}",status=~"5.."{namespace_filter}}}[5m]))',
+        "errors": (
+            f'sum(rate({traffic_metric}{{{target},status=~"5.."}}[5m]))'
+            f' or 0 * sum(rate({traffic_metric}{{{target},status!=""}}[5m]))'
+        ),
     }
 
     # Query all signals

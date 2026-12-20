@@ -2654,3 +2654,22 @@ many hooks are installed.
 `before_model` hook. That adds a node per round, which brings back the
 three-step arithmetic that cost the 2026-09-22 logs lane. It also writes to
 state rather than to the request.
+
+## An empty error series is zero only where requests were counted (2026-12-20)
+
+**Decision.** An error query answers zero when no error series exists but the
+service's request series does, and stays empty otherwise. Golden signals falls
+back to `0 * sum(rate(<requests>{status!=""}))`; runbook and `nl_query` ratios
+put `or vector(0)` on the numerator only, never on the denominator.
+
+**Reason.** A counter has no series before its first error. In rehearsal 8
+golden signals and the runbook's own ratio both read a service answering every
+request as "not measured", and the diagnosis carried its health as an unknown.
+
+**Consequences.** The recovery oracle's probes still default both sides (see
+the probe decision above); agent-facing queries do not, so a dead exporter
+cannot read as healthy. `status!=""` matters: a metric without that label can
+never show a 5xx. Runbook edits reach the agent only once published to Notion.
+
+**Rejected alternative.** Telling the prompt that `no_data` on errors means
+healthy. It is also what an unscraped service returns.

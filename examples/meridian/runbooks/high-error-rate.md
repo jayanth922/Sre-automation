@@ -30,8 +30,12 @@ passes selects the branch.
 **Step 1 — Is it actually above threshold?**
 
 ```
-sum(rate(http_errors_total{service="<service>"}[5m])) / clamp_min(sum(rate(http_requests_total{service="<service>"}[5m])), 1)
+(sum(rate(http_errors_total{service="<service>"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="<service>"}[5m])), 1)
 ```
+
+A service with no errors since its pod started has no error series, so the
+query counts that as zero. An **empty** answer means the service is not being
+scraped: report it as not measured.
 
 Compare to the table above. If the measured value is **below** the "act at or
 above" threshold → **Branch A**. Stop here.
@@ -160,10 +164,10 @@ consecutive passes**. Do not declare success on a single reading.
 
 | Alert / service | Probe query | Passes when |
 |---|---|---|
-| CheckoutHighErrorRate | `sum(rate(http_errors_total{service="checkout-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)` | `< 0.45` |
-| PaymentServiceHighErrorRate | `sum(rate(http_errors_total{service="payment-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)` | `< 0.10` |
+| CheckoutHighErrorRate | `(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)` | `< 0.45` |
+| PaymentServiceHighErrorRate | `(sum(rate(http_errors_total{service="payment-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)` | `< 0.10` |
 | PaymentFailureSpike | `sum(rate(payment_failures_total{job="checkout-service"}[5m]))` | `< 0.4` |
-| InventoryHighErrorRate | `sum(rate(http_errors_total{service="inventory-service"}[5m]))` | `< 0.3` |
+| InventoryHighErrorRate | `(sum(rate(http_errors_total{service="inventory-service"}[5m])) or vector(0)) + 0 * sum(rate(http_requests_total{service="inventory-service"}[5m]))` | `< 0.3` |
 | Branch C (provider) | `min(payment_provider_up{service="payment-service"})` | `>= 1` |
 
 For checkout-service, returning below **0.45** is success. Do not wait for

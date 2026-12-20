@@ -154,8 +154,12 @@ def _sel(service: Optional[str], base: str = "") -> str:
 def build_promql(intent: QueryIntent) -> str:
     s, w = intent.service, intent.window
     if intent.metric_kind == "error_rate":
-        return (f"sum(rate(http_errors_total{_sel(s)}[{w}])) "
-                f"/ sum(rate(http_requests_total{_sel(s)}[{w}]))")
+        # An error counter has no series until its first error, so without
+        # `or vector(0)` a healthy service, or the fresh pod a rollback starts,
+        # answers nothing and cannot be verified. `> 0` keeps an idle or
+        # unscraped service empty: with no requests there is no ratio.
+        return (f"(sum(rate(http_errors_total{_sel(s)}[{w}])) or vector(0)) "
+                f"/ (sum(rate(http_requests_total{_sel(s)}[{w}])) > 0)")
     if intent.metric_kind == "error_count":
         return f"sum(increase(http_errors_total{_sel(s)}[{w}]))"
     if intent.metric_kind == "latency":
@@ -324,8 +328,8 @@ async def validate_promql_syntax_live(
 
 _FEW_SHOT_EXAMPLES = (
     'Q: "checkout error rate over the last hour"\n'
-    'PromQL: sum(rate(http_errors_total{service="checkout-service"}[1h])) '
-    '/ sum(rate(http_requests_total{service="checkout-service"}[1h]))\n\n'
+    'PromQL: (sum(rate(http_errors_total{service="checkout-service"}[1h])) or vector(0)) '
+    '/ (sum(rate(http_requests_total{service="checkout-service"}[1h])) > 0)\n\n'
     'Q: "p99 latency for inventory over the last 15 minutes"\n'
     'PromQL: histogram_quantile(0.99, rate(http_request_duration_seconds_bucket'
     '{service="inventory-service"}[15m]))\n'

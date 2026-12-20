@@ -385,6 +385,28 @@ def test_the_summary_says_unmeasured_and_never_prints_a_number_for_no_data():
     assert "errors_5xx_rps=no data" in summary
 
 
+def test_a_healthy_service_reads_zero_errors_not_unmeasured():
+    """Rehearsal 8: checkout served 2.2 rps with no 5xx, and read "no data"."""
+
+    def answer(query):
+        # What Prometheus does: no 5xx series exists, so only the fallback over
+        # the counted requests can answer.
+        if "5.." in query:
+            return _sample(0) if " or 0 * sum(rate(" in query else []
+        return _meridian_with_traffic(query)
+
+    payload, queries = _golden(answer, namespace="meridian")
+
+    assert "errors_5xx_rps=0;" in payload["summary"]
+    assert "no_data" not in payload["errors"]
+    errors = next(q for q in queries if "5.." in q)
+    fallback = errors.split(" or ", 1)[1]
+    # Same service and namespace, and only requests that carry a status: a
+    # metric without that label could never show a 5xx, so it stays "no data".
+    assert 'namespace="meridian"' in fallback
+    assert 'status!=""' in fallback
+
+
 def test_a_failed_query_reads_as_failed_in_the_summary():
     def answer(query):
         if query.startswith("histogram_quantile("):
