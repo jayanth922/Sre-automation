@@ -44,27 +44,32 @@ Rule: batch every open fix, verify offline, then spend.
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
 - **Batch A, 2026-12-20 (`dd765bb`), $3.88:** `inventory_slow_queries`
   recovered ($1.690); `checkout_db_connection_errors` recovered ($1.040).
-- **Payment rerun, 2026-12-20 (`e3f217b`), $3.30, comparable, pinned:**
-  `payment_slow_charges_cascade` (`690ec4c2`) VERIFIED_RECOVERED, MTTR
-  1063 s; the restart landed on payment-service, proving the write-target
-  fix live. Graded FAIL on remediation and severity.
-  `payment_outage_with_checkout_telemetry_gap` (`77219d10`) UNRESOLVED: right
-  cause, paged a person, but nothing in the cluster can end that fault.
-  Grades stand; not re-scored. Both harness-run, no human approval. Not
-  independent: the second's plan quoted the first from memory.
-- **That run's bugs, fixed and deployed (`ce17766`):** severity counts slow
-  requests (set live; 06:28's burn of 14.1 now gives SEV3, in band); a scenario can name a second
-  allowed target; pod tools say when a container last stopped; an outside
-  outage passes as `HANDOFF_REQUIRED` when someone was really paged; a
-  correct handoff teaches no negative example or runbook.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `ce17766`, spend
-  HALTED, every Meridian deployment 1/1; `cs_sync_deploy.sh <sha>` deploys;
-  `cs_launch.sh --preflight` is $0.
+- **First payment rerun (`e3f217b`), $3.30:** slow charges recovered (MTTR
+  1063 s) but graded FAIL on remediation and severity; the provider outage
+  scored UNRESOLVED. Its bugs were fixed in `ce17766`. Grades stand.
+- **Second payment rerun (`a45b6c5`), $2.65, learning frozen, comparable,
+  pinned, not flagged as sharing memory:**
+  `payment_slow_charges_cascade` (`d737eef5`) VERIFIED_RECOVERED, MTTR 735 s,
+  $0.98, every gradable criterion passes.
+  `payment_outage_with_checkout_telemetry_gap` (`0e784c94`)
+  HANDOFF_REQUIRED, $1.01: right cause, someone paged, remediation and
+  severity pass; diagnosis FAILs on the label (`provider_outage`, not
+  `exporter_down_beside_real_fault`). $0.66 went to a cascade incident.
+  Harness-approved, no human approval. Nothing was learned.
+- **That run's bugs, fixed offline, not deployed:** overlapping fault labels
+  have one choice rule; golden signals report `scrape_up` (the agent called a
+  dead exporter live, because a 5m rate outlasts the scrape); the bench calls
+  a folded alert foreign only if it was active before the fault.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `a45b6c5`, spend
+  HALTED, all Meridian deployments 1/1. **Learning is off there**
+  (`SENTINEL_ABLATION_ARM=full` in its `.env`; remove it and recreate api and
+  worker to restore). `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh
+  --preflight` is $0.
 
 ## Active problem
-- Every run teaches the agent (`RB-AUTO-*` page, skill, memory, indexed
-  runbook): back up and clear, with approval, after each run (main checkout
-  `reports/learned-backup-*`). None are live.
+- With learning on, every run teaches the agent (`RB-AUTO-*` page, skill,
+  memory, indexed runbook): back up and clear, with approval, after each run
+  (main checkout `reports/learned-backup-*`). None are live.
 - Judge calibration: **no human labellers, so the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). `claude-haiku-5-5` run once, 67 of 67
   answered, $0.91 (estimate was $0.49): finds planted wrong numbers (8/8),
@@ -76,9 +81,6 @@ Rule: batch every open fix, verify offline, then spend.
   updated"); the bench posts an alert before the rule's hold has passed; a
   failed run can overwrite a verified `RB-AUTO-<class>-<service>` page; the
   frozen holdout's provider outage still scores UNRESOLVED.
-- Trials in one campaign share learned memory; the bench now flags it
-  (`shared_learned_memory`). `SENTINEL_ABLATION_ARM=full` in the Codespace
-  `.env`, then recreating api and worker, freezes writes (not tried live).
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -89,13 +91,13 @@ Rule: batch every open fix, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite: 3592 passed, 6 skipped (`uv sync
+- Full suite: 3605 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$35.91 spent.
+- No paid run without pricing and approval. ≈$38.56 spent.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
@@ -104,5 +106,5 @@ Rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-With approval, rerun the two payment scenarios with learning frozen
-(≈$3.30, stop $6).
+With approval, push and deploy the three fixes; then price the dev scenarios
+not yet run.
