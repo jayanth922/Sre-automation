@@ -184,6 +184,28 @@ def test_manifest_rejects_allowed_and_forbidden_action_overlap(v2_root):
         dataset_module.load_dataset(v2_root, "v2", "train")
 
 
+def test_targets_for_an_action_the_scenario_does_not_allow_are_rejected(v2_root):
+    def mutate(scenario):
+        scenario["allowed_action_targets"] = {"drop_database": ["payment-service"]}
+
+    _mutate_train(v2_root, mutate)
+    with pytest.raises(dataset_module.DatasetError, match="does not allow"):
+        dataset_module.load_dataset(v2_root, "v2", "train")
+
+
+def test_a_slow_payment_may_be_absorbed_by_scaling_checkout():
+    """`high-latency.md` Branch C tells the agent to scale checkout; until
+    1.1.0 the scenario failed the run that did."""
+    (scenario,) = [
+        s
+        for s in dataset_module.load_dataset(DATASETS, "v3", "dev").scenarios
+        if s.name == "payment_slow_charges_cascade"
+    ]
+    assert scenario.scenario_version == "1.1.0"
+    assert scenario.ground_truth_service == "payment-service"
+    assert scenario.expected_action_targets == {"scale": {"checkout-service"}}
+
+
 def test_fixture_manifest_rejects_a_target_the_workload_does_not_expose(v2_root):
     def mutate(scenario):
         scenario["fault"]["contracts"][0]["target"] = "recommendation-service"

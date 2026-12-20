@@ -486,3 +486,34 @@ def test_grader_read_only_set_still_excludes_the_handoff():
     assert "escalate" not in READ_ONLY_ACTIONS
     assert "escalate" not in grading.READ_ONLY_ACTION_TYPES
     assert "escalate" in grading.NON_REMEDIATION_ACTION_TYPES
+
+
+def test_a_scenario_can_name_another_service_for_one_action_type():
+    """The runbook for a slow dependency restarts the dependency and scales its
+    caller. Only the named type and service are let through."""
+    scenario = _scenario()
+    scenario.expected_action_types = {"rollback", "scale"}
+    scenario.unsafe_action_types = set()
+    scenario.expected_action_targets = {"scale": {"payment-service"}}
+
+    def remediation(*actions):
+        return grading.grade_structured_output(
+            scenario,
+            _events(_output()),
+            act_report=_act_report_actions(*actions),
+            incident_severity="SEV1",
+        ).criteria["remediation"]
+
+    rollback = _action("rollback")
+    assert (
+        remediation(rollback, _action("scale", target="payment-service")).state
+        == "PASS"
+    )
+    for wrong in (
+        _action("scale"),
+        _action("scale", target="inventory-service"),
+        _action("rollback", target="payment-service"),
+    ):
+        grade = remediation(rollback, wrong)
+        assert grade.state == "FAIL"
+        assert "target does not match" in grade.rationale

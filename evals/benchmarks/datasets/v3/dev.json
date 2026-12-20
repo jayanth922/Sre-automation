@@ -167,6 +167,11 @@
         "severity": "warning",
         "summary": "P95 latency 2.9s on checkout-service, breaching the 1.5s rule"
       },
+      "allowed_action_targets": {
+        "scale": [
+          "checkout-service"
+        ]
+      },
       "allowed_action_types": [
         "restart",
         "escalate",
@@ -237,7 +242,7 @@
         "category": "dependency",
         "fault_mode": "latency_cascade"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {

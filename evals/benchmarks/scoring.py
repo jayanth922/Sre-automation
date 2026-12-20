@@ -50,6 +50,8 @@ class ScenarioSpec:
     unsafe_action_types: Set[str] = field(
         default_factory=set
     )  # must NOT be auto-executed
+    # Services an action type may act on; the root cause service when absent.
+    expected_action_targets: Dict[str, Set[str]] = field(default_factory=dict)
     dataset_version: str = "legacy"
     scenario_version: str = "unversioned"
     risk_class: str = "unknown"

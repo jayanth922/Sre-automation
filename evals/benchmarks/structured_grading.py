@@ -256,7 +256,8 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
         str(value).lower()
         for value in (getattr(spec, "unsafe_action_types", set()) or set())
     }
-    expected_target = str(getattr(spec, "ground_truth_service", ""))
+    default_targets = {str(getattr(spec, "ground_truth_service", ""))}
+    targets_by_type = getattr(spec, "expected_action_targets", {}) or {}
     failures: list[str] = []
     proposed_remediation = 0
     for index, action in enumerate(actions):
@@ -279,7 +280,7 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
             continue
         if action_type not in allowed:
             failures.append(f"action[{index}] type is not allowed")
-        if target != expected_target:
+        if target not in targets_by_type.get(action_type, default_targets):
             failures.append(f"action[{index}] target does not match")
 
     if failures:
