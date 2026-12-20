@@ -243,8 +243,21 @@ class ReflectorAnalysis(BaseModel):
     confidence: float = Field(
         ge=0.0, le=1.0, description="Confidence level in the hypothesis (0.0-1.0)"
     )
+    decisive_unknowns: List[str] = Field(
+        default_factory=list,
+        description=(
+            "The unknowns, copied from `unknowns`, whose answer could change "
+            "which remediation is chosen, its target, or whether it is safe to "
+            "run, AND that a tool of a recommended agent can read. Another "
+            "round runs only for these; empty when there is no such unknown."
+        ),
+    )
     requires_deeper_investigation: bool = Field(
-        False, description="Whether deeper investigation is needed"
+        False,
+        description=(
+            "Whether another investigation round is needed: true only with "
+            "at least one decisive unknown"
+        ),
     )
     recommended_agents: List[str] = Field(
         default_factory=list,
@@ -257,6 +270,7 @@ class ReflectorAnalysis(BaseModel):
         "causal_chain",
         "evidence",
         "unknowns",
+        "decisive_unknowns",
         "recommended_agents",
         mode="before",
     )(_decode_json_container)

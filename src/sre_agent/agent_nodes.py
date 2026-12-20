@@ -29,6 +29,7 @@ from .incident_timeline import (
     build_specialist_finding_content,
     emit_timeline_event,
     internal_agent_name,
+    timeline_specialist_role,
     visible_specialist_role,
 )
 from .investigation_limits import investigation_limits
@@ -1537,7 +1538,11 @@ class BaseAgentNode:
             )
 
             # Update state with streaming info
-            speaker_role = visible_specialist_role(specialist_agent_name)
+            speaker_role = timeline_specialist_role(specialist_agent_name)
+            # Only the planned lanes are narrated. The Kubernetes reader runs
+            # before the plan, on the critical path, so its finding is recorded
+            # from its own report rather than paying a narration call there.
+            narrated = visible_specialist_role(specialist_agent_name) != "system"
             if speaker_role != "system":
                 # Narrate the finding conversationally before persisting it.
                 # The specialist's raw markdown response (with its tables, tool
@@ -1547,7 +1552,7 @@ class BaseAgentNode:
                 # A lane stopped at a boundary has already appended the note
                 # that explains itself; paying for a narration call to restate
                 # a truncated report is the one model call here with no reader.
-                if not cut_short_reason:
+                if narrated and not cut_short_reason:
                     try:
                         narrative_text = await narrate_specialist_finding(
                             self.llm,

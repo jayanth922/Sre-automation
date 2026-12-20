@@ -10,12 +10,14 @@ from sre_agent import graph_builder
 from sre_agent.agent_state import ReflectorAnalysis
 
 
-def _analysis(*, deeper=True, agents=None):
+def _analysis(*, deeper=True, agents=None, decisive=None):
+    unknown = "whether errors continued after the rollout"
     return ReflectorAnalysis(
         hypothesis="metrics and logs disagree",
         confidence=0.4,
         reasoning="one evidence source is incomplete",
-        unknowns=["whether errors continued after the rollout"],
+        unknowns=[unknown, "the exact onset second"],
+        decisive_unknowns=[unknown] if decisive is None and deeper else (decisive or []),
         requires_deeper_investigation=deeper,
         recommended_agents=agents or [],
     )
@@ -86,7 +88,7 @@ def test_deeper_investigation_reruns_only_the_reflectors_selected_agents():
     )
 
     assert [name for name, _query in calls] == ["logs_agent"]
-    assert "remaining unknowns" in calls[0][1].lower()
+    assert "unknowns this round must resolve" in calls[0][1].lower()
     assert "meridian" in calls[0][1]
     assert out["agent_results"]["metrics_agent"] == "original metrics evidence"
     assert out["agent_results"]["logs_agent"] == "fresh logs_agent evidence"
@@ -426,3 +428,52 @@ def test_nothing_an_operator_reads_calls_this_a_swarm():
         "operator-visible text still calls the specialist split a swarm: "
         f"{operator_visible}"
     )
+
+
+def test_a_deeper_flag_without_a_decisive_unknown_goes_to_the_planner():
+    """Rehearsal 7: right hypothesis at 0.82, yet a second round for an exact
+    onset second, an exact count and values no tool could read."""
+    analysis = _analysis(agents=["logs_agent"], decisive=[])
+    assert graph_builder._deeper_investigation_decision(analysis, 0, 3) == ("planner", [])
+    blank = _analysis(agents=["logs_agent"], decisive=["  "])
+    assert graph_builder._deeper_investigation_decision(blank, 0, 3) == ("planner", [])
+
+
+def test_the_round_brief_carries_only_the_decisive_unknowns():
+    calls = []
+
+    def agent(name):
+        async def run(state):
+            calls.append(state["current_query"])
+            return {"agent_results": {name: "fresh evidence"}}
+
+        return run
+
+    node = graph_builder._make_investigation_swarm_node(
+        agent("kubernetes_agent"), agent("metrics_agent"), agent("logs_agent"), agent("github_agent")
+    )
+    asyncio.run(
+        node(
+            {
+                "current_query": "Investigate",
+                "reflector_analysis": _analysis(agents=["logs_agent"]),
+                "metadata": {"deeper_investigation_agents": ["logs_agent"]},
+                "agent_results": {},
+                "thought_traces": {},
+                "investigation_count": 0,
+            }
+        )
+    )
+    assert len(calls) == 1
+    assert "Unknowns this round must resolve" in calls[0]
+    assert "whether errors continued after the rollout" in calls[0]
+    assert "the exact onset second" not in calls[0]
+
+
+def test_the_reflector_is_told_each_lanes_tools_and_the_decisive_rule():
+    inventory = graph_builder._reflector_lane_tools()
+    assert "kubernetes_agent:" in inventory and "get_rollout_history" in inventory
+    assert "metrics_agent:" in inventory and "get_golden_signals" in inventory
+    assert "runbooks_agent" not in inventory
+    source = Path(graph_builder.__file__).read_text()
+    assert "decisive_unknowns" in source and "{lane_tools}" in source

@@ -19,7 +19,7 @@ from kubernetes.client.rest import ApiException
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from spec_view import format_container_spec
+from spec_view import format_container_spec, format_rollout_history
 
 # Configure logging
 logging.basicConfig(
@@ -449,6 +449,13 @@ class GetDeploymentSpecParams(BaseModel):
     )
 
 
+class GetRolloutHistoryParams(BaseModel):
+    """Parameters for get_rollout_history tool."""
+    deployment_name: str = Field(..., description="Name of the deployment")
+    namespace: str = Field(default="default", description="Kubernetes namespace")
+    limit: int = Field(default=5, ge=1, le=10, description="Newest revisions to return")
+
+
 class GetNodeStatusParams(BaseModel):
     """Parameters for get_node_status tool."""
     node_name: Optional[str] = Field(None, description="Specific node name (optional)")
@@ -720,6 +727,40 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
             ),
         },
     }
+    return json.dumps(result, separators=(",", ":"), default=str)
+
+
+async def handle_get_rollout_history(params: GetRolloutHistoryParams) -> str:
+    """A deployment's retained revisions and what each rollout changed."""
+    logger.info(
+        f"Getting rollout history: {params.deployment_name} in namespace {params.namespace}"
+    )
+
+    apps_v1 = get_apps_v1_api()
+    if not apps_v1:
+        return "Error: Kubernetes client not initialized."
+
+    try:
+        deployment = await asyncio.to_thread(
+            apps_v1.read_namespaced_deployment,
+            params.deployment_name,
+            params.namespace,
+        )
+        selector = getattr(deployment.spec.selector, "match_labels", None) or {}
+        # Ownership, not the selector, decides membership (format_rollout_history
+        # checks it), so a selector with only matchExpressions lists the
+        # namespace's ReplicaSets and lets ownership filter them.
+        label_selector = ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
+        replica_sets = await asyncio.to_thread(
+            apps_v1.list_namespaced_replica_set,
+            params.namespace,
+            label_selector=label_selector or None,
+        )
+    except Exception as e:
+        logger.error(f"Error getting rollout history: {e}")
+        return f"Error getting rollout history: {e}"
+
+    result = format_rollout_history(deployment, replica_sets.items or [], params.limit)
     return json.dumps(result, separators=(",", ":"), default=str)
 
 
@@ -1133,6 +1174,27 @@ async def get_deployment_spec(
     return await handle_get_deployment_spec(
         GetDeploymentSpecParams(
             deployment_name=deployment_name, namespace=namespace, container=container
+        )
+    )
+
+
+@mcp.tool()
+async def get_rollout_history(
+    deployment_name: str, namespace: str = "default", limit: int = 5
+) -> str:
+    """Read a deployment's rollout history: each retained revision and what it changed.
+
+    Newest first. Each revision gives its ReplicaSet, pod-template-hash, creation
+    time, images, and changes_from_previous: the image, env and resource changes
+    against the revision before it. This answers what `get_deployment_spec`
+    cannot: whether a suspicious value arrived with the latest rollout or was
+    already there, and what a rollback would restore. Values are DECLARED pod
+    template values, redacted as in `get_deployment_spec`; ConfigMap/Secret
+    sourced entries are reported by source, never resolved.
+    """
+    return await handle_get_rollout_history(
+        GetRolloutHistoryParams(
+            deployment_name=deployment_name, namespace=namespace, limit=limit
         )
     )
 

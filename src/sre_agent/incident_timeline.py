@@ -28,6 +28,7 @@ VISIBLE_SPECIALIST_LABELS = {
     "github_agent": "GitHub Specialist",
     "runbooks_agent": "Runbooks Specialist",
     "single_agent": "Single Investigator",
+    "kubernetes_agent": "Kubernetes Specialist",
 }
 
 VISIBLE_SPECIALIST_ROLES = {
@@ -44,6 +45,23 @@ VISIBLE_SPECIALIST_ORDER = [
     "github_agent",
     "runbooks_agent",
 ]
+
+
+# Lanes whose reports go on the incident timeline: the visible queue plus the
+# Kubernetes reader. That lane runs before the supervisor's plan and must stay
+# out of VISIBLE_SPECIALIST_ROLES, which decides the plan queue and the step
+# pointer. But its report is evidence -- in rehearsal 7 (2026-12-20) it held
+# the rollout that explained the alert -- and a finding that never reaches the
+# timeline is invisible to the human approver, to a follow-up chat that
+# reloads lane results from findings, and to the judge's view of the case.
+TIMELINE_SPECIALIST_ROLES = {
+    **VISIBLE_SPECIALIST_ROLES,
+    "kubernetes_agent": "kubernetes_specialist",
+}
+
+
+def timeline_specialist_role(agent_name: str) -> str:
+    return TIMELINE_SPECIALIST_ROLES.get(agent_name, "system")
 
 
 def internal_agent_name(agent_type: str) -> str:

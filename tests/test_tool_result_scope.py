@@ -300,3 +300,49 @@ def test_get_deployment_spec_docstring_no_longer_promises_running_config():
     assert "actually configured to run" not in doc
     assert "NOT the running process's effective" in doc
     assert "STARTUP DEFAULT that may already have been superseded" in doc
+
+
+def test_rollout_history_lists_by_the_deployments_own_selector():
+    """The handler lists ReplicaSets by the deployment's matchLabels, in its
+    namespace, and returns the rendered history as JSON."""
+    deployment = SimpleNamespace(
+        metadata=SimpleNamespace(
+            name="checkout-service",
+            namespace="meridian",
+            uid="uid-1",
+            annotations={"deployment.kubernetes.io/revision": "2"},
+        ),
+        spec=SimpleNamespace(
+            selector=SimpleNamespace(match_labels={"app": "checkout-service", "tier": "web"})
+        ),
+    )
+    api = MagicMock()
+    api.read_namespaced_deployment.return_value = deployment
+    api.list_namespaced_replica_set.return_value = SimpleNamespace(items=[])
+    with patch.object(k8s, "get_apps_v1_api", return_value=api):
+        out = json.loads(
+            asyncio.run(
+                k8s.handle_get_rollout_history(
+                    k8s.GetRolloutHistoryParams(
+                        deployment_name="checkout-service", namespace="meridian", limit=3
+                    )
+                )
+            )
+        )
+    api.list_namespaced_replica_set.assert_called_once_with(
+        "meridian", label_selector="app=checkout-service,tier=web"
+    )
+    assert out["current_revision"] == "2"
+    assert out["kubectl_equivalent"].startswith("kubectl rollout history deployment/checkout-service")
+
+
+def test_rollout_history_reports_an_api_error_as_text():
+    api = MagicMock()
+    api.read_namespaced_deployment.side_effect = RuntimeError("forbidden")
+    with patch.object(k8s, "get_apps_v1_api", return_value=api):
+        out = asyncio.run(
+            k8s.handle_get_rollout_history(
+                k8s.GetRolloutHistoryParams(deployment_name="x", namespace="meridian")
+            )
+        )
+    assert out.startswith("Error getting rollout history")

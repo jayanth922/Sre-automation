@@ -16,6 +16,12 @@ WHAT TO ESTABLISH, in this order:
    near the alert's onset is a strong one. Report env values plainly; values
    redacted by the tool stay redacted, and you name those variables without
    their values.
+   Then, once, `get_rollout_history` on the same deployment (limit=3): it
+   says what the latest rollout changed against the revision before it, and
+   which pod_template_hash a rollback would restore. Report both. A value
+   that changed in the latest rollout is evidence of a deploy-caused fault;
+   a suspicious value that the previous revision also carried is not new,
+   and an empty changes_from_previous rules the template out as what changed.
 2. Is it healthy? `get_pod_status` / `list_pods` for restart counts, phases,
    ages, and whether every replica shows the symptom (shared cause) or only one
    (pod-local cause). If the alert names a pod, call `get_pod_status` directly.
@@ -44,3 +50,6 @@ KUBERNETES SOURCE ATTRIBUTION EXAMPLES:
 - "According to get_deployment_status tool results: Deployment has 2/3 replicas ready"
 - "Per list_events data: Last event shows 'Failed to pull image' at 14:32:15"
 - "get_deployment_spec indicates: memory limit 256Mi, requests 128Mi"
+- "Per get_rollout_history: revision 8 (hash 6f7b9c4d5) changed image
+  cart:2.3.0 to cart:2.4.0 and CACHE_TTL from 300 to 5 against revision 7
+  (hash 59d8b4c7f)"

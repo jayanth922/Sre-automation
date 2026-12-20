@@ -347,3 +347,92 @@ def test_an_unregistered_agent_is_not_promoted_to_teammate():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# --------------------------------------------------------------------------
+# On the timeline, out of the plan queue
+# --------------------------------------------------------------------------
+
+
+def test_the_kubernetes_reader_has_a_timeline_role_but_no_queue_role():
+    """Rehearsal 7 (2026-12-20): the lane read the rollout that explained the
+    alert, and no incident timeline ever showed it. Its report goes on the
+    timeline; the plan queue and step pointer still ignore it."""
+    from sre_agent.incident_timeline import (
+        filter_visible_specialists,
+        timeline_specialist_role,
+        visible_specialist_role,
+    )
+
+    assert timeline_specialist_role("kubernetes_agent") == "kubernetes_specialist"
+    assert visible_specialist_role("kubernetes_agent") == "system"
+    assert filter_visible_specialists(["kubernetes_agent", "logs_agent"]) == ["logs_agent"]
+    assert timeline_specialist_role("logs_agent") == visible_specialist_role("logs_agent")
+    assert timeline_specialist_role("unknown_agent") == "system"
+
+
+def _kubernetes_lane(monkeypatch, report):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    from sre_agent import agent_nodes
+
+    emitted, narrated = [], []
+
+    async def fake_emit(incident_id, **kwargs):
+        emitted.append(kwargs)
+        return None
+
+    async def fake_narrate(*args, **kwargs):
+        narrated.append(kwargs)
+        return "paraphrase"
+
+    async def fake_artifact_metadata(state, **kwargs):
+        return {}, None
+
+    monkeypatch.setattr(agent_nodes, "emit_timeline_event", fake_emit)
+    monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", fake_narrate)
+    monkeypatch.setattr(agent_nodes, "_artifact_backed_trace_metadata", fake_artifact_metadata)
+    class _Reports(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    monkeypatch.setattr(
+        agent_nodes,
+        "_create_llm",
+        lambda *a, **k: _Reports(messages=iter([AIMessage(content=report)] * 2)),
+    )
+    node = agent_nodes.BaseAgentNode(
+        name="Kubernetes Infrastructure Agent",
+        description="reads the cluster",
+        tools=[],
+        llm_provider="anthropic",
+    )
+    return node, emitted, narrated
+
+
+def test_the_kubernetes_report_lands_on_the_timeline_without_a_narration_call(monkeypatch):
+    import asyncio
+
+    report = (
+        "Per get_rollout_history: revision 8 (hash 6f7b9c4d5) changed CACHE_TTL "
+        "from 300 to 5 against revision 7 (hash 59d8b4c7f)."
+    )
+    node, emitted, narrated = _kubernetes_lane(monkeypatch, report)
+    asyncio.run(
+        node(
+            {
+                "current_query": "Investigate CartHighLatency",
+                "alert_context": {"alert_name": "CartHighLatency", "labels": {}},
+                "metadata": {"incident_id": "11111111-1111-1111-1111-111111111111"},
+                "agent_results": {},
+            }
+        )
+    )
+
+    assert narrated == []
+    [event] = emitted
+    assert event["event_type"] == "finding"
+    assert event["speaker_role"] == "kubernetes_specialist"
+    assert event["payload"]["agent_name"] == "kubernetes_agent"
+    assert "CACHE_TTL from 300 to 5" in event["payload"]["raw_response"]

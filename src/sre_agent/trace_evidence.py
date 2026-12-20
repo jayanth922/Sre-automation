@@ -466,6 +466,10 @@ class RunTraceRecorder:
             # question the null answered.
             "cost_complete": cost_complete,
             "cost_usd": model_accounting.get("cost_usd") if cost_complete else None,
+            # A call cut off in flight left no record and may still be billed,
+            # so the cost above is then a floor, not the total.
+            "unfinished_model_calls": int(model_accounting.get("unfinished_calls") or 0),
+            "cost_bound": model_accounting.get("cost_bound") or "exact",
             # Whether that cost was reported by the provider or derived from
             # tokens travels with it; the number alone is not self-describing.
             "cost_sources": (

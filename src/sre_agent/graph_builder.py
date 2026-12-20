@@ -1438,18 +1438,56 @@ def _deeper_investigation_decision(
     max_depth: int,
     without_tools: Any = (),
 ) -> tuple[str, List[str]]:
+    """Another round only for a named unknown that could change the decision.
+
+    Rehearsal 7 (2026-12-20) had the right hypothesis at 0.82 confidence and
+    still paid six minutes of time-to-mitigate for a second round chasing an
+    exact onset second, an exact line count and values no tool could read.
+    The model's flag alone does not open a round: it must also name the
+    decisive unknowns the round is for, which the round's brief then carries.
+    """
     selected = [
         name
         for name in _validated_deeper_agents(analysis.recommended_agents)
         if name not in without_tools
     ]
+    decisive = [
+        str(item).strip()
+        for item in (getattr(analysis, "decisive_unknowns", None) or [])
+        if str(item).strip()
+    ]
     if (
         analysis.requires_deeper_investigation
+        and decisive
         and selected
         and current_count < max(0, max_depth)
     ):
         return "investigation_swarm", selected
     return "planner", []
+
+
+_DEEPER_LANES = ("kubernetes_agent", "metrics_agent", "logs_agent", "github_agent")
+
+
+def _reflector_lane_tools() -> str:
+    """Each lane the reflector may send back, with the tools it is bound to.
+
+    Read from agent_config.yaml, the list that binds the lanes, so the
+    reflector judges "can a lane read this" against what the lane can call
+    rather than against the lane's name.
+    """
+    from .agent_nodes import _load_agent_config
+
+    try:
+        agents = (_load_agent_config() or {}).get("agents") or {}
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("ReflectorNode: lane tool inventory unavailable: %s", exc)
+        return "    (tool inventory unavailable)"
+    lines = []
+    for lane in _DEEPER_LANES:
+        tools = [str(tool) for tool in (agents.get(lane) or {}).get("tools") or []]
+        lines.append(f"    - {lane}: {', '.join(tools) if tools else '(no tools)'}")
+    return "\n".join(lines)
 
 
 def _route_reflector(state: AgentState) -> str:
@@ -1537,9 +1575,18 @@ def _make_investigation_swarm_node(
             investigation_query = current_query or "Investigate the unresolved system issue."
 
         analysis = state.get("reflector_analysis")
-        unknowns = getattr(analysis, "unknowns", None) or []
+        # The round exists for the decisive unknowns; handing every lane the
+        # full list sent rehearsal 7's logs lane after an exact line count
+        # until its 120s limit cut it off mid-call.
+        decisive = getattr(analysis, "decisive_unknowns", None) or []
+        unknowns = decisive or getattr(analysis, "unknowns", None) or []
         if unknowns:
-            investigation_query += "\nRemaining unknowns:\n- " + "\n- ".join(
+            heading = (
+                "Unknowns this round must resolve (answer these, nothing else):"
+                if decisive
+                else "Remaining unknowns:"
+            )
+            investigation_query += f"\n{heading}\n- " + "\n- ".join(
                 str(item) for item in unknowns
             )
 
@@ -1835,6 +1882,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     )
 
     fault_mode_vocabulary = ", ".join(FAULT_MODES)
+    lane_tools = _reflector_lane_tools()
 
     # Reflection prompt
     reflection_prompt = f"""
@@ -1876,10 +1924,23 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
        not inventing a locator, and omitting the reference because the prose
        around it is imprecise loses the only exact source in the incident
     4. List material unknowns and assess confidence level (0.0-1.0)
-    5. Determine if deeper investigation is needed
-    6. Recommend only the evidence agents that should investigate further,
-       using these exact names: kubernetes_agent, metrics_agent, logs_agent,
+    5. Decide whether another investigation round is worth its cost. It costs
+       minutes of time-to-mitigate while the alert keeps firing, so it runs
+       only for decisive_unknowns: unknowns whose answer could change which
+       remediation is chosen, its target, or whether it is safe to run, AND
+       that a tool of one of the lanes listed below can read. Copy each such
+       unknown into decisive_unknowns and set requires_deeper_investigation
+       true. An unknown that would not change the decision (an exact onset
+       second, an exact count, a cross-check of readings that already agree)
+       or that no listed tool can read stays under unknowns only, for the
+       plan and the human approver to weigh. With no decisive unknown, set
+       requires_deeper_investigation false.
+    6. Recommend only the lanes whose tools read a decisive unknown, using
+       these exact names: kubernetes_agent, metrics_agent, logs_agent,
        github_agent
+
+    Lanes and the only tools each can call:
+{lane_tools}
 
     Consider Golden Signals:
     - Latency: Is response time degraded?

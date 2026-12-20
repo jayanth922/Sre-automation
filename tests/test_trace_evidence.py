@@ -403,3 +403,69 @@ def test_cost_is_withheld_when_its_own_accounting_is_incomplete():
     assert summary["tokens"] is None
     assert summary["complete"] is False
     assert "model_accounting:call-1:missing_usage" in summary["completeness_reasons"]
+
+
+# --- Rehearsal 7: a call cut off in flight, and the ledger beside the trace --
+
+
+def test_the_trace_cost_says_when_it_is_a_floor():
+    recorder = trace_evidence.get_run_trace_recorder()
+    recorder.start_run(**TRACE)
+    for kind, attributes in _NO_ACTION_SPANS:
+        recorder.record_span(
+            root_trace_id=TRACE["root_trace_id"],
+            span_kind=kind,
+            name=f"{kind} span",
+            status="success",
+            attributes=attributes,
+        )
+    recorder.finish_run(TRACE["root_trace_id"], status="success")
+
+    floor = recorder.summary(
+        root_trace_id=TRACE["root_trace_id"],
+        model_accounting={
+            **MODEL_ACCOUNTING,
+            "unfinished_calls": 1,
+            "cost_bound": "lower_bound",
+        },
+    )
+    exact = recorder.summary(
+        root_trace_id=TRACE["root_trace_id"], model_accounting=MODEL_ACCOUNTING
+    )
+
+    assert floor["cost_usd"] == pytest.approx(0.0125)
+    assert floor["unfinished_model_calls"] == 1
+    assert floor["cost_bound"] == "lower_bound"
+    assert exact["unfinished_model_calls"] == 0
+    assert exact["cost_bound"] == "exact"
+
+
+def test_incident_metrics_publish_the_spend_ledger_beside_the_trace(monkeypatch):
+    from sre_agent import spend_guard
+    from sre_agent.api.v1 import mission_control
+
+    monkeypatch.setattr(
+        spend_guard,
+        "status",
+        lambda *, incident_id: {
+            "incident_id": incident_id,
+            "incident_spent_usd": 1.875674,
+            "incident_calls": 52,
+        },
+    )
+    ledger = asyncio.run(mission_control._incident_spend_ledger("incident-123"))
+    assert ledger == {
+        "available": True,
+        "incident_spent_usd": 1.875674,
+        "incident_calls": 52,
+        "basis": "settled_actual_plus_unsettled_worst_case",
+    }
+
+    def unreachable(*, incident_id):
+        raise spend_guard.LedgerUnavailable("redis down")
+
+    monkeypatch.setattr(spend_guard, "status", unreachable)
+    assert asyncio.run(mission_control._incident_spend_ledger("incident-123")) == {
+        "available": False,
+        "error": "LedgerUnavailable",
+    }

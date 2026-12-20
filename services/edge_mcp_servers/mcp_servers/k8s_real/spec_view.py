@@ -105,3 +105,193 @@ def format_container_spec(spec: Any) -> Dict[str, Any]:
     if env_from:
         entry["env_from"] = env_from
     return entry
+
+
+# --------------------------------------------------------------------------
+# Rollout history
+# --------------------------------------------------------------------------
+
+REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
+CHANGE_CAUSE_ANNOTATION = "kubernetes.io/change-cause"
+TEMPLATE_HASH_LABEL = "pod-template-hash"
+
+
+def _revision(replica_set: Any) -> Optional[int]:
+    annotations = getattr(replica_set.metadata, "annotations", None) or {}
+    try:
+        return int(annotations.get(REVISION_ANNOTATION))
+    except (TypeError, ValueError):
+        return None
+
+
+def _owned_by(replica_set: Any, deployment: Any) -> bool:
+    """True only for a ReplicaSet this Deployment controls.
+
+    A label selector alone is not ownership: two Deployments whose selectors
+    overlap would each read the other's history as their own.
+    """
+    uid = getattr(deployment.metadata, "uid", None)
+    for ref in getattr(replica_set.metadata, "owner_references", None) or []:
+        if getattr(ref, "kind", None) != "Deployment" or not getattr(ref, "controller", None):
+            continue
+        if uid and getattr(ref, "uid", None):
+            if ref.uid == uid:
+                return True
+        elif getattr(ref, "name", None) == deployment.metadata.name:
+            return True
+    return False
+
+
+def _shown_env_value(name: str, value: Optional[str], source: Optional[str]) -> Optional[str]:
+    if source:
+        return f"<from {source}>"
+    if value is not None and SECRETISH_ENV_NAME.search(name):
+        return REDACTED
+    return value
+
+
+def _raw_env(spec: Any) -> Dict[str, Any]:
+    """Each env var's identity for comparison: literal value or its source."""
+    env: Dict[str, Any] = {}
+    for var in getattr(spec, "env", None) or []:
+        env[var.name] = (getattr(var, "value", None), value_source(var))
+    return env
+
+
+def _resources(spec: Any) -> Dict[str, Dict[str, Any]]:
+    resources = getattr(spec, "resources", None)
+    return {
+        "limits": dict(getattr(resources, "limits", None) or {}) if resources else {},
+        "requests": dict(getattr(resources, "requests", None) or {}) if resources else {},
+    }
+
+
+def container_changes(previous: List[Any], current: List[Any]) -> List[Dict[str, Any]]:
+    """What a rollout changed in each container, values redacted as in a spec read.
+
+    Compared on the raw values, shown redacted: a credential-named inline value
+    that changed is reported as changed without either value leaving the cluster.
+    """
+    before = {spec.name: spec for spec in previous or []}
+    after = {spec.name: spec for spec in current or []}
+    changes: List[Dict[str, Any]] = []
+    for name in sorted(set(before) | set(after)):
+        if name not in before:
+            changes.append({"container": name, "added": True, "image": getattr(after[name], "image", None)})
+            continue
+        if name not in after:
+            changes.append({"container": name, "removed": True})
+            continue
+        old, new = before[name], after[name]
+        entry: Dict[str, Any] = {"container": name}
+        if getattr(old, "image", None) != getattr(new, "image", None):
+            entry["image"] = {"from": getattr(old, "image", None), "to": getattr(new, "image", None)}
+        old_env, new_env = _raw_env(old), _raw_env(new)
+        added = {
+            key: _shown_env_value(key, *new_env[key])
+            for key in sorted(set(new_env) - set(old_env))
+        }
+        removed = sorted(set(old_env) - set(new_env))
+        changed = {
+            key: {
+                "from": _shown_env_value(key, *old_env[key]),
+                "to": _shown_env_value(key, *new_env[key]),
+            }
+            for key in sorted(set(old_env) & set(new_env))
+            if old_env[key] != new_env[key]
+        }
+        if added:
+            entry["env_added"] = added
+        if removed:
+            entry["env_removed"] = removed
+        if changed:
+            entry["env_changed"] = changed
+        old_res, new_res = _resources(old), _resources(new)
+        for kind in ("limits", "requests"):
+            if old_res[kind] != new_res[kind]:
+                entry[kind] = {"from": old_res[kind], "to": new_res[kind]}
+        if len(entry) > 1:
+            changes.append(entry)
+    return changes
+
+
+def format_rollout_history(
+    deployment: Any, replica_sets: List[Any], limit: int = 5
+) -> Dict[str, Any]:
+    """A Deployment's retained revisions, newest first, each with what it changed.
+
+    This is the read that answers "what did the last rollout change, and what
+    would a rollback restore": the current pod template alone (get_deployment_spec)
+    cannot say whether a suspicious value is new or was always there.
+    """
+    annotations = getattr(deployment.metadata, "annotations", None) or {}
+    current_revision = annotations.get(REVISION_ANNOTATION)
+    owned = [rs for rs in replica_sets or [] if _owned_by(rs, deployment)]
+    ordered = sorted(
+        (rs for rs in owned if _revision(rs) is not None), key=_revision
+    )
+    unnumbered = len(owned) - len(ordered)
+
+    revisions: List[Dict[str, Any]] = []
+    for index, rs in enumerate(ordered):
+        containers = list(rs.spec.template.spec.containers or [])
+        labels = getattr(rs.metadata, "labels", None) or {}
+        rs_annotations = getattr(rs.metadata, "annotations", None) or {}
+        status = getattr(rs, "status", None)
+        entry: Dict[str, Any] = {
+            "revision": _revision(rs),
+            "current": str(_revision(rs)) == str(current_revision),
+            "replica_set": rs.metadata.name,
+            "pod_template_hash": labels.get(TEMPLATE_HASH_LABEL),
+            "created": getattr(rs.metadata, "creation_timestamp", None),
+            "replicas": getattr(status, "replicas", None) or 0,
+            "ready_replicas": getattr(status, "ready_replicas", None) or 0,
+            "images": {spec.name: getattr(spec, "image", None) for spec in containers},
+        }
+        cause = rs_annotations.get(CHANGE_CAUSE_ANNOTATION)
+        if cause:
+            entry["change_cause"] = cause
+        if index == 0:
+            entry["changes_from_previous"] = None
+            entry["previous_note"] = "oldest retained revision: nothing to compare with"
+        else:
+            previous = list(ordered[index - 1].spec.template.spec.containers or [])
+            entry["changes_from_previous"] = container_changes(previous, containers)
+            entry["previous_revision"] = _revision(ordered[index - 1])
+        revisions.append(entry)
+
+    revisions.reverse()
+    shown = revisions[: max(1, int(limit))]
+    name = deployment.metadata.name
+    namespace = deployment.metadata.namespace
+    result: Dict[str, Any] = {
+        "name": name,
+        "namespace": namespace,
+        "current_revision": current_revision,
+        "revisions_retained": len(revisions),
+        "revisions": shown,
+        "kubectl_equivalent": f"kubectl rollout history deployment/{name} -n {namespace}",
+        "scope": {
+            "shows": (
+                "the DECLARED pod template of each ReplicaSet this deployment still "
+                "retains, and what changed between consecutive revisions. An empty "
+                "changes_from_previous means the templates' images, env and "
+                "resources match; it is evidence the rollout changed none of them."
+            ),
+            "does_not_show": (
+                "revisions already pruned by revisionHistoryLimit, values resolved "
+                "from ConfigMaps or Secrets (reported by source), or the running "
+                "process's effective configuration."
+            ),
+            "renumbering": (
+                "A rollback does not restore an old revision number: the restored "
+                "ReplicaSet takes the next one. Name a rollback target by "
+                "pod_template_hash, not by revision."
+            ),
+        },
+    }
+    if unnumbered:
+        result["unnumbered_replica_sets"] = unnumbered
+    if not revisions:
+        result["note"] = "no retained ReplicaSet with a revision belongs to this deployment"
+    return result

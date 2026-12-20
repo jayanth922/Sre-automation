@@ -593,15 +593,55 @@ def _effective_route(
 class ModelAccountingRecorder:
     """Thread-safe in-process index backed by an append-only JSONL artifact."""
 
+    # Bounds the calls held as in flight. A call that never ends stays here
+    # for good, so a long-lived process would otherwise grow without limit.
+    MAX_IN_FLIGHT = 4096
+
     def __init__(self) -> None:
         self._records: list[dict[str, Any]] = []
         self._finalized: dict[str, dict[str, Optional[str]]] = {}
+        self._in_flight: dict[str, dict[str, Optional[str]]] = {}
         self._lock = threading.Lock()
 
     def reset(self) -> None:
         with self._lock:
             self._records = []
             self._finalized = {}
+            self._in_flight = {}
+
+    def begin_call(self, call_id: str, trace: dict[str, Optional[str]]) -> None:
+        """Note a model call that has started and not yet ended.
+
+        LangChain reports neither an end nor an error for a call whose task
+        is cancelled from outside, as a lane stopped at its time limit is. Its
+        tokens may still be billed, yet it leaves no record, so without this
+        the summary of its trace reads as exact while it is short. Rehearsal 7
+        (2026-12-20): the trace summed $1.666, the spend ledger held $1.876,
+        and nothing in the record said the first figure was low.
+        """
+        with self._lock:
+            self._in_flight[call_id] = dict(trace)
+            while len(self._in_flight) > self.MAX_IN_FLIGHT:
+                self._in_flight.pop(next(iter(self._in_flight)))
+
+    def end_call(self, call_id: str) -> None:
+        with self._lock:
+            self._in_flight.pop(call_id, None)
+
+    def unfinished_calls(
+        self,
+        *,
+        incident_id: Optional[str] = None,
+        root_trace_id: Optional[str] = None,
+    ) -> int:
+        with self._lock:
+            traces = list(self._in_flight.values())
+        return sum(
+            1
+            for trace in traces
+            if (incident_id is None or trace.get("incident_id") == incident_id)
+            and (root_trace_id is None or trace.get("root_trace_id") == root_trace_id)
+        )
 
     def _append_artifact(self, value: dict[str, Any]) -> Optional[str]:
         path = _artifact_path()
@@ -710,8 +750,19 @@ class ModelAccountingRecorder:
                 or record["trace"]["root_trace_id"] == root_trace_id
             )
         ]
+        unfinished = self.unfinished_calls(
+            incident_id=incident_id, root_trace_id=root_trace_id
+        )
+        # Not a completeness reason: that would withhold the cost of every
+        # call that did finish, the #73 failure. The total is published, and
+        # says it is a floor.
+        bound = {
+            "unfinished_calls": unfinished,
+            "cost_bound": "lower_bound" if unfinished else "exact",
+        }
         if not records:
             return {
+                **bound,
                 "schema_version": SCHEMA_VERSION,
                 "complete": False,
                 "completeness_reasons": ["no_model_calls_recorded"],
@@ -766,6 +817,7 @@ class ModelAccountingRecorder:
         ]
         canonical = json.dumps(records, sort_keys=True, separators=(",", ":"))
         return {
+            **bound,
             "schema_version": SCHEMA_VERSION,
             "complete": complete,
             "completeness_reasons": reasons,
@@ -863,6 +915,7 @@ class ModelAccountingCallback(BaseCallbackHandler):
             or self.identity.constructed_model
         )
         with self._lock:
+            started = identifier not in self._pending
             self._pending.setdefault(
                 identifier,
                 _PendingCall(
@@ -875,6 +928,8 @@ class ModelAccountingCallback(BaseCallbackHandler):
                     actual_model=actual_model,
                 ),
             )
+        if started:
+            get_model_accounting_recorder().begin_call(identifier, trace)
 
     def on_chat_model_start(
         self,
@@ -908,6 +963,7 @@ class ModelAccountingCallback(BaseCallbackHandler):
         identifier = str(run_id)
         with self._lock:
             pending = self._pending.pop(identifier, None)
+        get_model_accounting_recorder().end_call(identifier)
         if pending is None:
             pending = _PendingCall(
                 run_id=identifier,

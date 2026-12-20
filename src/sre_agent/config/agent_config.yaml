@@ -14,6 +14,7 @@ agents:
       - get_pod_logs
       - get_deployment_status
       - get_deployment_spec
+      - get_rollout_history
 
   logs_agent:
     name: "Application Logs Agent"
@@ -81,6 +82,7 @@ agents:
       - get_pod_logs
       - get_deployment_status
       - get_deployment_spec
+      - get_rollout_history
       # logs_agent
       - query_logs
       - get_error_logs

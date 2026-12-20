@@ -699,3 +699,49 @@ def test_model_router_attaches_required_accounting(monkeypatch):
         if type(callback).__name__ == "ModelAccountingCallback"
     )
     assert callback.identity.fallback_allowed is False
+
+
+def test_a_call_cut_off_in_flight_makes_the_cost_a_floor_without_withholding_it():
+    """Rehearsal 7 (2026-12-20): a lane stopped at its time limit with a call
+    in flight. LangChain reported neither an end nor an error for it, so the
+    trace summed $1.666 as if exact while the spend ledger held $1.876. The
+    finished calls' cost still stands (#73); it is labelled a lower bound."""
+    callback = _instrument(FakeModel())
+    callback.on_chat_model_start({}, [["prompt"]], run_id="done", metadata=TRACE)
+    callback.on_llm_end(_response(), run_id="done")
+    callback.on_chat_model_start({}, [["prompt"]], run_id="cut-off", metadata=TRACE)
+    recorder = accounting.get_model_accounting_recorder()
+    recorder.finalize_trace("trace-123", status="success")
+
+    summary = recorder.summary(root_trace_id="trace-123")
+
+    assert summary["complete"] is True
+    assert summary["cost_usd"] == pytest.approx(0.0125)
+    assert summary["unfinished_calls"] == 1
+    assert summary["cost_bound"] == "lower_bound"
+    assert recorder.summary(incident_id="incident-123")["unfinished_calls"] == 1
+    assert recorder.summary(root_trace_id="other-trace")["unfinished_calls"] == 0
+
+
+def test_a_call_that_ends_or_fails_is_no_longer_in_flight():
+    callback = _instrument(FakeModel())
+    callback.on_chat_model_start({}, [["prompt"]], run_id="ok", metadata=TRACE)
+    callback.on_chat_model_start({}, [["prompt"]], run_id="bad", metadata=TRACE)
+    callback.on_llm_end(_response(), run_id="ok")
+    callback.on_llm_error(RuntimeError("overloaded"), run_id="bad")
+
+    summary = accounting.get_model_accounting_recorder().summary(
+        root_trace_id="trace-123"
+    )
+
+    assert summary["unfinished_calls"] == 0
+    assert summary["cost_bound"] == "exact"
+
+
+def test_calls_held_in_flight_are_bounded():
+    recorder = accounting.ModelAccountingRecorder()
+    for index in range(recorder.MAX_IN_FLIGHT + 5):
+        recorder.begin_call(f"c{index}", TRACE)
+    assert recorder.unfinished_calls() == recorder.MAX_IN_FLIGHT
+    recorder.end_call(f"c{recorder.MAX_IN_FLIGHT + 4}")
+    assert recorder.unfinished_calls() == recorder.MAX_IN_FLIGHT - 1

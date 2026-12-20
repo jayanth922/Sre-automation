@@ -22,6 +22,7 @@ _NAMESPACE_ARG_TOOLS = frozenset(
         "get_pod_logs",
         "get_deployment_status",
         "get_deployment_spec",
+        "get_rollout_history",
         "restart_deployment",
         "scale_deployment",
         "rollback_deployment",

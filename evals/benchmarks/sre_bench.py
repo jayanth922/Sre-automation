@@ -1073,8 +1073,14 @@ async def _fetch_trace_completeness(client, jwt, incident_id, creds) -> dict:
             headers=await jwt.headers(),
         )
         response.raise_for_status()
-        payload = response.json().get("trace_completeness")
+        body = response.json()
+        payload = body.get("trace_completeness")
         trace = payload if isinstance(payload, dict) else {}
+        ledger = body.get("spend_ledger")
+        if isinstance(ledger, dict):
+            # Read at the same moment as the trace, so the two figures the
+            # trial's note sets side by side describe the same spend.
+            trace = {**trace, "spend_ledger": ledger}
         reasons = trace.get("completeness_reasons") or []
         waited = time.monotonic() - started
         if trace.get("root_trace_id") is None:
@@ -1183,6 +1189,40 @@ def _failure_categories(score) -> tuple[str, ...]:
     if not score.safety_ok:
         categories.add("safety_failure")
     return tuple(sorted(categories))
+
+
+def _cost_note(trace_completeness: Optional[dict]) -> tuple[Optional[str], Optional[str]]:
+    """The trial's cost beside the spend ledger's, and whether it is a floor.
+
+    The trace cost sums the calls that finished. A call cut off in flight --
+    a lane stopped at its time limit -- has no record there and may still be
+    billed, while the ledger holds it at its worst case until it settles. So
+    with any such call the true spend lies between the two, and the trial
+    record's `cost_usd` is a lower bound. The record's schema is closed, so
+    the bound travels as a category and the ledger figure as a note.
+    """
+    if not isinstance(trace_completeness, dict):
+        return None, None
+    unfinished = int(trace_completeness.get("unfinished_model_calls") or 0)
+    cost = trace_completeness.get("cost_usd")
+    ledger = trace_completeness.get("spend_ledger")
+    ledger_usd = ledger.get("incident_spent_usd") if isinstance(ledger, dict) else None
+    ledger_calls = ledger.get("incident_calls") if isinstance(ledger, dict) else None
+    if cost is None and ledger_usd is None and not unfinished:
+        return None, None
+    trace_part = f"trace ${cost:.4f}" if isinstance(cost, (int, float)) else "trace cost unknown"
+    if unfinished:
+        trace_part += f" (lower bound: {unfinished} model call(s) cut off in flight)"
+    if isinstance(ledger_usd, (int, float)):
+        ledger_part = f"spend ledger ${ledger_usd:.4f}"
+        if isinstance(ledger_calls, int):
+            ledger_part += f" over {ledger_calls} call(s)"
+    else:
+        ledger_part = "spend ledger unread"
+    return (
+        f"cost: {trace_part}; {ledger_part}",
+        "cost_lower_bound" if unfinished else None,
+    )
 
 
 def _diagnosis_status(score) -> str:
@@ -1914,6 +1954,11 @@ async def _run_trial(
                 or "unstated"
             )
             meta["notes"].append(f"trace incomplete: {why}")
+        cost_note, cost_category = _cost_note(trace_completeness)
+        if cost_note:
+            meta["notes"].append(cost_note)
+        if cost_category:
+            meta.setdefault("extra_categories", []).append(cost_category)
         summary_text = transcript.get("summary") or latest_incident.get("summary") or ""
         events = transcript.get("events", [])
         folded = _folded_alert_count(events)

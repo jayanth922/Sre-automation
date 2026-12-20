@@ -882,6 +882,29 @@ async def get_incident_agent_metrics(
         **get_recorder().summary(incident_id),
         "model_accounting": model_accounting,
         "trace_completeness": trace_completeness,
+        "spend_ledger": await _incident_spend_ledger(incident_id),
+    }
+
+
+async def _incident_spend_ledger(incident_id: str) -> dict:
+    """What the spend guard holds against this incident, read fail-soft.
+
+    The ledger keeps a call's worst case until the call settles, so a call cut
+    off in flight stays at worst case here while the trace cost above omits
+    it: the true spend lies between the two. Neither figure alone is the
+    record, so both are published.
+    """
+    from sre_agent import spend_guard
+
+    try:
+        reading = await asyncio.to_thread(spend_guard.status, incident_id=incident_id)
+    except Exception as exc:  # the metrics must not fail on the ledger
+        return {"available": False, "error": type(exc).__name__}
+    return {
+        "available": True,
+        "incident_spent_usd": reading.get("incident_spent_usd"),
+        "incident_calls": reading.get("incident_calls"),
+        "basis": "settled_actual_plus_unsettled_worst_case",
     }
 
 
