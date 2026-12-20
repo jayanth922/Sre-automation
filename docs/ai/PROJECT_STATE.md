@@ -48,24 +48,25 @@ Rule: batch every open fix, verify offline, then spend.
   `payment_slow_charges_cascade` UNRESOLVED ($1.148): our dispatch restarted
   checkout, not the payment service the agent named. Fourth trial stopped
   before it started. Manifests comparable, images pinned by digest.
-- **Batch A's bugs, fixed locally, not pushed or deployed:** write target;
-  replicas restored between trials; a failed run's record says what ran;
-  range samples carry UTC times; `first_match_line` shows the matched line;
-  the `locatable` pre-check counts the runtime's own calls. Deploy the API
-  and edge images together.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `dd765bb`, spend
-  HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
+- **Batch A's bugs, fixed and deployed (`e3f217b`):** write target; replicas
+  restored between trials; a failed run's record says what ran; the
+  `locatable` pre-check counts the runtime's own calls. Checked live at $0:
+  range samples carry UTC times, `first_match_line` shows the matched line.
+  The write-target fix has only run in tests. Deploy the API and edge images
+  together.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `e3f217b`, spend
+  HALTED, every Meridian deployment 1/1; `cs_sync_deploy.sh <sha>` deploys;
+  `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - Every run teaches the agent (`RB-AUTO-*` page, skill, memory, indexed
   runbook): back up and clear, with approval, after each run (main checkout
-  `reports/learned-backup-*`). **Batch A's items are still live.**
-- `checkout-service` there runs 3 replicas; its manifest declares 1. Scale it
-  back before any trial.
-- Judge calibration: 12 real cases, 11 labellable, in the main checkout's
-  `reports/judge-calibration-20261220-12cases/`. AI drafts: `causal_chain`
-  6 PASS, 6 FAIL; `evidence_support` 2 PASS, 10 FAIL. The gate needs 2
-  people (not `ai-`) on ≥20 real cases.
+  `reports/learned-backup-*`). None are live.
+- Judge calibration: **no human labellers, so the two-person gate stays
+  unmet** (DECISIONS.md, 2026-12-20). In the main checkout's
+  `reports/judge-calibration-20261220-12cases/`: 12 real cases with AI draft
+  labels (`causal_chain` 6 PASS, 6 FAIL; `evidence_support` 2 PASS, 10 FAIL)
+  and 55 copies with a planted error (`perturbed/`). No judge harness yet.
 - Not fixed: the demo app logs its injected fault (`chaos=true`, "Config
   updated"); the bench posts an alert before the rule's hold has passed; a
   failed run can overwrite a verified `RB-AUTO-<class>-<service>` page.
@@ -89,13 +90,13 @@ Rule: batch every open fix, verify offline, then spend.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
-- The pasted Anthropic key needs rotating (Mac and Codespace `.env`).
+- Accepted by the owner: the Anthropic key was pasted in chat and stays.
 - Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push, deploy, scale checkout back, clear batch A's items.
-2. 9 more real runs (`CALIBRATION_DESIGN.md` section 6), ≈$12 (cap $27),
-   priced and approved per batch.
-3. Two people then label (`label-sheet.html`).
+1. Build the judge harness offline (not the agent's model) and price a run
+   over the 55 planted errors plus the 12 real cases.
+2. With approval, rerun batch A's two unfinished scenarios (split `dev`,
+   ≈$2.60, cap $6) to prove the write-target fix live; preflight passes.

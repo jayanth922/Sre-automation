@@ -2692,3 +2692,22 @@ vague target now blocks the action where it used to fall back to the alert.
 
 **Rejected alternative.** Refusing every target other than the alerted service.
 A slow dependency is fixed on the dependency.
+
+## With no human labellers, the judge is tested on planted errors (2026-12-20)
+
+**Decision.** Nobody is available to label, so the two-person gate stays unmet
+and `causal_chain` and `evidence_support` stay `REQUIRES_CALIBRATION`. AI labels
+are drafts: they never open the gate and are never reported as human. A judge is
+measured instead on perturbed copies of the real cases, which are wrong by
+construction, and the result is called a planted-error detection rate.
+
+**Reason.** A model labelling a relative's output measures agreement between
+two models, not correctness. A planted error needs nobody's opinion.
+
+**Consequences.** A run's structured grade stays `INCOMPLETE` by design. Batches
+B and C, priced only to reach 20 human-labelled cases, are cancelled. Paid runs
+now have to earn their cost by checking a fix. Detection on planted errors says
+nothing about how often a judge fails a sound run, so every report says so.
+
+**Rejected alternative.** Letting AI labels satisfy the gate. The number would
+look like calibration and mean nothing.

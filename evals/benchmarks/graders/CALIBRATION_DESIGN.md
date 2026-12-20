@@ -142,6 +142,10 @@ cannot read, so those 16 test the judge alone.
 
 ## 6. Next steps
 
+0. 2026-12-20: there are no human labellers, so the section 5 gate stays
+   unmet and batches B and C below are cancelled. Next is the judge harness
+   (item 3), measured on the perturbed copies (DECISIONS.md, "With no human
+   labellers, the judge is tested on planted errors").
 1. Label the cases (two blind passes), adjudicate, freeze. Free.
    2026-12-19: the 2026-10-16 set is lost: `reports/` is untracked, and its
    18 grade files and transcripts survive nowhere. A rebuild from the grades
