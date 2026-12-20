@@ -370,6 +370,7 @@ def build_specialist_task_brief(
     runbook_probe: Optional[str] = None,
     golden_signals_probe: Optional[str] = None,
     own_earlier_report: Any = None,
+    folded_alerts_block: Optional[str] = None,
 ) -> str:
     """Build a rich task brief that the specialist LLM receives as its user prompt.
 
@@ -508,6 +509,10 @@ def build_specialist_task_brief(
             f"- runtime-enforced namespace scope: {enforced_namespace}"
         )
     lines.append(wrap_untrusted("alert_payload", "\n".join(payload_lines)))
+
+    if folded_alerts_block:
+        lines.append("")
+        lines.append(folded_alerts_block)
 
     lines.append("")
     lines.append("How to investigate:")

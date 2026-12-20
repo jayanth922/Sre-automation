@@ -69,6 +69,7 @@ RUNBOOK_TITLE = "High Error Rate — Elevated 5xx / Application Errors"
 ORG = "11111111-1111-1111-1111-111111111111"
 CLUSTER = "22222222-2222-2222-2222-222222222222"
 INCIDENT = "33333333-3333-3333-3333-333333333333"
+FOLDED_ALERT = "CheckoutHighLatency"
 JOB = "44444444-4444-4444-4444-444444444444"
 APPROVER = "55555555-5555-5555-5555-555555555555"
 ROOT_TRACE = uuid.uuid5(uuid.NAMESPACE_URL, f"dry-run/{INCIDENT}").hex
@@ -539,6 +540,7 @@ class MessagesAPI:
                 "breakpoints": sum(1 for part in _prompt_parts(payload) if part.get("cache_control")),
                 "stop_reason": stop_reason,
                 "usage": usage,
+                "names_folded_alert": FOLDED_ALERT in json.dumps(payload["messages"]),
             }
         )
         message = {
@@ -926,6 +928,11 @@ class Timeline:
             "recent_turns": [],
         }
 
+    async def folded_alerts(self, incident_id):
+        """A second alert the webhook folded into this incident."""
+        assert str(incident_id) == INCIDENT
+        return [{"alertname": FOLDED_ALERT, "description": "p95 latency is 4.31s"}]
+
     async def pending_human_events(self, incident_id, limit=1):
         return []
 
@@ -1110,6 +1117,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
         approval_flow,
         context_compaction,
         executor,
+        graph_builder,
         incident_remediation_workflow,
         incident_timeline,
         memory_store,
@@ -1228,6 +1236,8 @@ def dry_run(request, monkeypatch, tmp_path, server):
         monkeypatch.setattr(module, "load_pending_human_events", h.timeline.pending_human_events)
         monkeypatch.setattr(module, "mark_human_event_handled", h.timeline.mark_handled)
     monkeypatch.setattr(incident_timeline, "emit_trace_step_event", h.timeline.trace_step)
+    for module in (agent_nodes, graph_builder):
+        monkeypatch.setattr(module, "read_folded_alerts", h.timeline.folded_alerts)
 
     # Qdrant and Notion: incident memory, and the auto-generated runbooks.
     monkeypatch.setattr(memory_store, "get_memory_store", lambda: h.memory)
@@ -1615,6 +1625,12 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     assert run.paused_result["trace_completeness"]["complete"] is False
     assert run.record["accounting_scope"] == "whole_run"
     assert sites[run.calls_before_approval:] == ["runbook_writer"]
+
+    # A second alert folded into this incident gets no investigation of its
+    # own, so every lane and the diagnosis have to be shown it.
+    for site, call in zip(sites, calls):
+        if call["asked_for"].startswith("lane:") or site == "ReflectorAnalysis":
+            assert call["names_folded_alert"], call["asked_for"]
 
     # A specialist's second turn reads its first turn's cached prefix.
     lanes: Dict[str, List[Dict[str, Any]]] = {}

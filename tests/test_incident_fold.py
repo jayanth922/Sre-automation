@@ -324,6 +324,8 @@ def _fold(db, parent, spies_alert=None):
     alert = spies_alert or {
         "alertname": "PodCrashLooping",
         "labels": {"alertname": "PodCrashLooping", "service": SERVICE},
+        "description": "restarted 5 times",
+        "starts_at": "2026-09-29T10:00:00Z",
     }
     return asyncio.run(
         alerts_module._fold_alert_into_incident(db, parent, alert, FOLDED_TITLE, SERVICE)
@@ -347,6 +349,9 @@ def test_a_fold_tells_the_parent_thread_and_records_it(spies):
     assert len(spies.events) == 1
     assert spies.events[0]["event_type"] == alerts_module._FOLD_EVENT_TYPE
     assert spies.events[0]["payload"]["folded_title"] == FOLDED_TITLE
+    # What the investigation is shown, since no other one will run for it.
+    assert spies.events[0]["payload"]["description"] == "restarted 5 times"
+    assert spies.events[0]["payload"]["starts_at"] == "2026-09-29T10:00:00Z"
 
 
 def test_a_fold_nobody_can_see_is_not_a_fold(monkeypatch):
@@ -422,6 +427,7 @@ def test_a_fold_ahead_of_the_war_room_carries_its_notice_for_later(monkeypatch):
     assert payload["notice"] == alerts_module.FOLD_NOTICE_DEFERRED
     assert FOLDED_TITLE in payload["notice_text"]
     assert payload["folded_title"] == FOLDED_TITLE
+    assert payload["description"] == "restarted 5 times"
     # The late-thread attempt ran after the commit; it found no thread.
     assert posts == [payload["notice_text"]]
 

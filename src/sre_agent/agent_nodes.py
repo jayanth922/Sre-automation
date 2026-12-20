@@ -25,6 +25,7 @@ from .context_compaction import (
     summarize_fit_reports,
 )
 from .evidence_artifacts import persist_specialist_trace
+from .folded_alerts import read_folded_alerts, render_folded_alerts
 from .incident_timeline import (
     build_specialist_finding_content,
     emit_timeline_event,
@@ -953,6 +954,11 @@ class BaseAgentNode:
                 runbook_probe=runbook_probe_block,
                 golden_signals_probe=golden_signals_block,
                 own_earlier_report=state.get("earlier_round_report"),
+                folded_alerts_block=render_folded_alerts(
+                    await read_folded_alerts(
+                        state.get("incident_id") or incident_id
+                    )
+                ),
             )
 
             # Answering without a tool call is this lane's contract only

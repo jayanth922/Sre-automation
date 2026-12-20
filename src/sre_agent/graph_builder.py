@@ -34,6 +34,7 @@ from .agent_state import (
     RemediationPlan,
 )
 from .constants import SREConstants
+from .folded_alerts import read_folded_alerts, render_folded_alerts
 from .runbook_authority import (
     applicable_runbooks,
     authorize_plan,
@@ -1852,6 +1853,11 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
 
     alert_block = wrap_untrusted("alert", alert_context.model_dump_json()) if alert_context else "No alert context"
+    folded_alerts_block = render_folded_alerts(
+        await read_folded_alerts(
+            state.get("incident_id") or (state.get("metadata") or {}).get("incident_id")
+        )
+    )
 
     # One block per lane, each at the size its report is already bounded to.
     # Kubernetes and Prometheus used to share one block under the wrapper's
@@ -1899,6 +1905,8 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     {tool_status}
     Alert Context:
     {alert_block}
+
+    {folded_alerts_block}
 
     Infrastructure Findings:
     {infra_block}
