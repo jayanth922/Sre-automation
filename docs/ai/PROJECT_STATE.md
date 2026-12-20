@@ -59,7 +59,7 @@ Rule: batch every open fix, verify offline, then spend.
   runbooks were republished (served text matches the drafts; coverage 22/22).
   The `v{2,3}` corpus snapshots still describe the previous 25-page database;
   the live one has 9.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `5b571fb`, spend
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `dd765bb`, spend
   HALTED; `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
@@ -73,7 +73,7 @@ Rule: batch every open fix, verify offline, then spend.
   (close), 8 FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases.
 - Deployed (`3e34dd0`): `list_events` by deployment includes pod events.
 - Deployed (`5b571fb`): `first_match_in_window` honours its pattern.
-- Not deployed: the timeline stores the report the diagnosis read; it had
+- Deployed (`dd765bb`): the timeline stores the report the diagnosis read; it had
   cut at 8000 characters, losing the closing probe readings.
 
 ## Relevant files
