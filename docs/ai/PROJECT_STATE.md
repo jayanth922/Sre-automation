@@ -67,13 +67,14 @@ Rule: batch every open fix, verify offline, then spend.
   memory, indexed runbook): back up and clear, with approval, after each
   run (main checkout `reports/learned-backup-20261219-rehearsal{4,5,6,7,8}/`).
   All cleared as of 2026-12-20.
-- Judge calibration: 6 real cases in the main checkout's
-  `reports/judge-calibration-20261219-6cases/` (sixth = rehearsal 8), final
-  AI labels for all 6: `causal_chain` 2 PASS, 4 FAIL; `evidence_support` 6
-  FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases and both
-  verdicts per criterion.
+- Judge calibration: 9 real cases in the main checkout's
+  `reports/judge-calibration-20261219-9cases/` (rehearsals 5–8 included), AI
+  labels for all: `causal_chain` 4 PASS, 5 FAIL; `evidence_support` 1 PASS
+  (close), 8 FAIL. The gate needs 2 people (not `ai-`) on ≥20 real cases.
 - Deployed (`3e34dd0`): `list_events` by deployment had missed pod events
   (three unseen absences claimed); a live restart now shows all.
+- Open, free to fix: `analyze_log_patterns`' `first_match_in_window`
+  ignores its pattern; misread as onset in rehearsals 5 and 7.
 
 ## Relevant files
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -100,8 +101,7 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. Two people must label (`label-sheet.html`). Rehearsals 5–7 can be
-   added free (grades and transcripts are on the Codespace); then ≥11 more
-   real runs, on other scenarios.
+1. Two people must label (`label-sheet.html`); then ≥11 more real runs,
+   on other scenarios.
 2. The rehearsal goal needs no further paid run; calibration runs need
    pricing and approval first.
