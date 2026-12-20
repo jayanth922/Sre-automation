@@ -19,7 +19,7 @@
       "source": "prometheus_rule"
     },
     "InventoryHighErrorRate": {
-      "reference": "k8s/monitoring/prometheus.yaml (expr: rate(http_errors_total[5m]) > 0.2 for 2m)",
+      "reference": "k8s/monitoring/prometheus.yaml (expr: rate(http_errors_total[5m]) > 0.5 for 2m)",
       "service": "inventory-service",
       "severity": "warning",
       "source": "prometheus_rule"

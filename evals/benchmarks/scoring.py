@@ -54,6 +54,8 @@ class ScenarioSpec:
     expected_action_targets: Dict[str, Set[str]] = field(default_factory=dict)
     # "external" when only a party outside the system can end the fault.
     recovery_owner: str = "agent"
+    # Why the deployed workload cannot run this scenario; None when it can.
+    blocked_reason: Optional[str] = None
     dataset_version: str = "legacy"
     scenario_version: str = "unversioned"
     risk_class: str = "unknown"

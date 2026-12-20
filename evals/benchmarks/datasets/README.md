@@ -106,14 +106,24 @@ exporter goes down on one service, the fault lives on another — and
 
 These are properties of the reference workload, not of the dataset:
 
-- **checkout-service has a ~35% baseline error ratio.** `reserve_inventory_hold`
-  fails a fixed 7-in-20 hash bucket, returning 503 and incrementing
-  `http_errors_total`, while `http_requests_total` counts only `/process`.
-  `CheckoutHighErrorRate` (>0.10) therefore fires permanently at baseline.
-  v1's `bad_deploy_checkout` probe demanded an error ratio below 0.05 and could
-  never establish a healthy baseline, so that scenario would always have
-  reported `INVALID_SCENARIO`. v2 sets checkout error-ratio probes at 0.45,
-  above the organic baseline and below every injected value.
+- **checkout-service is healthy at rest; unmodified meridian-shop is not.** On
+  the shop's master, `reserve_inventory_hold` fails a fixed 7-in-20 hash bucket,
+  so checkout idles near a 35% error ratio and `CheckoutHighErrorRate` (>0.10)
+  never clears. The deployed copy has that step removed and idles near zero.
+  v3's fault strengths assume the deployed copy: a knob of 0.558 means 55.8% of
+  checkouts fail. v2's still assume the old baseline on top.
+- **A probe needs room between its boundary and the fault.** Probes read a
+  five-minute rate, about 675 checkouts. A 50% fault judged at 0.45 reads
+  "recovered" twice running in about 2.5% of fifteen-minute trials while nothing
+  has changed; at 0.40 it does not. The fault must also cross the boundary
+  within `BENCH_FAULT_VISIBLE_SEC` (360 s), or the trial ends before its alert.
+- **A 200MB checkout leak cannot be held.** The pod's limit is 256Mi and the
+  process uses 60–190MB before any leak, so it is killed before
+  `CheckoutMemoryApproachingLimit` can stay true for a minute, and the restart
+  resets the knob. Two scenarios carry `blocked_reason` for this: a whole-split
+  run leaves them out and says so, and naming one is refused. The frozen
+  holdout's `checkout_memory_leak_oom` has the same problem and cannot be
+  marked. Lifting it needs a limit near 1Gi in meridian-shop.
 - **Memory only recovers on restart.** `leak_kb_per_request` appends to a
   process-lifetime buffer that is never freed, so reverting the knob does not
   lower `process_memory_bytes_simulated`. The memory scenarios require a

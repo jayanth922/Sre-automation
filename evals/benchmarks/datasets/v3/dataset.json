@@ -3,14 +3,14 @@
   "description": "Content-addressed Meridian reference-workload scenarios spanning single-fault, multi-fault, cross-service cascade, concurrent benign signal, capacity, no-action and missing-data cases. Every fault knob, alert rule and probe metric is declared in fixtures.json and checked at load time.",
   "fixtures": {
     "file": "fixtures.json",
-    "sha256": "65a448bbb91de16b5753383683fdc975feaf9a350a279fea6889e8906b4f0d93"
+    "sha256": "46d701501780b045fb47c3e9d80023349f7b23063e58493a81007ccb2d00597f"
   },
   "schema_version": 2,
   "splits": {
     "dev": {
       "file": "dev.json",
       "frozen": false,
-      "sha256": "2cd562814dd81a3fcbe2f9e2a82e0420e6b0e8e63fdb8ac06b58e8367ebcda25"
+      "sha256": "789030bbdddb3c982b015dd15b1562efbea6c5f879746b11e4573e1774c6f959"
     },
     "holdout": {
       "file": "holdout.json",
@@ -20,7 +20,7 @@
     "train": {
       "file": "train.json",
       "frozen": false,
-      "sha256": "3732b9b2f926fd434ec18b5c10e2cdfe6ad0f89bfcbb665531415b9717db6e67"
+      "sha256": "9c59f9ee473b03727e975566508584eca944e44c0bc2b3b9428d2e99a5de97b9"
     }
   }
 }

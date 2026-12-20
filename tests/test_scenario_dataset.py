@@ -381,7 +381,8 @@ def test_no_filter_runs_the_whole_split(monkeypatch):
     module = _load_runner(monkeypatch)
 
     assert module.SCENARIO_FILTER == ()
-    assert len(module.SCENARIOS) == len(module.DATASET.scenarios)
+    runnable = [spec for spec in module.DATASET.scenarios if not spec.blocked_reason]
+    assert module.SCENARIOS == runnable
 
 
 def test_a_named_scenario_narrows_the_run_to_itself(monkeypatch):
@@ -439,4 +440,38 @@ def test_a_recorded_experiment_without_a_subset_is_untouched(monkeypatch):
     module = _load_runner(monkeypatch, **_EXPERIMENT_ENV)
 
     assert module.STATISTICAL_RECORDING is True
-    assert len(module.SCENARIOS) == len(module.DATASET.scenarios)
+    assert len(module.SCENARIOS) + len(module.BLOCKED_SCENARIOS) == len(
+        module.DATASET.scenarios
+    )
+
+
+# --- Scenarios the deployed workload cannot run ------------------------------
+
+
+def test_the_impossible_leaks_are_marked_and_say_why():
+    for split, name in (
+        ("dev", "checkout_leak_with_inventory_noise"),
+        ("train", "checkout_leak_and_latency"),
+    ):
+        dataset = dataset_module.load_dataset(DATASETS, "v3", split, ci=False)
+        blocked = {s.name: s.blocked_reason for s in dataset.scenarios if s.blocked_reason}
+        assert list(blocked) == [name]
+        assert "memory limit" in blocked[name]
+
+
+def test_a_whole_split_run_leaves_a_blocked_scenario_out_and_says_so(monkeypatch, capsys):
+    module = _load_runner(monkeypatch, BENCH_DATASET_VERSION="v3", BENCH_DATASET_SPLIT="dev")
+
+    assert [s.name for s in module.BLOCKED_SCENARIOS] == ["checkout_leak_with_inventory_noise"]
+    assert "checkout_leak_with_inventory_noise" not in {s.name for s in module.SCENARIOS}
+    assert "not running checkout_leak_with_inventory_noise" in capsys.readouterr().out
+
+
+def test_naming_a_blocked_scenario_is_refused_with_its_reason(monkeypatch):
+    with pytest.raises(RuntimeError, match="cannot run.*memory limit"):
+        _load_runner(
+            monkeypatch,
+            BENCH_DATASET_VERSION="v3",
+            BENCH_DATASET_SPLIT="dev",
+            BENCH_SCENARIOS="inventory_slow_queries,checkout_leak_with_inventory_noise",
+        )

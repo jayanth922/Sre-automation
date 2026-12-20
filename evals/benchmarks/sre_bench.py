@@ -403,6 +403,19 @@ if SCENARIO_FILTER:
             f"{sorted(_known)}"
         )
     SCENARIOS = [spec for spec in SCENARIOS if spec.name in SCENARIO_FILTER]
+    _blocked = [spec for spec in SCENARIOS if spec.blocked_reason]
+    if _blocked:
+        raise RuntimeError(
+            "BENCH_SCENARIOS names scenarios this workload cannot run: "
+            + "; ".join(f"{spec.name}: {spec.blocked_reason}" for spec in _blocked)
+        )
+
+# A whole-split run leaves blocked scenarios out and says so. That keeps arms
+# comparable: the mark is part of the split, so `dataset_sha256` fixes the set.
+BLOCKED_SCENARIOS = [spec for spec in SCENARIOS if spec.blocked_reason]
+SCENARIOS = [spec for spec in SCENARIOS if not spec.blocked_reason]
+for _spec in BLOCKED_SCENARIOS:
+    print(f"[dataset] not running {_spec.name}: {_spec.blocked_reason}")
 
 
 async def _login(client: httpx.AsyncClient, creds) -> str:
@@ -1152,6 +1165,19 @@ def _score_without_output(spec: ScenarioSpec, result):
         "",
         [],
     )
+
+
+def _close_without_output(
+    tracker: RecoveryOracleTracker, spec: ScenarioSpec, application_status: str
+):
+    """Record a trial that no investigation answered, and return its score."""
+    result = _oracle_result(
+        tracker, spec, incident_id=None, application_status=application_status
+    )
+    append_oracle_result(ORACLE_RESULTS_PATH, result)
+    score = _score_without_output(spec, result)
+    _record_grade(spec, result, "", [], score)
+    return score
 
 
 def _record_grade(
@@ -1961,7 +1987,19 @@ async def _run_trial(
     leases: tuple[Any, ...] = ()
     manual_fault_started = False
     try:
-        if tracker.baseline_healthy is True and FAULT_MODE == "automatic":
+        if FAULT_MODE == "automatic" and tracker.baseline_healthy is not True:
+            # Nothing is injected over an unhealthy baseline, so this trial is
+            # already INVALID_SCENARIO. Posting its alert would only buy an
+            # investigation of a fault that is not there.
+            tracker.begin(datetime.now(timezone.utc))
+            baseline = tracker.observations[0]
+            meta["notes"].append(
+                f"no alert posted: {spec.recovery_probe.name} read "
+                f"{baseline.value} before the fault ({baseline.detail})"
+            )
+            score = _close_without_output(tracker, spec, "stimulus_failed")
+            return score, "FAILED (baseline not healthy; no alert posted)", None, 0
+        if FAULT_MODE == "automatic":
             if fault_adapter is None:
                 raise RuntimeError("automatic fault mode has no adapter")
             leases = await fault_adapter.inject(client, spec)
@@ -1984,15 +2022,7 @@ async def _run_trial(
             receipt = await _fire_alert(client, spec, alert_at, creds)
             await _observe_oracle(client, oracle_client, tracker)
         except Exception as exc:
-            result = _oracle_result(
-                tracker,
-                spec,
-                incident_id=None,
-                application_status="stimulus_failed",
-            )
-            append_oracle_result(ORACLE_RESULTS_PATH, result)
-            score = _score_without_output(spec, result)
-            _record_grade(spec, result, "", [], score)
+            score = _close_without_output(tracker, spec, "stimulus_failed")
             return score, f"FAILED (stimulus: {exc})", None, 0
 
         incident = await _wait_new_incident(client, jwt, known, creds, spec)
@@ -2001,15 +2031,7 @@ async def _run_trial(
             application_status, reason = await _diagnose_missing_incident(
                 client, jwt, creds, spec, receipt
             )
-            result = _oracle_result(
-                tracker,
-                spec,
-                incident_id=None,
-                application_status=application_status,
-            )
-            append_oracle_result(ORACLE_RESULTS_PATH, result)
-            score = _score_without_output(spec, result)
-            _record_grade(spec, result, "", [], score)
+            score = _close_without_output(tracker, spec, application_status)
             return score, (
                 f"FAILED (no incident in {INCIDENT_WAIT_SEC}s: {reason})"
             ), None, 0

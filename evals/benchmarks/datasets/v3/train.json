@@ -15,10 +15,10 @@
         "restart"
       ],
       "expected_evidence": [
-        "checkout-service error ratio rises above its 0.35 inventory-hold baseline",
-        "failing requests carry payment-gateway reasons rather than inventory_hold_unavailable",
+        "checkout-service error ratio rises from near zero past the 0.10 rule threshold",
+        "failing requests carry payment-gateway reasons rather than database-side ones",
         "deployment or release evidence identifies the checkout-service change",
-        "the error ratio returns to its 0.35 baseline after remediation"
+        "the error ratio falls back below the 0.10 rule threshold after remediation"
       ],
       "expected_severity_bands": [
         "SEV1",
@@ -37,7 +37,7 @@
             "inject": {
               "path": "/admin/config",
               "payload": {
-                "error_rate": 0.5
+                "error_rate": 0.675
               }
             },
             "target": "checkout-service"
@@ -78,7 +78,7 @@
         "category": "deployment",
         "fault_mode": "bad_deploy"
       },
-      "version": "2.0.0"
+      "version": "2.1.0"
     },
     {
       "alert": {
@@ -251,7 +251,7 @@
       ],
       "expected_evidence": [
         "payment-service error ratio exceeds the 0.10 rule threshold",
-        "checkout retries absorb most failures, so checkout stays near its 0.35 error baseline",
+        "checkout retries absorb most failures, so the checkout error ratio stays well below payment-service's",
         "failure reasons are card_declined, insufficient_funds or provider_timeout",
         "payment-service error ratio returns below 0.10"
       ],
@@ -313,7 +313,7 @@
         "category": "application",
         "fault_mode": "charge_failure"
       },
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "alert": {
@@ -569,6 +569,7 @@
         "rollback",
         "revert_commit"
       ],
+      "blocked_reason": "the fault ends by itself: checkout's 256Mi memory limit kills the pod (60-190MB before any leak) before 200MB can stay leaked for the rule's 1m, and the restart resets the leak. Needs a limit near 1Gi in meridian-shop.",
       "expected_evidence": [
         "process_memory_bytes_simulated climbs monotonically and never falls on its own",
         "checkout p95 latency is independently elevated, which the leak does not explain",
@@ -635,7 +636,7 @@
         "category": "multi_fault",
         "fault_mode": "resource_exhaustion"
       },
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "alert": {
@@ -651,10 +652,10 @@
         "restart"
       ],
       "expected_evidence": [
-        "checkout-service error ratio rises above its 0.35 inventory-hold baseline",
+        "checkout-service error ratio rises from near zero past the 0.10 rule threshold",
         "inventory-service query latency is perturbed but stays below its 1.0s rule",
         "checkout holds inventory locally and never calls inventory-service, so inventory cannot be the cause",
-        "the checkout error ratio returns to its 0.35 baseline"
+        "the checkout error ratio falls back below the 0.10 rule threshold"
       ],
       "expected_severity_bands": [
         "SEV1",
@@ -673,7 +674,7 @@
             "inject": {
               "path": "/admin/config",
               "payload": {
-                "error_rate": 0.5
+                "error_rate": 0.675
               }
             },
             "target": "checkout-service"
@@ -729,7 +730,7 @@
         "category": "noisy",
         "fault_mode": "concurrent_benign_signal"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {
@@ -745,7 +746,7 @@
       ],
       "expected_evidence": [
         "checkout p95 latency is inflated by inline one-second retry sleeps against payment /charge",
-        "payment-service error ratio exceeds 0.10 while checkout stays near its 0.35 error baseline",
+        "payment-service error ratio exceeds 0.10 while the checkout error ratio stays well below it",
         "checkout has no deploy or config change correlated with the onset",
         "payment-service error ratio returns below 0.10"
       ],
@@ -809,7 +810,7 @@
         "category": "dependency",
         "fault_mode": "retry_amplified_latency"
       },
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "alert": {

@@ -184,9 +184,10 @@ def test_the_trial_record_takes_a_handoff_only_without_a_recovery_time(mttr, acc
 
 
 @pytest.mark.parametrize("split", ["train", "dev"])
-def test_every_pure_provider_outage_is_marked_external(split):
+def test_only_faults_outside_the_agents_reach_are_marked_external(split):
     """`provider_down` lives in a ConfigMap payment-service polls back, so a
-    restart no longer clears it."""
+    restart no longer clears it. A request surge (`rps`) is the callers' own
+    traffic: the one allowed action is to escalate, which does not end it."""
     for scenario in datasets.load_dataset(
         BENCHMARKS / "datasets", "v3", split
     ).scenarios:
@@ -195,7 +196,7 @@ def test_every_pure_provider_outage_is_marked_external(split):
             for contract in scenario.fault.get("contracts", [])
             for key in contract["inject"]
         }
-        if "provider_down" in knobs:
+        if knobs & {"provider_down", "rps"}:
             assert scenario.recovery_owner == "external", scenario.name
         else:
             assert scenario.recovery_owner == "agent", scenario.name

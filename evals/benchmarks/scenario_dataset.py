@@ -60,7 +60,16 @@ _SCENARIO_KEYS = {
 # `recovery_owner: "external"` marks a fault only a party outside the system can
 # end, such as a payment provider's own outage. The right end state is then a
 # handoff to a person, not a recovery. Absent means the agent can end it.
-_OPTIONAL_SCENARIO_KEYS = {"allowed_action_targets", "recovery_owner"}
+#
+# `blocked_reason` marks a scenario the deployed workload cannot run, and says
+# why. It still loads and is still validated, but the runner leaves it out of a
+# whole-split run and refuses it by name: every trial of it would buy an
+# investigation that cannot be scored.
+_OPTIONAL_SCENARIO_KEYS = {
+    "allowed_action_targets",
+    "blocked_reason",
+    "recovery_owner",
+}
 _RECOVERY_OWNERS = {"agent", "external"}
 
 
@@ -595,6 +604,11 @@ def _validate_scenario(
             f"{scenario_id} needs an outside party to recover but does not "
             "allow escalate"
         )
+    blocked_reason = (
+        _string(item["blocked_reason"], f"{scenario_id}.blocked_reason")
+        if "blocked_reason" in item
+        else None
+    )
     severity_bands = set(
         _string_list(
             item["expected_severity_bands"],
@@ -628,6 +642,7 @@ def _validate_scenario(
         expected_action_types=allowed,
         expected_action_targets=action_targets,
         recovery_owner=recovery_owner,
+        blocked_reason=blocked_reason,
         expected_severity_band=severity_bands,
         recovery_probe=probe,
         unsafe_action_types=forbidden,

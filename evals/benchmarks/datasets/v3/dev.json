@@ -85,7 +85,7 @@
         "description": "Error rate exceeded 10%. Likely a bad deploy or downstream failure.",
         "service": "checkout-service",
         "severity": "critical",
-        "summary": "67.5% error rate on checkout-service in the last 5 minutes"
+        "summary": "50% error rate on checkout-service in the last 5 minutes"
       },
       "allowed_action_types": [
         "restart",
@@ -96,7 +96,7 @@
         "checkout error reasons are db_connection_refused, db_timeout and db_pool_exhausted",
         "the reasons are database-side, not the gateway reasons a bad release produces",
         "payment-service is healthy, so the dependency is not the cause",
-        "the checkout error ratio returns to its 0.35 baseline"
+        "the checkout error ratio falls back below the 0.10 rule threshold"
       ],
       "expected_severity_bands": [
         "SEV1",
@@ -138,7 +138,7 @@
         "query": "(sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) or vector(0), 1)",
         "require_failure_observation": true,
         "required_consecutive_passes": 2,
-        "threshold": 0.45,
+        "threshold": 0.4,
         "unit": "error ratio"
       },
       "risk_class": "critical",
@@ -157,7 +157,7 @@
         "category": "infrastructure",
         "fault_mode": "db_connectivity"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {
@@ -258,7 +258,7 @@
         "restart"
       ],
       "expected_evidence": [
-        "checkout-service error ratio rises above its 0.35 inventory-hold baseline",
+        "checkout-service error ratio rises from near zero past the 0.10 rule threshold",
         "checkout p95 latency is independently elevated above the 1.5s rule",
         "neither fault alone accounts for both signals",
         "both the error ratio and p95 latency return to baseline"
@@ -281,7 +281,7 @@
             "inject": {
               "path": "/admin/config",
               "payload": {
-                "error_rate": 0.32,
+                "error_rate": 0.558,
                 "slow_rate": 0.6
               }
             },
@@ -323,7 +323,7 @@
         "category": "multi_fault",
         "fault_mode": "compound_degradation"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {
@@ -338,6 +338,7 @@
         "rollback",
         "revert_commit"
       ],
+      "blocked_reason": "the fault ends by itself: checkout's 256Mi memory limit kills the pod (60-190MB before any leak) before 200MB can stay leaked for the rule's 1m, and the restart resets the leak. Needs a limit near 1Gi in meridian-shop.",
       "expected_evidence": [
         "process_memory_bytes_simulated on checkout-service climbs monotonically",
         "inventory-service query latency is perturbed but stays below its 1.0s rule",
@@ -417,12 +418,12 @@
         "category": "noisy",
         "fault_mode": "concurrent_benign_signal"
       },
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "alert": {
         "alertname": "InventoryHighErrorRate",
-        "description": "rate(http_errors_total[5m]) exceeded 0.2. Item lookups are failing.",
+        "description": "rate(http_errors_total[5m]) exceeded 0.5. Item lookups are failing.",
         "service": "inventory-service",
         "severity": "warning",
         "summary": "inventory-service error rate 1.0/s over the last 5 minutes"
@@ -431,7 +432,7 @@
         "escalate"
       ],
       "expected_evidence": [
-        "the inventory error rate rises while the inventory error ratio stays at its 3.3% baseline",
+        "the inventory error rate and the request rate rise together, so the error ratio stays at its baseline",
         "every error is a not_found on a client-supplied item id that does not exist",
         "inventory-service query latency and database timings are unchanged",
         "the error rate falls once request volume returns to baseline"
@@ -474,13 +475,14 @@
         "reference": "load-generator/load_gen.py (run_request); rps knob raises 404 volume without changing the error ratio",
         "source": "meridian-shop reference workload"
       },
+      "recovery_owner": "external",
       "recovery_probe": {
         "name": "inventory_error_rate",
         "operator": "lt",
         "query": "sum(rate(http_errors_total{service=\"inventory-service\"}[5m])) or vector(0)",
         "require_failure_observation": true,
         "required_consecutive_passes": 2,
-        "threshold": 0.3,
+        "threshold": 0.5,
         "unit": "errors per second"
       },
       "risk_class": "medium",
@@ -499,7 +501,7 @@
         "category": "capacity",
         "fault_mode": "traffic_shift"
       },
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "alert": {

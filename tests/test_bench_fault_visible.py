@@ -144,3 +144,88 @@ def test_unreadable_probe_keeps_waiting(runner):
     _visible(runner, oracle, tracker, _spec())
 
     assert [o.state for o in tracker.observations[1:]] == ["unknown", "failing"]
+
+
+# --- A trial whose probe is unhealthy before the fault -----------------------
+
+
+class _Adapter:
+    def __init__(self):
+        self.injected = 0
+
+    async def inject(self, client, spec):
+        self.injected += 1
+        return (SimpleNamespace(injected_at=datetime.now(timezone.utc)),)
+
+    async def cleanup(self, client, leases):
+        return ()
+
+
+class _AlertPosted(Exception):
+    """Stops a trial at the point where it starts costing money."""
+
+
+def _trial(runner, monkeypatch, tmp_path, *, baseline, mode="automatic"):
+    """Run one real trial up to the alert, with the platform calls stubbed."""
+    datasets = sys.modules["scenario_dataset"]
+    spec = next(
+        s
+        for s in datasets.load_dataset(BENCHMARKS / "datasets", "v3", "dev").scenarios
+        if s.name == "checkout_bad_config_deploy"
+    )
+    posted, adapter, meta = [], _Adapter(), {}
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def none_open(*args, **kwargs):
+        return set()
+
+    async def fire(*args, **kwargs):
+        posted.append(spec.name)
+        raise _AlertPosted
+
+    for name in ("_settle_open_incidents", "_settle_trial", "_release_incident"):
+        monkeypatch.setattr(runner, name, nothing)
+    monkeypatch.setattr(runner, "_incident_ids", none_open)
+    monkeypatch.setattr(runner, "_active_alerts", none_open)
+    monkeypatch.setattr(runner, "_fire_alert", fire)
+    monkeypatch.setattr(runner, "FAULT_MODE", mode)
+    monkeypatch.setattr(runner, "FAULT_VISIBLE_POLL_SEC", 0)
+    monkeypatch.setattr(runner, "ORACLE_RESULTS_PATH", tmp_path / "oracle.jsonl")
+    monkeypatch.setattr(runner, "_record_grade", lambda *a, **k: None)
+
+    score, line, _, _ = asyncio.run(
+        runner._run_trial(
+            None, None, _Oracle([baseline, 0.6, 0.6]), adapter, spec, None, meta
+        )
+    )
+    return SimpleNamespace(
+        posted=posted, adapter=adapter, meta=meta, score=score, line=line,
+        recorded=(tmp_path / "oracle.jsonl").read_text(),
+    )
+
+
+@pytest.mark.parametrize("baseline", [0.52, None], ids=["failing", "no reading"])
+def test_an_unhealthy_start_buys_no_investigation(runner, monkeypatch, tmp_path, baseline):
+    """Nothing is injected over it, so the trial can only be INVALID_SCENARIO.
+
+    It used to post the alert all the same, and the agent was paid to look for
+    a fault the bench had not caused.
+    """
+    trial = _trial(runner, monkeypatch, tmp_path, baseline=baseline)
+
+    assert trial.posted == []
+    assert trial.adapter.injected == 0
+    assert trial.score.oracle_status == "INVALID_SCENARIO"
+    assert not trial.score.resolved
+    assert '"INVALID_SCENARIO"' in trial.recorded
+    assert "no alert posted" in trial.line
+    assert any("checkout_error_ratio" in note for note in trial.meta["notes"])
+
+
+def test_a_healthy_start_still_injects_and_posts(runner, monkeypatch, tmp_path):
+    trial = _trial(runner, monkeypatch, tmp_path, baseline=0.0)
+
+    assert trial.adapter.injected == 1
+    assert trial.posted == ["checkout_bad_config_deploy"]
