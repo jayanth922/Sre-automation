@@ -56,11 +56,11 @@ Rule: batch every open fix, verify offline, then spend.
   severity pass; diagnosis FAILs on the label (`provider_outage`, not
   `exporter_down_beside_real_fault`). $0.66 went to a cascade incident.
   Harness-approved, no human approval. Nothing was learned.
-- **That run's bugs, fixed offline, not deployed:** overlapping fault labels
+- **That run's bugs, fixed and deployed (`cff3f9d`), label rule unproven live:** overlapping fault labels
   have one choice rule; golden signals report `scrape_up` (the agent called a
   dead exporter live, because a 5m rate outlasts the scrape); the bench calls
   a folded alert foreign only if it was active before the fault.
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `a45b6c5`, spend
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `cff3f9d`, spend
   HALTED, all Meridian deployments 1/1. **Learning is off there**
   (`SENTINEL_ABLATION_ARM=full` in its `.env`; remove it and recreate api and
   worker to restore). `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh
@@ -106,5 +106,4 @@ Rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-With approval, push and deploy the three fixes; then price the dev scenarios
-not yet run.
+Price the dev scenarios not yet run, then ask for approval.
