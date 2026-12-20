@@ -43,23 +43,18 @@ Rule: batch every open fix, verify offline, then spend.
 - Rehearsals 4–8 all VERIFIED_RECOVERED with comparable manifests; 8
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
 - **Batch A, 2026-12-20 (`dd765bb`), $3.88:** `inventory_slow_queries`
-  recovered ($1.690); `checkout_db_connection_errors` recovered ($1.040).
-- **First payment rerun (`e3f217b`), $3.30:** slow charges recovered (MTTR
-  1063 s) but graded FAIL on remediation and severity; the provider outage
-  scored UNRESOLVED. Its bugs were fixed in `ce17766`. Grades stand.
+  and `checkout_db_connection_errors` recovered.
 - **Second payment rerun (`a45b6c5`), $2.65, learning frozen, comparable,
   pinned, not flagged as sharing memory:**
   `payment_slow_charges_cascade` (`d737eef5`) VERIFIED_RECOVERED, MTTR 735 s,
   $0.98, every gradable criterion passes.
   `payment_outage_with_checkout_telemetry_gap` (`0e784c94`)
   HANDOFF_REQUIRED, $1.01: right cause, someone paged, remediation and
-  severity pass; diagnosis FAILs on the label (`provider_outage`, not
-  `exporter_down_beside_real_fault`). $0.66 went to a cascade incident.
+  severity pass; diagnosis FAILs on the label. $0.66 went to a cascade.
   Harness-approved, no human approval. Nothing was learned.
-- **That run's bugs, fixed and deployed (`cff3f9d`), label rule unproven live:** overlapping fault labels
-  have one choice rule; golden signals report `scrape_up` (the agent called a
-  dead exporter live, because a 5m rate outlasts the scrape); the bench calls
-  a folded alert foreign only if it was active before the fault.
+- **Its bugs, fixed and deployed (`cff3f9d`):** one choice rule for
+  overlapping fault labels (unproven live); golden signals report `scrape_up`;
+  a folded alert is foreign only if active before the fault.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` runs `cff3f9d`, spend
   HALTED, all Meridian deployments 1/1. **Learning is off there**
   (`SENTINEL_ABLATION_ARM=full` in its `.env`; remove it and recreate api and
@@ -72,7 +67,7 @@ Rule: batch every open fix, verify offline, then spend.
   (main checkout `reports/learned-backup-*`). None are live.
 - Judge calibration: **no human labellers, so the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). `claude-haiku-5-5` run once, 67 of 67
-  answered, $0.91 (estimate was $0.49): finds planted wrong numbers (8/8),
+  answered, $0.91: finds planted wrong numbers (8/8),
   invented references (11/11), swaps (9/11) and overstatements (8/10), but
   failed all 12 real causal chains and is unstable. Use it on single evidence
   entries only; it opens no gate. Data: main checkout
@@ -106,4 +101,11 @@ Rule: batch every open fix, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-Price the dev scenarios not yet run, then ask for approval.
+Fix offline, then price, the last three dev scenarios. None can pass:
+- `checkout_errors_and_latency`: injects 32% errors, probe fails past 45%.
+- `checkout_leak_with_inventory_noise`: the leak is real memory, so the pod
+  likely dies (256Mi) before the probe trips; severity stays SEV4 because
+  `saturation_query` reads CPU only.
+- `inventory_404_traffic_surge`: only `escalate` is allowed but
+  `recovery_owner` is not `external`, so it can only score UNRESOLVED.
+- Severity rates 32% failing checkouts SEV3 (impact 0.65, cut-off 0.66).
