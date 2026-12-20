@@ -83,7 +83,8 @@ every call to it disagrees on a named argument; prose references, unknown names
 and cases with missing transcripts are `UNCHECKABLE` and stay with the judge.
 Query text (`logql`, `query`, `pattern`) never decides a verdict -- the agent
 abbreviates the LogQL it ran -- and a timestamp without a zone is UTC, as the
-MCP servers read it. Its results are kept out of `review.jsonl` so they cannot
+MCP servers read it. A call the runtime made before the specialist's first turn
+counts as a tool call; it is read from the note the runtime adds to the finding. Its results are kept out of `review.jsonl` so they cannot
 bias labellers.
 
 2026-10-16, rebuilt set: 11 `PASS`, 0 `FAIL`, 14 `UNCHECKABLE`; 48 entries
@@ -173,6 +174,17 @@ cannot read, so those 16 test the judge alone.
    Price: the eight rehearsals averaged $1.33 (0.99-1.67), so about $5.33 a
    batch and $16 in all; at the $3 incident cap, $12 and $36. After A, stop if
    no case looks like an `evidence_support` PASS: more would not help.
+   Batch A ran 2026-12-20 for $3.88. The first two recovered. The third did
+   not: our dispatch restarted checkout instead of the payment service the
+   agent had named and the harness had approved (DECISIONS.md, "A write runs on
+   the deployment its plan names"). The fourth was stopped before it started,
+   because the second trial's scale-up had not been undone. All three records
+   are comparable and labellable: 12 real cases, 11 labellable. AI drafts read
+   `causal_chain` 6 PASS, 6 FAIL and `evidence_support` 2 PASS, 10 FAIL. One
+   new case is an `evidence_support` PASS, so the stop rule lets B go ahead.
+   20 labellable cases now need 9 more runs: B, C, and
+   `payment_outage_with_checkout_telemetry_gap` again. At batch A's average of
+   $1.29 that is about $12; at the $3 cap, $27.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
 3. Judge harness and metrics, verified against a stub judge. Free.

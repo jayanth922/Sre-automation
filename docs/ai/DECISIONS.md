@@ -2673,3 +2673,22 @@ never show a 5xx. Runbook edits reach the agent only once published to Notion.
 
 **Rejected alternative.** Telling the prompt that `no_data` on errors means
 healthy. It is also what an unscraped service returns.
+
+## A write runs on the deployment its plan names (2026-12-20)
+
+**Decision.** `executor.write_target(target, service)` alone settles which
+deployment a write changes, and the runbook check, the binding and the dispatch
+all call it. A target that names an object is that object. Prose that mentions
+the alerted service means the alerted service. Anything else is refused at
+binding. A runbook's `<service>` placeholder covers only the alerted service.
+
+**Reason.** A slow payment service fired a checkout alert. The plan, the runbook
+check, the policy gate and the approval all said "restart payment-service", but
+binding and dispatch used the alert's service label, so checkout was restarted
+and the incident stayed open.
+
+**Consequences.** A runbook must name a dependency to allow a write on it. A
+vague target now blocks the action where it used to fall back to the alert.
+
+**Rejected alternative.** Refusing every target other than the alerted service.
+A slow dependency is fixed on the dependency.
