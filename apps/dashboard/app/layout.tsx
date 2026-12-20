@@ -1,19 +1,21 @@
 import type { Metadata } from "next";
-import { Hanken_Grotesk, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import "./console.css";
 import { AuthProvider } from "@/lib/auth-context";
 
-const sans = Hanken_Grotesk({
+// Kept in the repo: next/font/google downloads these during the build, and the
+// image publish failed on 2026-12-20 when that step did not return them.
+const sans = localFont({
+  src: "./fonts/HankenGrotesk-latin.woff2",
   variable: "--font-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  weight: "400 700",
 });
 
-const mono = JetBrains_Mono({
+const mono = localFont({
+  src: "./fonts/JetBrainsMono-latin.woff2",
   variable: "--font-mono",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: "400 600",
 });
 
 export const metadata: Metadata = {
