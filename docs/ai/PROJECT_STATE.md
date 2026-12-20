@@ -55,12 +55,12 @@ Rule: batch every open fix, verify offline, then spend.
   a `summary` key leads `get_golden_signals`; a digest cut says so; the
   bench approval runs as a task, so the oracle keeps polling; the harness
   close is a system event, "Closed by the benchmark harness".
-- **`131530c` (local, not pushed or deployed):** the runtime calls
+- **`131530c` (deployed in `02e1ccf`):** the runtime calls
   `get_golden_signals` before the metrics lane's first turn, through the
   lane's own tool. Its summary goes in the brief and the lane report.
-  Prompt and graph hashes change.
+  Prompt hashes change. Live: saturation MEASURED.
 - 9 Notion runbooks. `cs_launch.sh --preflight` is the $0 check.
-- `853d473` (CI images, 10 signed digests) is deployed on Codespace
+- `02e1ccf` (CI images, 10 signed digests) is deployed on Codespace
   `sentinel-rehearsal-r6479vgrgj6254pj`, spend HALTED, preflight PASS.
   `codespace_boot.sh` restarts k3s after a resume; `cs_sync_deploy.sh <sha>`
   deploys.
@@ -100,6 +100,6 @@ Rule: batch every open fix, verify offline, then spend.
 - Process metrics on a Service target sample one replica per scrape.
 
 ## Next bounded task
-1. With approval: push `8ff93bb`..`131530c`, deploy after CI, price
-   rehearsal 7. It checks that round 1 now covers latency and saturation.
+1. Rehearsal 7 (needs approval; expected ≈$1.2–1.6, cap $3): does round
+   1 now cover latency and saturation, and is round 2 still needed?
 2. Two people label the 5 cases (`label-sheet.html`); ≥15 more real runs.
