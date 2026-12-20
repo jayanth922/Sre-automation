@@ -788,6 +788,76 @@ async def _fetch_incident(client, jwt, incident_id, creds) -> Optional[dict]:
     )
 
 
+_DEAD_JOB_STATUSES = {"failed", "dead_letter", "cancelled"}
+# Refusals recorded by `sre_agent.spend_guard` that no choice of the agent's
+# caused. `incident_cap` is left out: a run that spends its own cap earned it.
+_EXTERNAL_SPEND_STOPS = {"halted", "daily_cap", "ledger_unavailable"}
+
+
+async def _dead_investigation(client, jwt, incident_id, creds) -> Optional[dict]:
+    """The incident's investigation job, if every attempt at it has ended dead.
+
+    A run that dies puts its incident back to `open`, which is also what a
+    queued incident looks like, so the status alone cannot say that nobody is
+    working. The job table can. On 2026-12-20 a spend halt killed an
+    investigation seven minutes in and the trial was set to wait out the
+    remaining 38 of its 45 minutes on it.
+
+    None means "not known to be dead": no job yet, one still live, one that
+    finished, or a listing that could not be read.
+    """
+    try:
+        response = await client.get(
+            f"{creds.base_url}/api/v1/clusters/{creds.cluster_id}/jobs",
+            headers=await jwt.headers(),
+        )
+        response.raise_for_status()
+        rows = response.json()
+    except Exception:
+        return None
+    if not isinstance(rows, list):
+        return None
+    jobs = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and str(row.get("incident_id") or "") == str(incident_id)
+    ]
+    if not jobs or any(
+        str(job.get("status") or "").lower() not in _DEAD_JOB_STATUSES for job in jobs
+    ):
+        return None
+    return max(jobs, key=lambda job: str(job.get("created_at") or ""))
+
+
+def _dead_investigation_note(job: dict) -> tuple[str, tuple[str, ...]]:
+    """Why the trial ended early, and the categories its record carries.
+
+    A spend stop from outside the run gets its own category, because such a
+    trial says nothing about the agent.
+    """
+    raw = str(job.get("last_error") or "")
+    error, spend_reason = raw, ""
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        detail = None
+    if isinstance(detail, dict):
+        error = str(detail.get("error") or raw)
+        spend = detail.get("spend")
+        if isinstance(spend, dict):
+            spend_reason = str(spend.get("reason") or "")
+    note = (
+        f"trial ended early: investigation job {str(job.get('id') or '?')[:8]} is "
+        f"{str(job.get('status') or '?').lower()} ({error[:160] or 'no error recorded'})"
+    )
+    categories = ["investigation_died"]
+    if spend_reason in _EXTERNAL_SPEND_STOPS:
+        categories.append("external_spend_stop")
+        note += "; this trial says nothing about the agent"
+    return note, tuple(categories)
+
+
 async def _observe_oracle(
     client: httpx.AsyncClient,
     oracle_client: PrometheusOracleClient,
@@ -1052,10 +1122,19 @@ async def _poll_until_recovered(
         waiting_on_human = (
             AWAIT_HUMAN_APPROVAL and application_status == "awaiting_approval"
         )
-        if application_status in TERMINAL_APPLICATION_STATUSES and not waiting_on_human:
+        stopped = (
+            application_status in TERMINAL_APPLICATION_STATUSES
+            and not waiting_on_human
+        )
+        dead_job = None
+        if not stopped and not waiting_on_human:
+            dead_job = await _dead_investigation(client, jwt, incident["id"], creds)
+        if stopped or dead_job is not None:
             if terminal_seen_at is None:
                 terminal_seen_at = elapsed
             elif elapsed - terminal_seen_at >= ORACLE_COMPLETION_GRACE_SEC:
+                if dead_job is not None:
+                    latest = {**latest, "dead_investigation": dead_job}
                 break
         else:
             terminal_seen_at = None
@@ -2039,6 +2118,11 @@ async def _run_trial(
         latest_incident, harness_approvals = await _wait_for_recovery(
             client, jwt, incident, oracle_client, tracker, creds
         )
+        dead_job = latest_incident.get("dead_investigation")
+        if dead_job:
+            note, categories = _dead_investigation_note(dead_job)
+            meta["notes"].append(note)
+            meta.setdefault("extra_categories", []).extend(categories)
         trace_completeness, transcript = await _collect_final_evidence(
             client, jwt, incident["id"], creds
         )

@@ -28,6 +28,7 @@ platform, and the declaration nobody checks until the money is spent.
 from __future__ import annotations
 
 import asyncio
+import json
 import importlib.util
 import sys
 from datetime import datetime, timezone
@@ -204,6 +205,116 @@ def test_armed_probe_still_ends_the_trial_on_verified_recovery(runner, monkeypat
         "an armed probe that verified recovery should stop polling immediately"
     )
     assert latest["status"] == "investigating"
+
+
+def _job(status, *, error=None, incident_id="inc-1", created="2026-12-20T19:03:41Z"):
+    return {
+        "id": "4afbff03-c659-4ff3-be99-2be54a44bff8",
+        "incident_id": incident_id,
+        "status": status,
+        "created_at": created,
+        "last_error": error,
+    }
+
+
+def _drive_dead_job(runner, monkeypatch, jobs):
+    """A fault that never clears, an incident that stays `open`, and `jobs`."""
+    polls: list[int] = []
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_observe(_client, _oracle, trk, *, baseline=False):
+        polls.append(1)
+        trk.observe(0.8)
+
+    async def fake_fetch(_client, _jwt, incident_id, _creds):
+        return {"id": incident_id, "status": "open"}
+
+    monkeypatch.setattr(runner.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(runner, "_observe_oracle", fake_observe)
+    monkeypatch.setattr(runner, "_fetch_incident", fake_fetch)
+    monkeypatch.setattr(runner, "POLL_INTERVAL_SEC", 5)
+    monkeypatch.setattr(runner, "TIMEOUT_SEC", 300)
+    monkeypatch.setattr(runner, "ORACLE_COMPLETION_GRACE_SEC", 10)
+    latest, _approvals = asyncio.run(
+        runner._wait_for_recovery(
+            _FakeClient(gets={"/jobs": _FakeResponse(jobs)}),
+            _FakeToken(),
+            {"id": "inc-1", "status": "open"},
+            object(),
+            _tracker(runner, _probe(runner, require_failure_observation=True)),
+            _Creds(),
+        )
+    )
+    return latest, len(polls)
+
+
+def test_a_dead_investigation_ends_the_trial(runner, monkeypatch):
+    """Its incident reads `open`, like a queued one, so only the job can tell."""
+    latest, polls = _drive_dead_job(runner, monkeypatch, [_job("failed")])
+    assert polls == 3
+    assert latest["dead_investigation"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [],
+        [_job("pending")],
+        [_job("running")],
+        [_job("completed")],
+        [_job("failed"), _job("running", created="2026-12-20T19:20:00Z")],
+        [_job("failed", incident_id="another-incident")],
+        {"detail": "not a list"},
+    ],
+)
+def test_a_trial_keeps_waiting_unless_every_attempt_is_dead(
+    runner, monkeypatch, jobs
+):
+    latest, polls = _drive_dead_job(runner, monkeypatch, jobs)
+    assert polls == 60
+    assert "dead_investigation" not in latest
+
+
+def test_a_spend_halt_is_not_recorded_as_the_agents_failure(runner):
+    halted = json.dumps(
+        {
+            "error": "model spend is halted by an operator (watcher-soft-cap)",
+            "spend": {"reason": "halted"},
+        }
+    )
+    note, categories = runner._dead_investigation_note(_job("failed", error=halted))
+    assert categories == ("investigation_died", "external_spend_stop")
+    assert "halted by an operator" in note
+    assert "says nothing about the agent" in note
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        json.dumps({"error": "spend cap", "spend": {"reason": "incident_cap"}}),
+        "Traceback: boom",
+        None,
+    ],
+)
+def test_any_other_death_still_counts_against_the_agent(runner, error):
+    note, categories = runner._dead_investigation_note(_job("failed", error=error))
+    assert categories == ("investigation_died",)
+    assert "says nothing about the agent" not in note
+
+
+def test_the_external_spend_stops_use_the_guards_own_names(runner):
+    """The bench keeps its own copy of these strings; a rename must not split them."""
+    from sre_agent import spend_guard
+
+    reasons = {
+        spend_guard.INCIDENT_CAP,
+        spend_guard.DAILY_CAP,
+        spend_guard.HALTED,
+        spend_guard.LEDGER_UNAVAILABLE,
+    }
+    assert runner._EXTERNAL_SPEND_STOPS == reasons - {spend_guard.INCIDENT_CAP}
 
 
 # --------------------------------------------------------------------- #66
