@@ -541,6 +541,90 @@ class KubernetesDeploymentEnvAdapter:
             raise FaultAdapterError(f"fault cleanup failed: {'; '.join(failures)}")
 
 
+_LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+class DeploymentReplicaBaseline:
+    """Replica counts every trial starts from, and is returned to.
+
+    An agent may scale a service out as part of its fix. Left in place, that
+    spoils the next trial: an admin-config fault lives in one process, so with
+    three replicas it lands on a random one, and its cleanup on another.
+
+    The baseline is what each manifest declares, or the first count seen for a
+    deployment that declares none.
+    """
+
+    def __init__(
+        self,
+        *,
+        kubectl: str = "kubectl",
+        namespace: str = "meridian",
+        timeout_seconds: float = 120.0,
+        runner: Optional[CommandRunner] = None,
+    ) -> None:
+        self._kubectl = kubectl
+        self._namespace = namespace
+        self._timeout = timeout_seconds
+        self._run = runner or _run_subprocess
+        self._first_seen: dict[str, int] = {}
+
+    async def _kubectl_ok(self, *args: str, timeout: float = 30.0) -> str:
+        argv = [self._kubectl, *args, "-n", self._namespace]
+        code, stdout, stderr = await self._run(argv, timeout)
+        if code != 0:
+            raise FaultAdapterError(
+                f"kubectl {' '.join(args[:2])} failed: {stderr.strip() or stdout.strip()}"
+            )
+        return stdout
+
+    async def _drift(self) -> dict[str, tuple[int, int]]:
+        """deployment -> (live, baseline), for each one off its baseline."""
+        raw = await self._kubectl_ok("get", "deployments", "-o", "json")
+        drift: dict[str, tuple[int, int]] = {}
+        try:
+            for item in json.loads(raw)["items"]:
+                name = item["metadata"]["name"]
+                live = int(item["spec"]["replicas"])
+                applied = (item["metadata"].get("annotations") or {}).get(_LAST_APPLIED)
+                declared = json.loads(applied)["spec"].get("replicas") if applied else None
+                first_seen = self._first_seen.setdefault(name, live)
+                baseline = first_seen if declared is None else int(declared)
+                if live != baseline:
+                    drift[name] = (live, baseline)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise FaultAdapterError(f"replica counts could not be read: {exc!r}") from exc
+        return drift
+
+    async def check(self) -> None:
+        """Refuse to start a trial on a cluster someone left scaled."""
+        drift = await self._drift()
+        if drift:
+            raise FaultAdapterError(
+                "replica counts are off their baseline: "
+                + "; ".join(
+                    f"deployment/{name} has {live}, expected {want} (kubectl scale "
+                    f"deployment/{name} --replicas={want} -n {self._namespace})"
+                    for name, (live, want) in sorted(drift.items())
+                )
+            )
+
+    async def restore(self) -> list[str]:
+        """Scale every drifted deployment back, and say which were."""
+        notes = []
+        for name, (live, want) in sorted((await self._drift()).items()):
+            await self._kubectl_ok("scale", f"deployment/{name}", f"--replicas={want}")
+            if want:  # the surplus pods must be gone before a fault is cleared
+                await self._kubectl_ok(
+                    "wait", f"deployment/{name}",
+                    f"--for=jsonpath={{.status.replicas}}={want}",
+                    f"--timeout={int(self._timeout)}s",
+                    timeout=self._timeout + 30,
+                )
+            notes.append(f"teardown: scaled {name} back from {live} to {want} replica(s)")
+        return notes
+
+
 class FaultAdapterRouter:
     """Send each scenario to the adapter its `fault.adapter` names.
 
@@ -548,7 +632,10 @@ class FaultAdapterRouter:
     share a type; cleanup routes them back by that type.
     """
 
-    def __init__(self, adapters: Iterable[Any]) -> None:
+    def __init__(
+        self, adapters: Iterable[Any], replicas: Optional[DeploymentReplicaBaseline] = None
+    ) -> None:
+        self._replicas = replicas
         self._by_id: dict[str, Any] = {}
         self._by_lease: dict[type, Any] = {}
         for adapter in adapters:
@@ -564,11 +651,20 @@ class FaultAdapterRouter:
         adapter = self._by_id.get(name)
         if adapter is None:
             raise FaultAdapterError(f"unsupported fault adapter: {name!r}")
+        if self._replicas is not None:
+            await self._replicas.check()
         return await adapter.inject(client, scenario)
 
-    async def cleanup(self, client: Any, leases: Iterable[Any]) -> None:
+    async def cleanup(self, client: Any, leases: Iterable[Any]) -> list[str]:
+        """Undo scaling, then every lease; return what is worth recording."""
         pending = list(leases)
         failures: list[str] = []
+        notes: list[str] = []
+        if self._replicas is not None:
+            try:
+                notes = await self._replicas.restore()
+            except Exception as exc:
+                failures.append(str(exc))
         for lease_type in dict.fromkeys(type(lease) for lease in reversed(pending)):
             adapter = self._by_lease.get(lease_type)
             batch = [lease for lease in pending if type(lease) is lease_type]
@@ -581,3 +677,4 @@ class FaultAdapterRouter:
                 failures.append(str(exc))
         if failures:
             raise FaultAdapterError("; ".join(failures))
+        return notes

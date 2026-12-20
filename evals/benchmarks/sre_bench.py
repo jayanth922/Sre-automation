@@ -45,6 +45,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 from fault_adapter import (  # noqa: E402
+    DeploymentReplicaBaseline,
     FaultAdapterRouter,
     KubernetesDeploymentEnvAdapter,
     MeridianAdminConfigAdapter,
@@ -2014,7 +2015,7 @@ async def _run_trial(
         return score, line, trace_completeness, harness_approvals
     finally:
         if leases and fault_adapter is not None:
-            await fault_adapter.cleanup(client, leases)
+            meta["notes"].extend(await fault_adapter.cleanup(client, leases) or ())
         elif manual_fault_started:
             await _await_manual_cleanup(spec)
         await _settle_trial(
@@ -2076,7 +2077,8 @@ async def run() -> None:
             [
                 MeridianAdminConfigAdapter(FAULT_SERVICE_URLS),
                 KubernetesDeploymentEnvAdapter(kubectl=FAULT_KUBECTL),
-            ]
+            ],
+            replicas=DeploymentReplicaBaseline(kubectl=FAULT_KUBECTL),
         )
         if FAULT_MODE == "automatic"
         else None

@@ -581,3 +581,106 @@ def test_v3_deployment_scenarios_round_trip_against_the_declared_fixtures():
             assert kubectl.env == baseline, scenario.name
             checked += 1
     assert checked >= 1
+
+
+class FakeReplicas:
+    """A namespace's replica counts, driven through kubectl argv."""
+
+    def __init__(self, live, declared, log=None):
+        self.live, self.declared = dict(live), dict(declared)
+        self.log = log if log is not None else []
+
+    async def __call__(self, argv, timeout):
+        import json
+
+        args = list(argv[1:])
+        assert args[-2:] == ["-n", "meridian"]
+        if args[:2] == ["get", "deployments"]:
+            items = []
+            for name, count in self.live.items():
+                applied = {"spec": {"replicas": self.declared[name]}} if name in self.declared else None
+                meta = {"name": name}
+                if applied:
+                    meta["annotations"] = {fault_adapter._LAST_APPLIED: json.dumps(applied)}
+                items.append({"metadata": meta, "spec": {"replicas": count}})
+            return 0, json.dumps({"items": items}), ""
+        if args[0] == "scale":
+            name = args[1].removeprefix("deployment/")
+            self.live[name] = int(args[2].removeprefix("--replicas="))
+            self.log.append(f"scale {name} {self.live[name]}")
+            return 0, "", ""
+        assert args[0] == "wait"
+        return 0, "", ""
+
+
+class _ConfigStub:
+    adapter_id = "stub"
+    lease_type = str
+
+    def __init__(self, log):
+        self.log = log
+
+    async def inject(self, client, scenario):
+        self.log.append("inject")
+        return ("lease",)
+
+    async def cleanup(self, client, leases):
+        self.log.append("clear fault")
+
+
+def _replica_router(live, declared):
+    log = []
+    kubectl = FakeReplicas(live, declared, log)
+    router = fault_adapter.FaultAdapterRouter(
+        [_ConfigStub(log)], replicas=fault_adapter.DeploymentReplicaBaseline(runner=kubectl)
+    )
+    return router, kubectl, log
+
+
+def test_replicas_the_agent_added_are_removed_before_the_fault_is_cleared():
+    """Seen live 2026-12-20: checkout stayed at 3 after a trial, so the next
+    trial's in-process fault would have landed on one replica in three."""
+    router, kubectl, log = _replica_router(
+        {"checkout-service": 1, "payment-service": 1},
+        {"checkout-service": 1, "payment-service": 1},
+    )
+    leases = asyncio.run(router.inject(None, _scenario(adapter="stub")))
+    kubectl.live["checkout-service"] = 3
+
+    notes = asyncio.run(router.cleanup(None, leases))
+
+    assert log == ["inject", "scale checkout-service 1", "clear fault"]
+    assert notes == ["teardown: scaled checkout-service back from 3 to 1 replica(s)"]
+
+
+def test_a_trial_does_not_start_on_a_cluster_left_scaled():
+    router, _, log = _replica_router({"checkout-service": 3}, {"checkout-service": 1})
+
+    with pytest.raises(fault_adapter.FaultAdapterError, match="has 3, expected 1"):
+        asyncio.run(router.inject(None, _scenario(adapter="stub")))
+
+    assert log == []
+
+
+def test_an_undeclared_replica_count_is_held_at_the_first_one_seen():
+    router, kubectl, log = _replica_router({"cache": 2}, {})
+    leases = asyncio.run(router.inject(None, _scenario(adapter="stub")))
+    kubectl.live["cache"] = 5
+
+    asyncio.run(router.cleanup(None, leases))
+
+    assert kubectl.live == {"cache": 2}
+
+
+def test_a_fault_is_still_cleared_when_the_replicas_cannot_be_read():
+    router, _, log = _replica_router({"checkout-service": 1}, {"checkout-service": 1})
+    leases = asyncio.run(router.inject(None, _scenario(adapter="stub")))
+
+    async def broken(argv, timeout):
+        return 1, "", "connection refused"
+
+    router._replicas._run = broken
+    with pytest.raises(fault_adapter.FaultAdapterError, match="connection refused"):
+        asyncio.run(router.cleanup(None, leases))
+
+    assert log == ["inject", "clear fault"]
