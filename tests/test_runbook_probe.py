@@ -71,6 +71,18 @@ class TestTheBoundToolsEnvelope:
         assert len(series) == 1
         assert len(_points(series[0])) == 3
 
+    def test_samples_timed_in_rfc3339_read_like_epoch_ones(self):
+        epoch = {"metric": {}, "values": [[1797741760, "1.06"], [1797741790, "1.749"]]}
+        utc = {
+            "metric": {},
+            "values": [
+                ["2026-12-20T04:42:40Z", "1.06"],
+                ["2026-12-20T04:43:10Z", "1.749"],
+            ],
+        }
+        assert _points(utc) == _points(epoch)
+        assert "first 1.06 at 04:42:40Z" in summarize_probe([utc])
+
     def test_the_live_fault_survives_the_envelope(self):
         summary = summarize_probe(self.LIVE_BLOCKS)
         assert "no samples" not in summary

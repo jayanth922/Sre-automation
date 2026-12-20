@@ -40,6 +40,20 @@ MAX_METRIC_SERIES = 20
 MAX_POINTS_PER_SERIES = 120
 
 
+def _iso_point(point: Any) -> Any:
+    """A range sample with its time as RFC3339 in UTC, not epoch seconds.
+
+    The model had to convert the epochs itself and got them wrong in three
+    runs: it filed the sample of 04:12:40Z under 04:09:20Z, before the fault
+    that caused it.
+    """
+    try:
+        moment = datetime.fromtimestamp(float(point[0]), tz=timezone.utc)
+    except (TypeError, ValueError, IndexError, OverflowError, OSError):
+        return point
+    return [moment.isoformat(timespec="seconds").replace("+00:00", "Z"), *point[1:]]
+
+
 def _downsample_range_result(result: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Cap series count and points-per-series on a Prometheus range-query result."""
     total_series = len(result)
@@ -56,7 +70,7 @@ def _downsample_range_result(result: List[Dict[str, Any]]) -> Dict[str, Any]:
             # is preserved instead of just keeping the earliest window.
             step = len(values) / MAX_POINTS_PER_SERIES
             values = [values[int(i * step)] for i in range(MAX_POINTS_PER_SERIES)]
-        downsampled.append({**series, "values": values})
+        downsampled.append({**series, "values": [_iso_point(point) for point in values]})
 
     return {
         "result": downsampled,
@@ -515,8 +529,9 @@ async def get_metric(query: str, time: str = None) -> str:
 @mcp.tool()
 async def get_metric_range(query: str, start_time: str, end_time: str, step: str = "15s") -> str:
     """
-    Query a Prometheus metric over a time range using PromQL. Returns time series data.
-    
+    Query a Prometheus metric over a time range using PromQL. Returns time series data,
+    each sample as [UTC time, value].
+
     Args:
         query: PromQL query string
         start_time: Start time (RFC3339 or unix timestamp)

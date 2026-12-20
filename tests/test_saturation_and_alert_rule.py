@@ -425,3 +425,25 @@ def test_more_than_one_series_is_said_in_the_summary():
 
     payload, _ = _golden(answer, namespace="meridian")
     assert "latency_p99_seconds=0.2 (first of 2 series)" in payload["summary"]
+
+
+def test_range_samples_carry_utc_times_not_epoch_seconds():
+    """Dev run of 2026-12-20: the model converted the epochs by hand and filed
+    the 04:12:40Z sample under 04:09:20Z, before the fault that caused it."""
+    client = MagicMock()
+    client.custom_query_range.return_value = [
+        {"metric": {}, "values": [[1797739960, "1.06"], [1797739990.5, "NaN"]]}
+    ]
+    with patch.object(prom, "get_prom_client", return_value=client):
+        payload = json.loads(
+            asyncio.run(
+                prom.get_metric_range(
+                    "up", "2026-12-20T04:12:40Z", "2026-12-20T04:13:10Z", "30s"
+                )
+            )
+        )
+
+    assert payload["result"][0]["values"] == [
+        ["2026-12-20T04:12:40Z", "1.06"],
+        ["2026-12-20T04:13:10Z", "NaN"],
+    ]

@@ -171,6 +171,15 @@ def _payload_series(raw: Any) -> Optional[List[Dict[str, Any]]]:
     return series
 
 
+def _epoch(stamp: Any) -> float:
+    """A sample's time in epoch seconds. `get_metric_range` writes RFC3339;
+    Prometheus itself, and older recorded results, write epoch seconds."""
+    try:
+        return float(stamp)
+    except (TypeError, ValueError):
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+
+
 def _points(series: Dict[str, Any]) -> List[Tuple[float, float]]:
     raw_points: Sequence[Any]
     if isinstance(series.get("values"), list):
@@ -184,7 +193,7 @@ def _points(series: Dict[str, Any]) -> List[Tuple[float, float]]:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
         try:
-            timestamp, value = float(item[0]), float(item[1])
+            timestamp, value = _epoch(item[0]), float(item[1])
         except (TypeError, ValueError):
             continue
         # "NaN" and "+Inf" are real Prometheus answers and float() accepts

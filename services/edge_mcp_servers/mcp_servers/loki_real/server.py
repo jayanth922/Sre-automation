@@ -137,12 +137,15 @@ def _first_match(
     Two more took the first line of any kind for the first error, because the
     pattern was not part of the search. It is now, and a call that filters
     nothing says that its first line is just a line.
+
+    The line's own text goes with its time. A pattern with several alternatives
+    matched a config change, and its time was reported as the first slow query.
     """
     if not logs:
         return {}
     searched_from = _iso_ns(start_ns)
     in_hand = [
-        int(entry["timestamp"])
+        (int(entry["timestamp"]), entry["message"])
         for entry in logs
         if pattern_re is None or pattern_re.search(entry["message"])
     ]
@@ -152,10 +155,12 @@ def _first_match(
         if pattern_re is not None:
             # LogQL quotes a string as JSON does. (?i): the search ignores case.
             lookup += " |~ " + json.dumps("(?i)" + pattern_re.pattern, ensure_ascii=False)
-        found = _line_times(lookup, start_ns, end_ns, "forward")
+        found = _edge_lines(lookup, start_ns, end_ns, "forward")
         # Loki may refuse a pattern that Python accepts, or read it differently.
         # A lookup that misses a line already in hand has not found the first.
-        if found is None or (in_hand and min(found, default=end_ns) > min(in_hand)):
+        if found is None or (
+            in_hand and min(found, default=(end_ns, ""))[0] > min(in_hand)[0]
+        ):
             return {
                 "first_match_in_window": None,
                 "searched_from": searched_from,
@@ -176,7 +181,7 @@ def _first_match(
                 f"NONE: no {what} from {searched_from} to {_iso_ns(end_ns)}."
             ),
         }
-    first_ns = min(found)
+    first_ns, first_line = min(found)
     first = _iso_ns(first_ns)
     if first_ns - start_ns <= _COVERAGE_SLACK_NS:
         note = (
@@ -196,6 +201,7 @@ def _first_match(
         )
     return {
         "first_match_in_window": first,
+        "first_match_line": _clip(_log_text(first_line)),
         "searched_from": searched_from,
         "first_match_note": note,
     }
@@ -267,12 +273,12 @@ _COVERAGE_LOOKBACK_NS = int(24 * 3600 * 1e9)
 _COVERAGE_SLACK_NS = int(60 * 1e9)
 
 
-def _line_times(
+def _edge_lines(
     selector: str, start_ns: int, end_ns: int, direction: str
-) -> Optional[list[int]]:
-    """When one line matching `selector` was logged: the first in the range
-    going forward, the last going backward. Empty if no line matches, None if
-    Loki gave no answer."""
+) -> Optional[list[tuple[int, str]]]:
+    """When one line matching `selector` was logged, and its text: the first in
+    the range going forward, the last going backward. Empty if no line matches,
+    None if Loki gave no answer."""
     payload = _get_json(
         LOKI_QUERY_ENDPOINT,
         {
@@ -286,16 +292,16 @@ def _line_times(
     if not payload or payload.get("status") != "success":
         return None
     return [
-        int(value[0])
+        (int(value[0]), str(value[1]) if len(value) > 1 else "")
         for stream in (payload.get("data") or {}).get("result") or []
         for value in stream.get("values") or []
     ]
 
 
 def _one_line_time(selector: str, start_ns: int, end_ns: int, direction: str) -> Optional[int]:
-    """`_line_times` for a caller to whom no line and no answer are the same."""
-    times = _line_times(selector, start_ns, end_ns, direction)
-    return min(times) if times else None
+    """`_edge_lines` for a caller to whom no line and no answer are the same."""
+    lines = _edge_lines(selector, start_ns, end_ns, direction)
+    return min(lines)[0] if lines else None
 
 
 def _collection_gap(selector: str, start_ns: int, end_ns: int) -> Optional[str]:
@@ -604,6 +610,7 @@ def query_logs(
         is when the first matching line in the window was logged, found by an
         oldest-first lookup when the result was cut: take an onset from it, never
         from the oldest line shown, and only when the query selects the errors.
+        `first_match_line` is that line: check that it is the event you mean.
     """
     logger.info(f"Querying Loki: {logql}")
 
@@ -703,7 +710,8 @@ def analyze_log_patterns(
         an id or address. `partial_result` is present when older lines were left
         out; `first_match_in_window` is when the first line in the window that
         matches both the query and the pattern was logged, whether or not the
-        result was cut.
+        result was cut. `first_match_line` is that line: a pattern with several
+        alternatives may have matched another event than the one you mean.
     """
     logger.info(f"Analyzing log patterns: {logql}")
     pattern_re = re.compile(pattern, re.IGNORECASE) if pattern else None

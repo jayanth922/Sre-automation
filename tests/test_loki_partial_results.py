@@ -419,3 +419,37 @@ def test_a_metric_query_has_no_first_matching_line():
 
 def test_iso_ns_keeps_milliseconds_without_float_drift():
     assert server._iso_ns(1797660299256240899) == "2026-12-19T06:04:59.256Z"
+
+
+@pytest.mark.parametrize("limit", [10, 1000])
+def test_the_first_match_shows_which_line_it_was(limit):
+    """Dev run of 2026-12-20: the pattern's first match was the config change
+    itself, and its time was reported as the first slow query, "31ms after"."""
+
+    def app_line(message):
+        return json.dumps({"log": json.dumps({"message": message}) + "\n"})
+
+    values = [
+        (
+            NEWEST_NS - index * STEP_NS,
+            app_line(f"Slow DB query detected query=list_all_items delay_seconds=1.{index}"),
+        )
+        for index in range(30)
+    ]
+    toggled = NEWEST_NS - 30 * STEP_NS
+    values.append((toggled, app_line("Config updated: {'slow_query_rate': 1.0}")))
+    start_s, end_s = _window(31)
+    with _loki(("pod-a", values), honor_window=True):
+        payload = json.loads(
+            server.analyze_log_patterns(
+                SELECTOR,
+                pattern=r"(SLOW_QUERY_RATE|delay_seconds=[0-9.]+)",
+                limit=limit,
+                start_time=str(start_s),
+                end_time=str(end_s),
+            )
+        )
+
+    assert payload["limit_reached"] is (limit == 10)
+    assert payload["first_match_in_window"] == server._iso_ns(toggled)
+    assert payload["first_match_line"] == "Config updated: {'slow_query_rate': 1.0}"
