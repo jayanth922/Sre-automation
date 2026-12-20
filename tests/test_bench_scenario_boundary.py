@@ -210,3 +210,65 @@ def test_contamination_reaches_the_trial_record(runner, monkeypatch):
     assert "cross_scenario_fold" in captured["failure_categories"]
     # And the cost is no longer collateral damage of the span tree (#73).
     assert captured["cost_usd"] == 0.5
+
+
+# --- learned memory crossing the boundary -----------------------------------
+
+
+def _flagged(runner, monkeypatch, manifest):
+    async def fetch(*_args):
+        if isinstance(manifest, Exception):
+            raise manifest
+        return manifest
+
+    monkeypatch.setattr(runner, "_fetch_run_manifest", fetch)
+    meta = {"incident_id": "inc-2"}
+    asyncio.run(runner._flag_shared_memory(None, None, _Creds(), meta))
+    return meta
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [{"runtime": {"learned_memory_writes": True}}, {"runtime": {}}, None, RuntimeError("503")],
+)
+def test_a_trial_that_could_recall_an_earlier_one_says_so(runner, monkeypatch, manifest):
+    meta = _flagged(runner, monkeypatch, manifest)
+    assert meta["extra_categories"] == ["shared_learned_memory"]
+    assert "not independent" in meta["notes"][-1]
+
+
+def test_frozen_learning_keeps_trials_independent(runner, monkeypatch):
+    meta = _flagged(runner, monkeypatch, {"runtime": {"learned_memory_writes": False}})
+    assert meta == {"incident_id": "inc-2"}
+
+
+def test_only_trials_after_the_first_can_share_memory(runner, monkeypatch):
+    asked, recorded = [], []
+
+    async def trial(*args):
+        args[-1]["incident_id"] = f"inc-{len(recorded) + 1}"
+        return None, "", {}, 0
+
+    async def fetch(_client, _jwt, incident_id, _creds):
+        asked.append(incident_id)
+        return {"runtime": {"learned_memory_writes": True}}
+
+    async def no_wait(*_args):
+        return None
+
+    monkeypatch.setattr(runner, "_run_trial", trial)
+    monkeypatch.setattr(runner, "_fetch_run_manifest", fetch)
+    monkeypatch.setattr(runner, "_verify_declared_fingerprint", no_wait)
+    monkeypatch.setattr(runner.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(
+        runner, "_record_statistical_trial", lambda *a, **k: recorded.append(k["extra_categories"])
+    )
+    monkeypatch.setattr(runner, "_record_confidence_observations", lambda *a, **k: None)
+    spec = type("Spec", (), {"name": "s"})()
+    asyncio.run(
+        runner._run_schedule(
+            None, None, None, None, None, [("s", 1), ("s", 2)], {"s": spec}, []
+        )
+    )
+    assert asked == ["inc-2"]
+    assert recorded == [(), ("shared_learned_memory",)]

@@ -1807,6 +1807,35 @@ async def _fetch_run_manifest(
     return inner if isinstance(inner, dict) else payload
 
 
+async def _flag_shared_memory(
+    client: httpx.AsyncClient, jwt: _Token, creds, meta: dict[str, Any]
+) -> None:
+    """Say so when a later trial could read what an earlier one taught the agent.
+
+    A campaign runs its trials against one cluster, and a verified fix is stored
+    and recalled within minutes. On 2026-12-20 the second trial's plan quoted the
+    first trial's incident. A manifest that cannot be read is flagged as well:
+    independence is a claim, and nothing then supports it.
+    """
+    if not meta.get("incident_id"):
+        return
+    try:
+        manifest = await _fetch_run_manifest(client, jwt, meta["incident_id"], creds)
+        writes = ((manifest or {}).get("runtime") or {}).get("learned_memory_writes")
+    except Exception as exc:
+        writes = None
+        meta.setdefault("notes", []).append(f"manifest unreadable: {exc}")
+    if writes is False:
+        return
+    meta.setdefault("extra_categories", []).append("shared_learned_memory")
+    meta.setdefault("notes", []).append(
+        "not independent: learning "
+        + ("was on" if writes else "could not be shown to be off")
+        + ", so this trial could recall earlier trials of the same campaign; "
+        "SENTINEL_ABLATION_ARM=full freezes it"
+    )
+
+
 async def _verify_declared_fingerprint(
     client: httpx.AsyncClient,
     jwt: _Token,
@@ -2143,6 +2172,8 @@ async def _run_schedule(
             creds,
             trial_meta,
         )
+        if position > 1:
+            await _flag_shared_memory(client, jwt, creds, trial_meta)
         _record_statistical_trial(
             spec,
             score,
