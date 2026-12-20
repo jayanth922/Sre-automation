@@ -2737,3 +2737,28 @@ failed as missing (`restore_cut_reports`); and the score did not show noise
 (`untouched`). The answers already paid for were given on the cut reports and are
 not re-scored as if they had not been. The run cost 1.9 times its estimate; rows
 now keep token counts, so the next estimate can use measured ones.
+
+## A runbook acts where its alert rule fires, and an impossible scenario is blocked, not scored (2026-12-20)
+
+**Decision.** Meridian's runbooks use the live alert rules' thresholds (checkout
+and payment 0.10, inventory 0.5 errors/sec) both to act and to call recovery. A
+scenario whose fault cannot be held long enough to fire its alert carries
+`blocked_reason`: whole-split runs leave it out and say so, and naming it is
+refused. A trial whose probe is not healthy before the fault posts no alert.
+
+**Reason.** Checkout's old 0.45 line sat above a 35% standing error ratio that
+only unmodified meridian-shop has. The deployed copy idles near zero, so between
+10% and 45% the alert fired while the runbook said the service was healthy. The
+checkout leak is killed at its 256Mi limit before the 200MB rule can hold for a
+minute, so a paid trial could only have measured the bench.
+
+**Consequences.** Checkout tries a payment four times, so payment failing under
+about 55% of calls leaves checkout below 0.10 and the dependency branches still
+route.
+The frozen holdout has the same impossible leak and cannot be marked; report it
+as such. Bench probe thresholds stay per scenario, with room below the fault for
+five-minute-rate noise.
+
+**Rejected.** Editing the holdout; scoring blocked scenarios as failures; and
+lowering the severity cut-off so a 32% fault reads SEV2, when the scenario's own
+text says 55.8%.
