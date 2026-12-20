@@ -18,7 +18,11 @@ import asyncio
 import pytest
 
 from sre_agent import graph_builder, model_router
-from sre_agent.agent_state import FAULT_MODES, ReflectorAnalysis
+from sre_agent.agent_state import (
+    FAULT_MODE_CHOICE_RULE,
+    FAULT_MODES,
+    ReflectorAnalysis,
+)
 
 SOURCED = [
     {
@@ -163,6 +167,24 @@ def test_the_schema_offers_the_agent_the_whole_vocabulary():
 
     for mode in FAULT_MODES:
         assert mode in description, mode
+
+
+def test_overlapping_labels_have_one_rule_in_both_places_the_model_reads(reflector):
+    """The same diagnosis took a different label on two runs (2026-12-20)."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    description = ReflectorAnalysis.model_fields["fault_mode"].description or ""
+    assert FAULT_MODE_CHOICE_RULE in "\n".join(prompts[0])
+    assert FAULT_MODE_CHOICE_RULE in description
+
+
+def test_the_choice_rule_names_no_label():
+    """A rule that named one would hint at a benchmark's own answer."""
+    for mode in FAULT_MODES:
+        assert mode not in FAULT_MODE_CHOICE_RULE, mode
 
 
 def test_the_vocabulary_is_a_closed_deduplicated_list():

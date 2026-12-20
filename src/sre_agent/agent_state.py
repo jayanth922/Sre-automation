@@ -177,6 +177,20 @@ FAULT_MODES: tuple[str, ...] = (
     "traffic_shift",
 )
 
+# Some labels overlap: a provider outage beside a service whose metrics stopped
+# fits both `provider_outage` and `exporter_down_beside_real_fault`. Without a
+# rule the same diagnosis got one label on one run and the other on the next
+# (2026-12-20, incidents 77219d10 and 0e784c94), the second while saying in so
+# many words that the first one's shape fitted. The rule picks between labels
+# in general; it says nothing about which one any incident should get.
+FAULT_MODE_CHOICE_RULE = (
+    "When more than one label fits, use the one that covers every condition "
+    "the evidence shows at once (two faults together, a fault that spread to "
+    "another service, a fault beside missing metrics or beside a harmless "
+    "signal) over one that names only the main fault. The hypothesis still "
+    "names the main fault in words"
+)
+
 
 class CausalLink(BaseModel):
     """One explicit cause→effect link used by structured evaluation."""
@@ -219,7 +233,8 @@ class ReflectorAnalysis(BaseModel):
         None,
         description=(
             "Failure mode implicated by the evidence. Use exactly one of these "
-            "values, verbatim: " + ", ".join(FAULT_MODES) + ". Leave null when "
+            "values, verbatim: " + ", ".join(FAULT_MODES) + ". "
+            + FAULT_MODE_CHOICE_RULE + ". Leave null when "
             "the evidence fits none of them -- never invent a new label."
         ),
     )

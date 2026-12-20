@@ -1732,8 +1732,39 @@ async def _settle_trial(
         meta["notes"].append(note.replace("quiesce:", "settle:", 1))
 
 
-def _folded_alert_count(events) -> int:
-    """Foreign alerts absorbed into this trial's incident while it ran.
+_ALERT_SERIES_QUERY = 'ALERTS{alertstate=~"firing|pending"}'
+
+
+async def _active_alerts(client: httpx.AsyncClient) -> Optional[set[tuple[str, str]]]:
+    """(alertname, service) of every alert active right now; None if unreadable."""
+    try:
+        response = await client.get(
+            f"{PROMETHEUS_URL}/api/v1/query",
+            params={"query": _ALERT_SERIES_QUERY},
+            headers=(
+                {"Authorization": f"Bearer {PROMETHEUS_TOKEN}"}
+                if PROMETHEUS_TOKEN
+                else {}
+            ),
+            timeout=6.0,
+        )
+        response.raise_for_status()
+        body = response.json()
+        if body.get("status") != "success":
+            return None
+        return {_alert_key(row["metric"]) for row in body["data"]["result"]}
+    except Exception:
+        return None
+
+
+def _alert_key(labels: dict) -> tuple[str, str]:
+    return str(labels.get("alertname") or ""), str(labels.get("service") or "")
+
+
+def _split_folded_alerts(
+    events, active_before: Optional[set[tuple[str, str]]]
+) -> tuple[int, int]:
+    """(own, foreign) alerts absorbed into this trial's incident while it ran.
 
     `_settle_open_incidents` removes the folds the harness can prevent, which
     is the ones that exist before the alert is fired. An alert that arrives
@@ -1746,8 +1777,17 @@ def _folded_alert_count(events) -> int:
     stimulus this scenario never fired, and whatever the agent did about it is
     not attributable to the scenario; a trial in that state must be visible as
     contaminated rather than quietly averaged into an arm.
+
+    Most folds are not that. One fault trips several rules on its own service:
+    a provider outage raises the payment error-rate alerts beside the provider
+    one, and on 2026-12-20 two such folds marked a clean trial contaminated.
+    What tells them apart is whether the alert was already active when the
+    fault went in. An older fault is cleaned up by then and its rate windows
+    only decay, so an alert that starts afterwards is this trial's own. When
+    the alerts could not be read, or a fold does not name its alert, nothing
+    shows it is ours and it counts as foreign.
     """
-    count = 0
+    own = foreign = 0
     for event in events or ():
         if not isinstance(event, dict):
             continue
@@ -1755,9 +1795,16 @@ def _folded_alert_count(events) -> int:
             str(event.get(key) or "")
             for key in ("event_type", "type", "title", "kind", "name")
         ).lower()
-        if _FOLD_EVENT_TYPE in blob or "folded into this incident" in blob:
-            count += 1
-    return count
+        if _FOLD_EVENT_TYPE not in blob and "folded into this incident" not in blob:
+            continue
+        payload = event.get("payload")
+        labels = payload.get("labels") if isinstance(payload, dict) else None
+        key = _alert_key(labels) if isinstance(labels, dict) else ("", "")
+        if active_before is None or not key[0] or key in active_before:
+            foreign += 1
+        else:
+            own += 1
+    return own, foreign
 
 
 async def _fetch_run_manifest(
@@ -1909,6 +1956,7 @@ async def _run_trial(
     trial_started_at = datetime.now(timezone.utc)
     tracker = RecoveryOracleTracker(spec.recovery_probe, datetime.now(timezone.utc))
     await _observe_oracle(client, oracle_client, tracker, baseline=True)
+    active_before = await _active_alerts(client)
 
     leases: tuple[Any, ...] = ()
     manual_fault_started = False
@@ -1992,7 +2040,12 @@ async def _run_trial(
             meta.setdefault("extra_categories", []).append(cost_category)
         summary_text = transcript.get("summary") or latest_incident.get("summary") or ""
         events = transcript.get("events", [])
-        folded = _folded_alert_count(events)
+        own_folds, folded = _split_folded_alerts(events, active_before)
+        if own_folds:
+            meta["notes"].append(
+                f"{own_folds} more alert(s) from this scenario's own fault "
+                "folded into its incident"
+            )
         if folded:
             meta.setdefault("extra_categories", []).append("cross_scenario_fold")
             meta["notes"].append(

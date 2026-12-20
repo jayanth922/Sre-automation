@@ -417,6 +417,49 @@ def test_a_failed_query_reads_as_failed_in_the_summary():
     assert "latency_p99_seconds=query failed" in payload["summary"]
 
 
+def test_a_service_that_stopped_being_scraped_says_its_readings_are_old():
+    """Incident 0e784c94: `up` read 0 while the 5m rate still answered, and the
+    investigation concluded that the service "is being scraped"."""
+
+    def answer(query):
+        if query.startswith("min(up{"):
+            return _sample(0)
+        return _meridian_with_traffic(query)
+
+    payload, _ = _golden(answer, namespace="meridian")
+
+    assert "traffic_rps=2.2" in payload["summary"]
+    assert "scrape_up=0 NOT BEING SCRAPED, readings may be old" in payload["summary"]
+    assert "NOT BEING SCRAPED" in payload["scrape"]["note"]
+
+
+def test_a_scraped_service_carries_no_warning():
+    def answer(query):
+        if query.startswith("min(up{"):
+            return _sample(1)
+        return _meridian_with_traffic(query)
+
+    payload, _ = _golden(answer, namespace="meridian")
+
+    assert payload["summary"].endswith("scrape_up=1")
+    assert "note" not in payload["scrape"]
+
+
+def test_an_unknown_scrape_state_is_not_called_down():
+    payload, queries = _golden(_meridian_with_traffic, namespace="meridian")
+
+    assert payload["summary"].endswith("scrape_up=no data")
+    assert "note" not in payload["scrape"]
+    scrape = [q for q in queries if q.startswith("min(up{")]
+    assert len(scrape) == 3
+    for query in scrape:
+        assert 'namespace="meridian"' in query or "[.]meridian[.]svc" in query, query
+
+
+def test_an_empty_result_points_at_the_scrape_check():
+    assert 'up{job="<service>"} reads 0' in prom.NO_DATA_NOTE
+
+
 def test_more_than_one_series_is_said_in_the_summary():
     def answer(query):
         if query.startswith("histogram_quantile("):

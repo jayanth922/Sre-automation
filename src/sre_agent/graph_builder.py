@@ -26,6 +26,7 @@ from .agent_nodes import (
     retain_earlier_round,
 )
 from .agent_state import (
+    FAULT_MODE_CHOICE_RULE,
     FAULT_MODES,
     AgentState,
     ReflectorAnalysis,
@@ -1916,6 +1917,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     2. Formulate a primary hypothesis with the exact affected_service and a
        fault_mode taken verbatim from this closed vocabulary:
        {fault_mode_vocabulary}
+       {FAULT_MODE_CHOICE_RULE}.
        Leave either null when the evidence is insufficient; never invent a
        fault_mode outside that list
     3. Provide an ordered causal_chain AND a non-empty evidence list -- a

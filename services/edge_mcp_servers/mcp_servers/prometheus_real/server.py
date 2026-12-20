@@ -117,8 +117,9 @@ def _cap_vector_result(result: Any) -> Dict[str, Any]:
 NO_DATA_NOTE = (
     "NO DATA: no series matched this query. That is not a reading of zero and "
     "not evidence that the signal was normal: the metric or its labels may not "
-    "exist here (list_metric_names shows what does). Report this signal as not "
-    "measured."
+    "exist here (list_metric_names shows what does), or the service may have "
+    "stopped being scraped (up{job=\"<service>\"} reads 0). Report this signal "
+    "as not measured."
 )
 
 
@@ -174,6 +175,33 @@ def _saturation_candidates(
         ],
     }
 
+
+def _scrape_candidates(service: str, namespace: Optional[str]) -> List[str]:
+    """PromQL for whether the service's own metrics are still being collected.
+
+    A `rate(...[5m])` keeps answering for five minutes after scraping stops, so
+    a service whose exporter has died reads as healthy with falling traffic. On
+    2026-12-20 (incident 0e784c94) an investigation concluded from exactly that
+    that the service "is being scraped" while `up` had read 0 all along.
+    Prometheus writes `up` itself, so it carries the scrape job rather than the
+    application's `service` label; the namespace is found the same two ways as
+    for saturation.
+    """
+    job = f'job="{service}"'
+    if not namespace:
+        return [f"min(up{{{job}}})", f'min(up{{service="{service}"}})']
+    return [
+        f'min(up{{{job},namespace="{namespace}"}})',
+        f'min(up{{{job},instance=~"{service}[.]{namespace}[.]svc.*"}})',
+        f'min(up{{service="{service}",namespace="{namespace}"}})',
+    ]
+
+
+SCRAPE_DOWN_NOTE = (
+    "NOT BEING SCRAPED: at least one of this service's scrape targets is down. "
+    "A rate over 5m still covers the minutes before the scrape stopped, so the "
+    "readings here may be old; they do not show how the service is doing now."
+)
 
 SATURATION_MEASURED_NOTE = (
     "Raw usage, not a verdict: saturation means usage near a limit, so compare "
@@ -234,6 +262,11 @@ def _golden_signals_summary(results: Dict[str, Any]) -> str:
         )
     else:
         parts.append("saturation NOT MEASURED (no usage series under any query tried)")
+    scrape = results.get("scrape") or {}
+    parts.append(
+        f"scrape_up={_reading_text(scrape)}"
+        + (" NOT BEING SCRAPED, readings may be old" if "note" in scrape else "")
+    )
     return "; ".join(parts)
 
 
@@ -617,6 +650,8 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     own process metrics are tried. `saturation.measured` is false when no
     usage series exists at all, which means saturation is unknown, not normal.
     A signal whose query matched nothing carries `no_data: true`.
+    `scrape` is Prometheus's own `up` for the service: 0 means its metrics have
+    stopped arriving and the other readings may be minutes old.
 
     Args:
         service: Service name to query
@@ -698,17 +733,16 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
                 "error": str(e),
             }
 
-    saturation: Dict[str, Any] = {}
-    for reading, candidates in _saturation_candidates(
-        service, namespace, cpu_metric, memory_metric
-    ).items():
+    async def first_answer(reading: str, candidates: List[str]) -> Dict[str, Any]:
+        """The first candidate query that matches a series, or why none did."""
+        nonlocal first_sample
         tried: List[str] = []
         entry: Dict[str, Any] = {}
         for query in candidates:
             try:
                 result = await run(query)
             except Exception as e:
-                logger.warning(f"Failed to query saturation {reading}: {e}")
+                logger.warning(f"Failed to query {reading}: {e}")
                 entry = {"query": query, "error": str(e)}
                 continue
             if isinstance(result, list) and result:
@@ -721,7 +755,13 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
             entry = _mark_no_data(dict(entry), [])
         if tried:
             entry["tried_without_data"] = tried
-        saturation[reading] = entry
+        return entry
+
+    saturation: Dict[str, Any] = {}
+    for reading, candidates in _saturation_candidates(
+        service, namespace, cpu_metric, memory_metric
+    ).items():
+        saturation[reading] = await first_answer(f"saturation {reading}", candidates)
     measured = any(
         "value" in saturation.get(reading, {}) for reading in ("cpu_cores", "memory_bytes")
     )
@@ -730,6 +770,11 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         "note": SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE,
         **saturation,
     }
+
+    scrape = await first_answer("scrape", _scrape_candidates(service, namespace))
+    if _reading_text(scrape) == "0":
+        scrape["note"] = SCRAPE_DOWN_NOTE
+    results["scrape"] = scrape
 
     results["query_scope"] = _evaluation_stamp(
         first_sample,

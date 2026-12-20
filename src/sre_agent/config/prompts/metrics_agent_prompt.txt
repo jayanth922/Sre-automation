@@ -42,6 +42,11 @@ remaining on the affected service.
   query with no series. A result with `no_data`, or a golden-signals
   `saturation` block with `measured: false`, measured nothing: report that
   signal as not measured, never as normal.
+- A `rate(...[5m])` keeps answering for five minutes after a service stops
+  being scraped, so a series that still returns values does not show that its
+  metrics are arriving. `min(up{job="<exact service>"})` does: read it before
+  you say a service's metrics are present, missing, or falling, for callers of
+  the affected service too.
 - The alert payload's `alert rule` line is the condition that fired the alert.
   A runbook threshold is when to act, not when the alert fires: compare the
   measurements against the alert rule when you say what fired it.
