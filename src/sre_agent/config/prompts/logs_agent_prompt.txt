@@ -57,8 +57,10 @@ Use semantic keywords based on alert type:
 - If tools return "No data available", prominently state: "LOG DATA UNAVAILABLE"
 - A result marked `partial_result` holds only the newest lines: its oldest line
   is NOT the first error. Report "First error at" from `first_match_in_window`
-  and repeat its `first_match_note`; if that field is missing, the onset is
-  unknown
+  and repeat its `first_match_note`; if that field is missing or null, the
+  onset is unknown. It is the first line matching that call's own query and
+  pattern, so it dates an error only when those select the error: after a bare
+  `{...}` selector it is the first line of any kind
 
 ## TOOL UNAVAILABILITY HANDLING
 

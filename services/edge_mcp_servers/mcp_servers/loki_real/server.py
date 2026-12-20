@@ -98,10 +98,34 @@ def _iso_ns(ns: int) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S") + f".{rest // 1_000_000:03d}Z"
 
 
+# An onset is read off this field, so each way of having none says which it is.
+_METRIC_HAS_NO_FIRST_MATCH = {
+    "first_match_in_window": None,
+    "first_match_note": (
+        "UNKNOWN: this is a metric query, so its rows are samples and not log "
+        "lines. Query the lines themselves to learn when they began."
+    ),
+}
+
+
+def _filters_lines(logql: str) -> bool:
+    """Whether anything after the stream selector can drop a line. Every line
+    or label filter needs one of these signs; `| json` alone drops nothing."""
+    selector = _split_selector(logql)
+    pipeline = logql[logql.find(selector) + len(selector) :]
+    return any(sign in pipeline for sign in "=~<>")
+
+
 def _first_match(
-    logql: str, logs: list, limit_reached: bool, start_ns: int, end_ns: int
+    logql: str,
+    logs: list,
+    limit_reached: bool,
+    start_ns: int,
+    end_ns: int,
+    pattern_re: Optional[re.Pattern] = None,
 ) -> dict:
-    """When this query's first matching line in its window was logged.
+    """When this call's first matching line in its window was logged: matching
+    the query and, when the caller searches for a pattern, the pattern too.
 
     The answer is newest first, so once it stops at its limit its oldest line
     is only where the cut fell. Two rehearsals (2026-12-19) still reported that
@@ -109,23 +133,50 @@ def _first_match(
     the reader to run a second query; this runs it, so the onset arrives as a
     field instead of as an inference. A first match at the window's own start
     says nothing about onset either: the window may have opened mid-incident.
+
+    Two more took the first line of any kind for the first error, because the
+    pattern was not part of the search. It is now, and a call that filters
+    nothing says that its first line is just a line.
     """
     if not logs:
         return {}
-    if limit_reached:
-        first_ns = _one_line_time(logql, start_ns, end_ns, "forward")
-    else:
-        first_ns = min(int(entry["timestamp"]) for entry in logs)
     searched_from = _iso_ns(start_ns)
-    if first_ns is None:
+    in_hand = [
+        int(entry["timestamp"])
+        for entry in logs
+        if pattern_re is None or pattern_re.search(entry["message"])
+    ]
+    found = in_hand
+    if limit_reached:
+        lookup = logql
+        if pattern_re is not None:
+            # LogQL quotes a string as JSON does. (?i): the search ignores case.
+            lookup += " |~ " + json.dumps("(?i)" + pattern_re.pattern, ensure_ascii=False)
+        found = _line_times(lookup, start_ns, end_ns, "forward")
+        # Loki may refuse a pattern that Python accepts, or read it differently.
+        # A lookup that misses a line already in hand has not found the first.
+        if found is None or (in_hand and min(found, default=end_ns) > min(in_hand)):
+            return {
+                "first_match_in_window": None,
+                "searched_from": searched_from,
+                "first_match_note": (
+                    "UNKNOWN: the oldest-first lookup failed, so when matching "
+                    "lines began is not known. The oldest line shown is NOT the "
+                    "first."
+                ),
+            }
+    what = "line matched" + (
+        f" the pattern `{_clip(pattern_re.pattern)}`" if pattern_re is not None else ""
+    )
+    if not found:
         return {
             "first_match_in_window": None,
             "searched_from": searched_from,
             "first_match_note": (
-                "UNKNOWN: the oldest-first lookup failed, so when matching lines "
-                "began is not known. The oldest line shown is NOT the first."
+                f"NONE: no {what} from {searched_from} to {_iso_ns(end_ns)}."
             ),
         }
+    first_ns = min(found)
     first = _iso_ns(first_ns)
     if first_ns - start_ns <= _COVERAGE_SLACK_NS:
         note = (
@@ -135,8 +186,13 @@ def _first_match(
         )
     else:
         note = (
-            f"No line matched from {searched_from} until {first}: this is the "
+            f"No {what} from {searched_from} until {first}: this is the "
             "first matching line in the window."
+        )
+    if pattern_re is None and not _filters_lines(logql):
+        note += (
+            " The query filters nothing, so this is the first line of ANY kind, "
+            "NOT the first error."
         )
     return {
         "first_match_in_window": first,
@@ -211,9 +267,12 @@ _COVERAGE_LOOKBACK_NS = int(24 * 3600 * 1e9)
 _COVERAGE_SLACK_NS = int(60 * 1e9)
 
 
-def _one_line_time(selector: str, start_ns: int, end_ns: int, direction: str) -> Optional[int]:
+def _line_times(
+    selector: str, start_ns: int, end_ns: int, direction: str
+) -> Optional[list[int]]:
     """When one line matching `selector` was logged: the first in the range
-    going forward, the last going backward. None if there is none, or no answer."""
+    going forward, the last going backward. Empty if no line matches, None if
+    Loki gave no answer."""
     payload = _get_json(
         LOKI_QUERY_ENDPOINT,
         {
@@ -224,11 +283,18 @@ def _one_line_time(selector: str, start_ns: int, end_ns: int, direction: str) ->
             "direction": direction,
         },
     )
-    times = [
+    if not payload or payload.get("status") != "success":
+        return None
+    return [
         int(value[0])
-        for stream in ((payload or {}).get("data") or {}).get("result") or []
+        for stream in (payload.get("data") or {}).get("result") or []
         for value in stream.get("values") or []
     ]
+
+
+def _one_line_time(selector: str, start_ns: int, end_ns: int, direction: str) -> Optional[int]:
+    """`_line_times` for a caller to whom no line and no answer are the same."""
+    times = _line_times(selector, start_ns, end_ns, direction)
     return min(times) if times else None
 
 
@@ -442,9 +508,14 @@ def _parse_time(time_str: Optional[str]) -> int:
 
 
 def _fetch_logs(
-    logql: str, limit: int, start_time: Optional[str], end_time: Optional[str]
+    logql: str,
+    limit: int,
+    start_time: Optional[str],
+    end_time: Optional[str],
+    pattern_re: Optional[re.Pattern] = None,
 ) -> dict:
-    """Run one query and return every line it fetched, newest first, uncapped."""
+    """Run one query and return every line it fetched, newest first, uncapped.
+    `pattern_re` drops no line: it is what `first_match` looks for."""
     end_ns = _parse_time(end_time) if end_time else int(
         datetime.now(timezone.utc).timestamp() * 1e9
     )
@@ -468,9 +539,11 @@ def _fetch_logs(
 
     logs = []
     streams_matched = 0
+    is_metric = False
     if data.get("status") == "success" and "data" in data:
         result = data["data"].get("result", [])
         streams_matched = len(result)
+        is_metric = data["data"].get("resultType") == "matrix"
         for stream in result:
             for value in stream.get("values", []):
                 # value is [timestamp_ns, log_line]
@@ -489,14 +562,19 @@ def _fetch_logs(
     # is how trial 6's logs lane concluded the service was quiet from five
     # queries that could never have matched. Decide which case this is.
     kept = logs[:bounded_limit]
+    if is_metric:
+        # Its samples carry unix seconds: as nanoseconds they date to 1970.
+        first_match = dict(_METRIC_HAS_NO_FIRST_MATCH) if kept else {}
+    else:
+        first_match = _first_match(
+            logql, kept, len(kept) >= bounded_limit, start_ns, end_ns, pattern_re
+        )
     return {
         "logs": kept,
         "limit": bounded_limit,
         "streams_matched": streams_matched,
         "diagnosis": {} if logs else _diagnose_empty_result(logql, start_ns, end_ns),
-        "first_match": _first_match(
-            logql, kept, len(kept) >= bounded_limit, start_ns, end_ns
-        ),
+        "first_match": first_match,
     }
 
 
@@ -525,7 +603,7 @@ def query_logs(
         present when older matching lines were left out. `first_match_in_window`
         is when the first matching line in the window was logged, found by an
         oldest-first lookup when the result was cut: take an onset from it, never
-        from the oldest line shown.
+        from the oldest line shown, and only when the query selects the errors.
     """
     logger.info(f"Querying Loki: {logql}")
 
@@ -623,17 +701,19 @@ def analyze_log_patterns(
         pattern matched (its first group, if any) over every line analyzed;
         `sample_matches` is at most 10 of them. In `top_patterns`, `#` stands for
         an id or address. `partial_result` is present when older lines were left
-        out; `first_match_in_window` is when the first matching line in the
-        window was logged, whether or not the result was cut.
+        out; `first_match_in_window` is when the first line in the window that
+        matches both the query and the pattern was logged, whether or not the
+        result was cut.
     """
     logger.info(f"Analyzing log patterns: {logql}")
+    pattern_re = re.compile(pattern, re.IGNORECASE) if pattern else None
 
     # Count every fetched line. Going through query_logs counted what was left
     # after its response-size cap, which halves the list until it fits: in the
     # 2026-12-19 rehearsal five 1000-line queries came back as total_logs=250
     # with nothing to say so.
     try:
-        fetched = _fetch_logs(logql, limit, start_time or "1h", end_time)
+        fetched = _fetch_logs(logql, limit, start_time or "1h", end_time, pattern_re)
     except requests.exceptions.RequestException as e:
         logger.error(f"Loki API error: {e}")
         return json.dumps({"error": f"Loki query failed: {str(e)}"})
@@ -643,8 +723,7 @@ def analyze_log_patterns(
     # has one. Ten samples cannot show that a value is absent; this can.
     matched = []
     match_counts: Counter = Counter()
-    if pattern:
-        pattern_re = re.compile(pattern, re.IGNORECASE)
+    if pattern_re is not None:
         for log in logs:
             found = pattern_re.search(log["message"])
             if found:

@@ -8,6 +8,7 @@ payment_dependency_failure" from a sample that could not show that.
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,12 +61,14 @@ def _loki(*streams, honor_window=False, calls=None):
             if honor_window
             else (lambda ts: True)
         )
+        line_filter = re.search(r'\|~ ("(?:[^"\\]|\\.)*")$', params["query"])
+        wanted = re.compile(json.loads(line_filter.group(1)) if line_filter else "")
         newest = sorted(
             (
                 (ts, pod, line)
                 for pod, values in streams
                 for ts, line in values
-                if in_window(ts)
+                if in_window(ts) and wanted.search(line)
             ),
             reverse=params.get("direction", "backward") != "forward",
         )[: params["limit"]]
@@ -277,7 +280,7 @@ def test_a_first_match_at_the_window_start_is_not_called_an_onset():
 def test_a_failed_onset_lookup_says_unknown_rather_than_guess():
     start_s, end_s = _window(50)
     with _loki(("pod-a", _values(50, step=STEP_NS))), patch.object(
-        server, "_one_line_time", return_value=None
+        server, "_get_json", return_value=None
     ):
         payload = json.loads(
             server.query_logs(
@@ -287,6 +290,131 @@ def test_a_failed_onset_lookup_says_unknown_rather_than_guess():
 
     assert payload["first_match_in_window"] is None
     assert payload["first_match_note"].startswith("UNKNOWN")
+
+
+def _healthy_then_failing(healthy, failing):
+    """One line a second: `healthy` served orders, then `failing` failed ones."""
+    total = healthy + failing
+    return [
+        (
+            NEWEST_NS - index * STEP_NS,
+            _line(index) if index < failing else _line(index).replace(
+                "Payment failed", "Order served"
+            ).replace("reason=payment_gateway_timeout", "status=ok"),
+        )
+        for index in range(total)
+    ]
+
+
+def _analyze(values, pattern, limit, calls=None, start_s=None):
+    oldest_s = min(ts for ts, _ in values) // STEP_NS
+    with _loki(("pod-a", values), honor_window=True, calls=calls):
+        return json.loads(
+            server.analyze_log_patterns(
+                SELECTOR,
+                pattern=pattern,
+                limit=limit,
+                start_time=str(oldest_s - 5 if start_s is None else start_s),
+                end_time=str(NEWEST_NS // STEP_NS + 1),
+            )
+        )
+
+
+@pytest.mark.parametrize("limit", [20, 1000], ids=["cut", "complete"])
+def test_the_first_match_is_the_patterns_not_the_first_line_of_any_kind(limit):
+    """Rehearsals 5 and 7 (2026-12-19): a bare selector with a pattern answered
+    with the window's first line, a healthy one, and it was reported as onset."""
+    calls = []
+    payload = _analyze(
+        _healthy_then_failing(200, 50), r"reason=(\w+)", limit, calls=calls
+    )
+
+    onset = NEWEST_NS - 49 * STEP_NS
+    assert payload["first_match_in_window"] == server._iso_ns(onset)
+    assert r"reason=(\w+)" in payload["first_match_note"]
+    assert "No line matched" in payload["first_match_note"]
+    lookups = [c["query"] for c in calls if c.get("direction") == "forward"]
+    assert lookups == (
+        [SELECTOR + r' |~ "(?i)reason=(\\w+)"'] if limit == 20 else []
+    )
+
+
+@pytest.mark.parametrize("limit", [20, 1000], ids=["cut", "complete"])
+def test_a_pattern_nothing_matched_has_no_first_match(limit):
+    payload = _analyze(_healthy_then_failing(200, 50), "OOMKilled", limit)
+
+    assert payload["pattern_matches"] == 0
+    assert payload["first_match_in_window"] is None
+    assert payload["first_match_note"].startswith("NONE")
+    assert "OOMKilled" in payload["first_match_note"]
+
+
+def test_a_pattern_matching_only_older_lines_is_still_dated():
+    """None of the newest lines match, but an older one does: not NONE."""
+    values = [(ts + 0, line) for ts, line in _healthy_then_failing(200, 0)]
+    values[150] = (values[150][0], _line(150))
+    payload = _analyze(values, r"reason=(\w+)", 20)
+
+    assert payload["pattern_matches"] == 0
+    assert payload["first_match_in_window"] == server._iso_ns(values[150][0])
+
+
+def test_a_pattern_loki_cannot_run_is_unknown_not_none():
+    """Loki refuses a lookahead that Python accepts. That is no answer, and a
+    lookup that misses a line already in hand is not one either."""
+    values = _healthy_then_failing(200, 50)
+    for answer in (None, {"status": "success", "data": {"result": []}}):
+        with patch.object(server, "_get_json", return_value=answer):
+            payload = _analyze(values, r"reason=(?!card)(\w+)", 20)
+        assert payload["pattern_matches"] == 20
+        assert payload["first_match_in_window"] is None
+        assert payload["first_match_note"].startswith("UNKNOWN")
+
+
+@pytest.mark.parametrize("tool", ["query_logs", "analyze_log_patterns"])
+def test_an_unfiltered_query_says_its_first_line_is_no_error(tool):
+    start_s, end_s = _window(50)
+    for query, unfiltered in (
+        (SELECTOR, True),
+        (SELECTOR + " | json", True),
+        (SELECTOR + ' |~ "Payment failed"', False),
+    ):
+        with _loki(("pod-a", _values(50, step=STEP_NS)), honor_window=True):
+            payload = json.loads(
+                getattr(server, tool)(
+                    query, limit=20, start_time=str(start_s), end_time=str(end_s)
+                )
+            )
+        assert ("first line of ANY kind" in payload["first_match_note"]) is unfiltered
+
+
+def test_a_metric_query_has_no_first_matching_line():
+    """Its samples carry unix seconds. Read as nanoseconds they dated an onset
+    to 1970-01-01T00:00:01.797Z in rehearsal 7."""
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "status": "success",
+                "data": {
+                    "resultType": "matrix",
+                    "result": [
+                        {"metric": {}, "values": [[1797725717, "3"], [1797725777, "9"]]}
+                    ],
+                },
+            }
+
+    with patch.object(server.requests, "get", lambda *a, **k: Response()):
+        payload = json.loads(
+            server.query_logs(f"sum(count_over_time({SELECTOR}[1m]))")
+        )
+
+    assert payload["count"] == 2
+    assert payload["first_match_in_window"] is None
+    assert "metric query" in payload["first_match_note"]
 
 
 def test_iso_ns_keeps_milliseconds_without_float_drift():
