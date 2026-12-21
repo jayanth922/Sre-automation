@@ -518,7 +518,7 @@ def test_a_failed_connection_check_says_why():
 def test_a_password_can_be_changed_from_the_console():
     """POST /auth/password existed with no form calling it."""
     src = _TEAM_PAGE.read_text()
-    assert 'api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew })' in src
+    assert 'api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew }, { baseURL: "/" })' in src
     assert 'autoComplete="current-password"' in src
     assert 'aria-label="Confirm the new password"' in src
     assert 'id="account"' in src
@@ -530,3 +530,19 @@ def test_a_failed_org_load_is_shown_not_swallowed():
     src = _TEAM_PAGE.read_text()
     assert "setOrgErr(" in src
     assert "{orgErr && <ErrorNote>{orgErr}</ErrorNote>}" in src
+
+
+def test_auth_routes_are_not_called_under_the_api_v1_base():
+    """The auth router is mounted at /auth with no /api/v1 prefix, and the
+    shared client's base is /api/v1, so `api.post("/auth/x")` without its own
+    baseURL reaches /api/v1/auth/x and 404s. The change-password form shipped
+    that way in one commit: its string-pinning test passed regardless."""
+    runtime = (_ROOT / "src" / "sre_agent" / "agent_runtime.py").read_text()
+    assert "app.include_router(auth_router.router)\n" in runtime
+    calls = []
+    for path in [*(_DASH / "app").rglob("*.tsx"), *(_DASH / "components").rglob("*.tsx"), *(_DASH / "lib").rglob("*.ts*")]:
+        for m in re.finditer(r"\bapi\.(?:get|post|put|patch|delete)(?:<[^>]*>)?\(\s*[\"`]/auth/[^\n]*", path.read_text()):
+            calls.append((path.name, m.group(0)))
+    assert calls, "expected at least the change-password call"
+    bad = [c for c in calls if 'baseURL: "/"' not in c[1]]
+    assert not bad, bad

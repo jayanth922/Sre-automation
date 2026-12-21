@@ -133,7 +133,8 @@ export default function TeamPage() {
     setPwErr(null)
     setPwDone(false)
     try {
-      await api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew })
+      // The auth router is served at /auth, not under the client's /api/v1 base.
+      await api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew }, { baseURL: "/" })
       setPwCurrent("")
       setPwNew("")
       setPwConfirm("")
