@@ -2,7 +2,7 @@
 (src/sre_agent/api/v1/slos.py::_query_current_value)."""
 import pytest
 
-from sre_agent.api.v1.slos import _burn_rate, _query_current_value
+from sre_agent.api.v1.slos import _burn_rate, _query_current_value, _window_budget
 
 BASE = "http://prom.example:9090"
 
@@ -145,3 +145,138 @@ async def test_a_hundred_percent_target_has_no_budget_to_burn(monkeypatch):
     assert await _burn_rate(BASE, "vector(99)", 1.0, "1h") is None
     # And it costs no query to find that out.
     assert client.queries == []
+
+
+# ---------------------------------------------------------------------------
+# Budget across the window. It used to come from the current value alone, so a
+# five-minute spike read as a spent 30-day budget and then "recovered".
+# ---------------------------------------------------------------------------
+
+_SLI = "sum(rate(ok[5m])) / sum(rate(all[5m])) * 100"
+
+
+def _window_queries(days):
+    span = f"[{days}d:5m]"
+    return f"avg_over_time(({_SLI}){span})", f"count_over_time(({_SLI}){span})"
+
+
+@pytest.mark.asyncio
+async def test_the_budget_is_spent_by_the_window_average_not_the_current_value(monkeypatch):
+    """99.95% across 30 days against a 99.9% target is half the budget,
+    whatever the SLI reads this minute."""
+    avg_q, count_q = _window_queries(30)
+    client = _install_recording(
+        monkeypatch, {avg_q: _scalar(99.95), count_q: _scalar(30 * 288)}
+    )
+
+    consumed, coverage = await _window_budget(BASE, _SLI, 0.999, 30)
+
+    assert consumed == pytest.approx(50.0)
+    assert coverage == pytest.approx(100.0)
+    assert sorted(client.queries) == sorted([avg_q, count_q])
+
+
+@pytest.mark.asyncio
+async def test_a_short_history_is_reported_as_partial_coverage(monkeypatch):
+    """Three days of samples in a 30-day window: the budget is still the
+    average, but the response says it covers a tenth of the window."""
+    avg_q, count_q = _window_queries(30)
+    _install_recording(monkeypatch, {avg_q: _scalar(100.0), count_q: _scalar(3 * 288)})
+
+    consumed, coverage = await _window_budget(BASE, _SLI, 0.999, 30)
+
+    assert consumed == 0.0
+    assert coverage == pytest.approx(10.0)
+
+
+@pytest.mark.asyncio
+async def test_no_samples_is_no_budget_not_a_healthy_one(monkeypatch):
+    _install_recording(monkeypatch, {})
+
+    assert await _window_budget(BASE, _SLI, 0.999, 30) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_an_overspent_budget_is_reported_past_one_hundred(monkeypatch):
+    """The cap belongs to the response, which also carries is_breaching; the
+    measurement itself must be able to say "over"."""
+    avg_q, count_q = _window_queries(7)
+    _install_recording(monkeypatch, {avg_q: _scalar(99.0), count_q: _scalar(7 * 288)})
+
+    consumed, _ = await _window_budget(BASE, _SLI, 0.999, 7)
+
+    assert consumed == pytest.approx(1000.0)
+
+
+@pytest.mark.asyncio
+async def test_a_hundred_percent_target_has_no_window_budget(monkeypatch):
+    client = _install_recording(monkeypatch, {})
+
+    assert await _window_budget(BASE, _SLI, 1.0, 30) == (None, None)
+    assert client.queries == []
+
+
+def _slo_row():
+    import uuid
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=uuid.uuid4(), cluster_id=uuid.uuid4(), name="checkout", sli_metric=_SLI,
+        target=99.9, window_days=30, current_value=None,
+        error_budget_remaining=None, last_calculated=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cluster_without_prometheus_reports_unknown_not_healthy(monkeypatch):
+    """The status endpoint used to assume a 100% success rate when it had no
+    value, which the console drew as a full, healthy budget."""
+    from types import SimpleNamespace
+
+    from sre_agent.api.v1 import slos as slos_module
+
+    async def must_not_persist(*a, **kw):  # pragma: no cover - fails the test
+        raise AssertionError("nothing measured, nothing to persist")
+
+    monkeypatch.setattr(slos_module.crud, "update_slo_metrics", must_not_persist)
+    slo = _slo_row()
+    status = await slos_module.get_slo_status(
+        cluster_id=slo.cluster_id, slo_id=slo.id, user=None, db=None,
+        owned_slo=slo, owned_cluster=SimpleNamespace(prometheus_url=None),
+    )
+
+    assert status.current_value is None
+    assert status.budget_consumed_percent is None
+    assert status.is_breaching is None
+    assert status.window_coverage_percent is None
+
+
+@pytest.mark.asyncio
+async def test_the_status_endpoint_reports_the_window_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from sre_agent.api.v1 import slos as slos_module
+
+    saved = {}
+
+    async def persist(db, slo_id, current, remaining):
+        saved.update(current=current, remaining=remaining)
+
+    monkeypatch.setattr(slos_module.crud, "update_slo_metrics", persist)
+    avg_q, count_q = _window_queries(30)
+    # The SLI is failing right now (95%), but the window average is 99.95%:
+    # half the budget, not all of it.
+    _install_recording(
+        monkeypatch,
+        {_SLI: _scalar(95.0), avg_q: _scalar(99.95), count_q: _scalar(30 * 288)},
+    )
+    slo = _slo_row()
+    status = await slos_module.get_slo_status(
+        cluster_id=slo.cluster_id, slo_id=slo.id, user=None, db=None,
+        owned_slo=slo, owned_cluster=SimpleNamespace(prometheus_url=BASE),
+    )
+
+    assert status.current_value == 95.0
+    assert status.budget_consumed_percent == pytest.approx(50.0)
+    assert status.is_breaching is False
+    assert saved == {"current": 95.0, "remaining": pytest.approx(50.0)}

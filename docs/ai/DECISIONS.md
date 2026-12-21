@@ -2796,3 +2796,47 @@ credential and ran on every incident start and resolve.
 valid chain. A downgrade re-adds the columns empty; nothing is restored.
 
 **Rejected.** Leaving it in, disabled: dead code that holds a secret.
+
+## An SLO's error budget is measured over its window, and unmeasured is null (2026-12-21)
+
+**Decision.** `GET /slos/{id}/status` takes the budget from the SLI's
+average over the whole SLO window (`avg_over_time(sli[Nd:5m])`), with
+`window_coverage_percent` from the count of those steps.
+`budget_consumed_percent` and `is_breaching` are null when Prometheus has
+no data for the window or can't be reached. The console shows that as
+"Unknown", never a full budget. Values are persisted only when both the
+live value and the window budget were measured.
+
+**Reason.** The budget used to come from the instantaneous value, so a 5-minute
+spike drained it and a recovery refilled it. No data read as 100%
+remaining, which broke the rule that unknown is never shown as healthy.
+
+**Consequences.** Every status call runs two subqueries over the window,
+which can be costly for a 30-day SLO over a high-cardinality SLI. A recording
+rule is the fix if that bites. A partially covered window is labelled with
+its coverage, not extrapolated.
+
+**Rejected.** Extrapolating a short history to the full window: that
+overstates what was measured.
+
+## The console's NL query is built from the cluster's metrics profile (2026-12-21)
+
+**Decision.** `POST /clusters/{id}/nl-query` plans only from the resolved
+metrics profile (`nl_query.plan_for_profile`). Its intents are error rate,
+error count, latency, traffic and CPU/memory. Services are matched against
+the profile's live service list. An incomplete profile returns the
+result with an `error` naming the missing keys, and nothing is run. The Insights "continuous health" and "recent sweeps"
+sections are removed.
+
+**Reason.** The templates were hardcoded to the demo app's metric names, so
+on any other cluster they ran queries that could only return nothing. The
+health sections read `cluster_health` stream messages that nothing has
+published since the pull monitor was removed (2881989).
+
+**Consequences.** Questions outside the five intents are refused with a
+list of what can be asked. The agent's own `plan_and_generate` is
+unchanged.
+
+**Rejected.** Using the LLM to write PromQL in the console: a read-only page
+doesn't need a model call, and validating free-form PromQL is the harder
+problem.

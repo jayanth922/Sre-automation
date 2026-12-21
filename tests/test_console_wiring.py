@@ -259,6 +259,10 @@ def test_remediation_gate_status_vocabulary_matches_the_backend():
     assert 'g.status === "approved"' in page
 
 
+_OVERVIEW_PAGE = _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "page.tsx"
+_AUDIT_PAGE = _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "audit" / "page.tsx"
+_CONSOLE_LIB = _DASH / "lib" / "console.ts"
+
 _STREAM_REFRESH_ONLY = [
     ("slos", _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "slos" / "page.tsx"),
     (
@@ -331,25 +335,20 @@ def test_the_incident_page_refuses_another_cluster_s_incident():
     assert "This incident belongs to a different cluster." in src
 
 
-def test_a_cluster_page_never_shows_another_cluster_s_health():
-    """The insights stream is org-scoped; the page it feeds is not.
+def test_the_insights_page_reads_no_stream_payloads():
+    """The insights stream is org-scoped; the page it fed was not.
 
-    `/ws/insights` is filtered by `event_visible_to_org`, so it carries every
-    cluster the organization owns. This page used to take the newest snapshot
-    for *this* cluster `?? snapshots[0]` — and with no snapshot of its own it
-    rendered a sibling's services, error rates and p95s under this cluster's
-    heading. The filter has to be in the memo, so it applies to the sweep
-    feed below as well as the table.
+    The page drew health snapshots from it, and twice rendered a sibling
+    cluster's services under this cluster's heading before the filter was
+    pinned. The snapshots' publisher, the platform pull monitor, was then
+    removed, which left those sections waiting forever under a LIVE badge. The
+    page now has no stream at all. If one comes back it needs a cluster filter
+    and a test for it.
     """
     src = _INSIGHTS_PAGE.read_text()
-    assert 'p.kind === "cluster_health" && p.cluster_id === id' in src
-    assert "?? snapshots[0]" not in src, "the cross-cluster fallback is back"
-
-
-def test_the_insights_memo_recomputes_when_the_cluster_changes():
-    """A cluster-dependent memo with a stale dep list is the same bug again."""
-    src = _INSIGHTS_PAGE.read_text()
-    assert "}, [events, id])" in src
+    assert "useLiveStream(" not in src
+    assert ".payload" not in src
+    assert "cluster_health" not in src
 
 
 def test_incident_toasts_are_scoped_to_the_cluster_on_screen():
@@ -423,3 +422,81 @@ def test_the_delete_confirmation_does_not_claim_alerting_stops():
     """
     src = _SLOS_PAGE.read_text()
     assert "Alerting is unaffected." in src
+
+
+# ---------------------------------------------------------------------------
+# Frontend audit, 2026-12-21: the page must not state what it does not know.
+# ---------------------------------------------------------------------------
+
+
+def test_the_incident_page_does_not_claim_an_origin_it_cannot_know():
+    """The incident row has no record of whether an alert or a person opened
+    it, and a manual trigger is a person."""
+    src = _INCIDENT_PAGE.read_text()
+    assert "opened by telemetry" not in src
+    assert "not by hand" not in src
+
+
+def test_the_gate_line_does_not_claim_every_action_was_dry_run():
+    """Only autonomous actions are dry-run first; the act report's own summary
+    says how many were."""
+    src = _INCIDENT_PAGE.read_text()
+    assert "dry-run verified" not in src
+    assert "liveActReport?.summary ?? transcriptActReport?.summary" in src
+
+
+def test_a_budget_that_was_not_measured_is_never_drawn_as_full():
+    """A failed status request, or one with no data, used to read as 100%
+    remaining and Healthy on both the overview and the SLOs page."""
+    for page in (_OVERVIEW_PAGE, _SLOS_PAGE):
+        src = page.read_text()
+        assert "remaining: 100" not in src, page
+        assert "budgetView(null)" in src, page
+    lib = _CONSOLE_LIB.read_text()
+    assert 'note: "status unavailable"' in lib
+    assert 'note: "no data for this window"' in lib
+
+
+def test_a_failed_incident_fetch_is_not_rendered_as_all_clear():
+    src = _OVERVIEW_PAGE.read_text()
+    assert '"all clear"' not in src
+    assert "useState<Incident[] | null>(null)" in src
+    assert "failNote(failed.incidents, incidents !== null)" in src
+
+
+def test_the_audit_trail_shows_dates_reasons_and_incidents():
+    src = _AUDIT_PAGE.read_text()
+    assert "fmtDateTimeUTC(a.timestamp)" in src
+    assert "fmtTimeUTC(" not in src, "time alone is ambiguous across days"
+    assert "readDetails(a.details)" in src
+    assert "/incidents/${d.incidentId}" in src
+
+
+_RAIL = _DASH / "components" / "console" / "Rail.tsx"
+
+
+def test_the_rail_says_what_the_status_square_means():
+    """A red square with no words read as "cluster down" when it only meant
+    Alertmanager had not called lately."""
+    src = _RAIL.read_text()
+    assert "clusterSignal(cluster)" in src
+    lib = _CONSOLE_LIB.read_text()
+    assert "export function clusterSignal(" in lib
+    assert "last signal" in lib
+
+
+def test_a_second_cluster_can_be_connected():
+    """One cluster used to redirect straight into it, and the picker had no
+    connect button, so a second cluster could never be added."""
+    assert 'href="/?pick=1"' in _RAIL.read_text()
+    src = _HOME_PAGE.read_text()
+    assert 'has("pick")' in src
+    assert "pick === false && clusters && clusters.length === 1" in src
+    assert "Connect another cluster" in src
+
+
+def test_the_token_screen_gives_the_webhook_and_receiver():
+    src = _HOME_PAGE.read_text()
+    assert "/api/v1/alerts/webhook" in src
+    assert "credentials: ${token}" in src
+    assert "type: Bearer" in src

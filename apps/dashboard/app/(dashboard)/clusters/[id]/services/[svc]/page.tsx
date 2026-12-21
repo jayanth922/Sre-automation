@@ -7,7 +7,7 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { type ServiceHealth, type Incident, sev, statusBadge, timeAgo, elapsed, round } from "@/lib/console"
+import { type ServiceHealth, type Incident, apiErrorDetail, sev, statusBadge, timeAgo, elapsed, round } from "@/lib/console"
 
 export default function ServiceDetailPage() {
   const { id, svc } = useParams<{ id: string; svc: string }>()
@@ -15,7 +15,7 @@ export default function ServiceDetailPage() {
   const [service, setService] = useState<ServiceHealth | null>(null)
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState(0)
   const lastSeen = useRef(received)
 
@@ -26,9 +26,9 @@ export default function ServiceDetailPage() {
     ])
     if (s.status === "fulfilled") {
       setService(s.value.data.find((x) => x.name === svc) ?? null)
-      setErr(false)
+      setErr(null)
     } else {
-      setErr(true)
+      setErr(apiErrorDetail(s.reason, "the API may be unreachable."))
     }
     if (inc.status === "fulfilled") setIncidents(inc.value.data)
     setUpdatedAt(Date.now())
@@ -85,7 +85,7 @@ export default function ServiceDetailPage() {
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load metrics for “{svc}” — the API may be unreachable.</ErrorNote>
+        <ErrorNote>Couldn’t load metrics for “{svc}”: {err}</ErrorNote>
       ) : !service ? (
         <Empty>No Prometheus metrics for “{svc}”. It may not be scraped, or has no recent traffic.</Empty>
       ) : (

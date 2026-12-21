@@ -3,7 +3,7 @@ import re
 from typing import List, Any, Union
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import schemas, crud, models, database
@@ -315,7 +315,8 @@ async def set_cluster_lock(
 @router.get("/{cluster_id}/audit")
 async def get_cluster_audit_logs(
     cluster_id: uuid.UUID,
-    limit: int = 50,
+    # Bounded: the console pages through the trail rather than asking for all of it.
+    limit: int = Query(50, ge=1, le=500),
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
     owned_cluster: models.Cluster = Depends(get_owned_cluster),

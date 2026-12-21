@@ -24,6 +24,7 @@
 .sx-env{margin:14px 14px 6px;border:1px solid var(--rule2);background:var(--paper);padding:8px 10px;display:flex;align-items:center;gap:8px;cursor:pointer;border-radius:2px;transition:border-color .15s;text-align:left;width:calc(100% - 28px)}
 .sx-env:hover{border-color:var(--ink3)}
 .sx-env .sq{width:7px;height:7px;border-radius:1px;flex-shrink:0}
+.sx-envst{margin:-2px 14px 6px;padding:0 2px;font-size:9.5px;color:var(--ink3);line-height:1.35;overflow-wrap:anywhere}
 .sx-env b{font-family:var(--font-mono),monospace;font-weight:500;font-size:12px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sx-env i{font-style:normal;color:var(--ink3);font-size:10px}
 .sx-navsec{padding:16px 18px 4px}

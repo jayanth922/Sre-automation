@@ -6,6 +6,22 @@ import { api, useAuth } from "@/lib/auth-context"
 import { Spinner } from "@/components/console/ui"
 import { clusterStatusTone, type Cluster } from "@/lib/console"
 
+/** The receiver block for alertmanager.yml. The webhook authenticates the
+ *  cluster by this bearer token (POST /api/v1/alerts/webhook). */
+function alertmanagerReceiver(url: string, token: string): string {
+  return [
+    "receivers:",
+    "  - name: sentinel",
+    "    webhook_configs:",
+    `      - url: ${url}`,
+    "        send_resolved: true",
+    "        http_config:",
+    "          authorization:",
+    "            type: Bearer",
+    `            credentials: ${token}`,
+  ].join("\n")
+}
+
 export default function HomeGate() {
   const router = useRouter()
   const { user, logout } = useAuth()
@@ -16,6 +32,18 @@ export default function HomeGate() {
   const [createdId, setCreatedId] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [loadErr, setLoadErr] = useState(false)
+  // `/?pick=1` (the rail's cluster switcher) shows the picker even for a
+  // single cluster; otherwise one cluster redirects straight into it and
+  // there would be no way to reach the connect form for a second one.
+  // Read once on mount, from the URL, so the redirect waits for it.
+  const [pick, setPick] = useState<boolean | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [origin, setOrigin] = useState("")
+
+  useEffect(() => {
+    setPick(new URLSearchParams(window.location.search).has("pick"))
+    setOrigin(window.location.origin)
+  }, [])
 
   const load = useCallback(async () => {
     setClusters(null)
@@ -51,12 +79,16 @@ export default function HomeGate() {
     }
   }
 
-  // More than one cluster: pick list. Exactly one: jump straight into it.
+  // More than one cluster: pick list. Exactly one: jump straight into it,
+  // unless the picker was asked for.
   useEffect(() => {
-    if (clusters && clusters.length === 1) router.replace(`/clusters/${clusters[0].id}`)
-  }, [clusters, router])
+    if (pick === false && clusters && clusters.length === 1) router.replace(`/clusters/${clusters[0].id}`)
+  }, [clusters, pick, router])
 
-  if (clusters === null) {
+  // The one-cluster redirect is in flight: keep the spinner up rather than
+  // flash the connect form at someone who already has a cluster.
+  const redirecting = pick === false && clusters?.length === 1 && !loadErr
+  if (clusters === null || pick === null || redirecting) {
     return (
       <div style={{ minHeight: "100vh", background: "var(--paper)", display: "flex", alignItems: "center", justifyContent: "center" }} className="sx-app-font">
         <Spinner />
@@ -104,8 +136,8 @@ export default function HomeGate() {
     )
   }
 
-  // Cluster picker (2+ clusters)
-  if (clusters.length > 1) {
+  // Cluster picker (2+ clusters, or 1 when asked for)
+  if (!adding && (clusters.length > 1 || (pick && clusters.length === 1))) {
     return (
       <div style={shellStyle}>
         <div style={{ width: "100%", maxWidth: 560 }}>
@@ -124,6 +156,9 @@ export default function HomeGate() {
               <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>{c.status}</span>
             </button>
           ))}
+          <button className="sx-btn" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
+            + Connect another cluster
+          </button>
           <button onClick={logout} className="sx-back" style={{ marginTop: 16 }}>Sign out ({user?.email})</button>
         </div>
       </div>
@@ -137,6 +172,9 @@ export default function HomeGate() {
         <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
           <span className="tick" /> Sentinel
         </div>
+        {adding && !token && (
+          <button onClick={() => setAdding(false)} className="sx-back" style={{ marginTop: 10 }}>← Back to clusters</button>
+        )}
         <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Connect a cluster</h1>
         <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24, lineHeight: 1.6 }}>
           Give it a name to get a cluster token — Prometheus, Loki, GitHub, Slack, Notion and everything else are configured afterward, from the cluster&apos;s Settings page.
@@ -163,6 +201,15 @@ export default function HomeGate() {
               <div className="sx-mono" style={{ background: "var(--paper)", border: "1px solid var(--rule2)", padding: "10px 12px", borderRadius: 2, fontSize: 12, wordBreak: "break-all" }}>
                 {token}
               </div>
+            </div>
+            <div className="sx-card" style={{ marginTop: 14 }}>
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>Point Alertmanager here</div>
+              <p style={{ fontSize: 12.5, color: "var(--ink2)", margin: "0 0 10px", lineHeight: 1.6 }}>
+                Alerts reach Sentinel through this webhook, and each delivery is also the cluster&apos;s heartbeat. Add this receiver and route your alerts to it. Route an always-firing Watchdog alert here too: without one, a quiet cluster reads as offline.
+              </p>
+              <pre className="sx-mono" style={{ background: "var(--paper)", border: "1px solid var(--rule2)", padding: "10px 12px", borderRadius: 2, fontSize: 11.5, margin: 0, overflowX: "auto", whiteSpace: "pre" }}>
+                {alertmanagerReceiver(`${origin}/api/v1/alerts/webhook`, token)}
+              </pre>
             </div>
             <button className="sx-btn primary" style={{ maxWidth: 180, marginTop: 16 }} onClick={() => createdId && router.push(`/clusters/${createdId}/settings`)}>
               Open settings →

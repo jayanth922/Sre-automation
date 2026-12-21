@@ -15,6 +15,9 @@ import {
   type AuditEvent,
   type Analytics,
   type MetricsSnapshot,
+  type BudgetView,
+  budgetView,
+  apiErrorDetail,
   sev,
   statusBadge,
   timeAgo,
@@ -23,10 +26,8 @@ import {
   errCls,
 } from "@/lib/console"
 
-interface BudgetRow {
+interface BudgetRow extends BudgetView {
   slo: SLO
-  remaining: number
-  tone: "ok" | "warn" | "crit"
 }
 
 export default function OverviewPage() {
@@ -34,11 +35,16 @@ export default function OverviewPage() {
   const router = useRouter()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null)
-  const [metricsErr, setMetricsErr] = useState(false)
-  const [incidents, setIncidents] = useState<Incident[]>([])
-  const [services, setServices] = useState<ServiceHealth[]>([])
-  const [budgets, setBudgets] = useState<BudgetRow[]>([])
-  const [audit, setAudit] = useState<AuditEvent[]>([])
+  // The API's own reason when the metrics request failed, else null.
+  const [metricsErr, setMetricsErr] = useState<string | null>(null)
+  // null until the first successful load: an empty list is a claim ("no open
+  // incidents"), and a failed request has not earned it.
+  const [incidents, setIncidents] = useState<Incident[] | null>(null)
+  const [services, setServices] = useState<ServiceHealth[] | null>(null)
+  const [budgets, setBudgets] = useState<BudgetRow[] | null>(null)
+  const [audit, setAudit] = useState<AuditEvent[] | null>(null)
+  // Why each section's last refresh failed; absent when it succeeded.
+  const [failed, setFailed] = useState<Partial<Record<"incidents" | "services" | "slos" | "audit" | "analytics", string>>>({})
   const [analytics, setAnalytics] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -60,28 +66,37 @@ export default function OverviewPage() {
     if (m.status === "fulfilled") {
       const md = m.value.data
       setMetrics(md)
-      setMetricsErr(false)
+      setMetricsErr(null)
+      // A missing reading is a gap in the trend, not a zero.
+      const push = (series: number[], v: number | null) => (v === null ? series : [...series, v].slice(-30))
       setHist((h) => ({
-        errors: [...h.errors, md.errors ?? 0].slice(-30),
-        latency: [...h.latency, md.latency ?? 0].slice(-30),
-        cpu: [...h.cpu, md.cpu ?? 0].slice(-30),
+        errors: push(h.errors, md.errors),
+        latency: push(h.latency, md.latency),
+        cpu: push(h.cpu, md.cpu),
       }))
-    } else setMetricsErr(true)
+    } else setMetricsErr(apiErrorDetail(m.reason, "Could not read metrics from this cluster's Prometheus."))
     if (inc.status === "fulfilled") setIncidents(inc.value.data)
     if (svc.status === "fulfilled") setServices(svc.value.data)
     if (aud.status === "fulfilled") setAudit(aud.value.data)
     if (ana.status === "fulfilled") setAnalytics(ana.value.data)
+    const why = (r: PromiseSettledResult<unknown>, what: string) =>
+      r.status === "rejected" ? apiErrorDetail(r.reason, `Could not load ${what}.`) : undefined
+    setFailed({
+      incidents: why(inc, "incidents"),
+      services: why(svc, "service health"),
+      slos: why(slos, "SLOs"),
+      audit: why(aud, "recent changes"),
+      analytics: why(ana, "analytics"),
+    })
 
     if (slos.status === "fulfilled") {
       const rows = await Promise.all(
         slos.value.data.map(async (s) => {
           try {
             const { data } = await api.get<SLOStatus>(`/clusters/${id}/slos/${s.id}/status`)
-            const remaining = Math.max(0, Math.round(100 - data.budget_consumed_percent))
-            const tone: BudgetRow["tone"] = remaining < 15 ? "crit" : remaining < 40 ? "warn" : "ok"
-            return { slo: s, remaining, tone }
+            return { slo: s, ...budgetView(data) }
           } catch {
-            return { slo: s, remaining: 100, tone: "ok" as const }
+            return { slo: s, ...budgetView(null) }
           }
         }),
       )
@@ -110,7 +125,13 @@ export default function OverviewPage() {
     }
   }, [received, load])
 
-  const openIncidents = incidents.filter((i) => i.status !== "resolved")
+  const openIncidents = (incidents ?? []).filter((i) => i.status !== "resolved")
+  const failNote = (msg: string | undefined, hasData: boolean) =>
+    msg ? (
+      <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", marginBottom: 10, textAlign: "left" }}>
+        {hasData ? `Refresh failed — showing the last data loaded. ${msg}` : msg}
+      </div>
+    ) : null
   const freshness = useFreshness(updatedAt)
 
   const signal = (k: string, value: string, unit: string | null, detail: string, tone?: "alert" | "warn", series?: number[]) => (
@@ -130,14 +151,14 @@ export default function OverviewPage() {
   )
 
   return (
-    <ConsolePage title="Fleet overview" live={connected} updated={freshness}>
+    <ConsolePage title="Overview" live={connected} updated={freshness}>
       {loading ? (
         <Spinner />
       ) : (
         <>
           {metricsErr && (
             <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", marginBottom: 14, textAlign: "left" }}>
-              Prometheus is unreachable for this cluster — metrics below may be blank.{" "}
+              {metricsErr}{" "}
               <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Check connections →</Link>
             </div>
           )}
@@ -146,8 +167,8 @@ export default function OverviewPage() {
               "Error rate",
               metricsErr ? "—" : round(metrics?.errors ?? null, 2),
               metricsErr ? null : "%",
-              metricsErr ? "prometheus unreachable" : "5xx / total · 5m",
-              !metricsErr && (metrics?.errors ?? 0) >= 5 ? "alert" : (metrics?.errors ?? 0) >= 1 ? "warn" : undefined,
+              metricsErr ? "unavailable" : "5xx / total · 5m",
+              metricsErr ? undefined : (metrics?.errors ?? 0) >= 5 ? "alert" : (metrics?.errors ?? 0) >= 1 ? "warn" : undefined,
               hist.errors,
             )}
             {signal(
@@ -155,7 +176,7 @@ export default function OverviewPage() {
               metricsErr ? "—" : round(metrics?.latency ?? null, 0),
               metricsErr ? null : "ms",
               "request duration · 5m",
-              !metricsErr && (metrics?.latency ?? 0) >= 1000 ? "alert" : (metrics?.latency ?? 0) >= 500 ? "warn" : undefined,
+              metricsErr ? undefined : (metrics?.latency ?? 0) >= 1000 ? "alert" : (metrics?.latency ?? 0) >= 500 ? "warn" : undefined,
               hist.latency,
             )}
             {signal(
@@ -166,20 +187,25 @@ export default function OverviewPage() {
               !metricsErr && (metrics?.cpu ?? 0) >= 85 ? "alert" : undefined,
               hist.cpu,
             )}
-            {signal("Open incidents", String(openIncidents.length), null, openIncidents.length ? "needs attention" : "all clear", openIncidents.length ? "alert" : undefined)}
-            {signal("MTTR · all time", analytics ? String(analytics.stats.mttr_minutes) : "—", analytics ? "min" : null, analytics ? `${analytics.stats.resolution_rate_pct}% resolved` : "no data")}
+            {incidents === null
+              ? signal("Open incidents", "—", null, failed.incidents ? "could not load" : "loading")
+              : signal("Open incidents", String(openIncidents.length), null, openIncidents.length ? "needs attention" : "none open", openIncidents.length ? "alert" : undefined)}
+            {analytics && analytics.stats.resolved > 0
+              ? signal("MTTR · all time", String(analytics.stats.mttr_minutes), "min", `${analytics.stats.resolution_rate_pct}% resolved`)
+              : signal("MTTR · all time", "—", null, analytics ? "nothing resolved yet" : failed.analytics ? "could not load" : "no data")}
           </div>
 
           <SectionTitle
             title="Service health"
-            meta={`${services.length} service${services.length === 1 ? "" : "s"}`}
+            meta={services ? `${services.length} service${services.length === 1 ? "" : "s"}` : undefined}
             action={
               <Link href={`/clusters/${id}/services`} className="more">
                 All services →
               </Link>
             }
           />
-          {services.length === 0 ? (
+          {failNote(failed.services, services !== null)}
+          {services === null ? null : services.length === 0 ? (
             <Empty>
               No service metrics yet. Prometheus reports no service-labelled samples.{" "}
               <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Review connections &amp; metric names →</Link>
@@ -231,8 +257,9 @@ export default function OverviewPage() {
                   </Link>
                 }
               />
-              {openIncidents.length === 0 ? (
-                <Empty>No open incidents. Sentinel is watching the telemetry.</Empty>
+              {failNote(failed.incidents, incidents !== null)}
+              {incidents === null ? null : openIncidents.length === 0 ? (
+                <Empty>No open incidents.</Empty>
               ) : (
                 openIncidents.map((i) => {
                   const sv = sev(i.severity)
@@ -257,8 +284,9 @@ export default function OverviewPage() {
             </div>
 
             <div>
-              <SectionTitle title="Error budgets" meta="30-day" />
-              {budgets.length === 0 ? (
+              <SectionTitle title="Error budgets" meta="across each SLO's window" />
+              {failNote(failed.slos, budgets !== null)}
+              {budgets === null ? null : budgets.length === 0 ? (
                 <Empty>No SLOs defined yet.</Empty>
               ) : (
                 <div className="sx-bud">
@@ -266,12 +294,12 @@ export default function OverviewPage() {
                     <div className="row" key={b.slo.id}>
                       <div className="rt">
                         <span>{b.slo.name}</span>
-                        <span className="p" style={{ color: `var(--${b.tone})` }}>
-                          {b.remaining}%
+                        <span className="p" style={{ color: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }}>
+                          {b.remaining === null ? b.note : `${b.remaining}%`}
                         </span>
                       </div>
                       <div className="sx-track">
-                        <span style={{ width: `${b.remaining}%`, background: `var(--${b.tone})` }} />
+                        <span style={{ width: `${b.remaining ?? 0}%`, background: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }} />
                       </div>
                       <small>
                         target {b.slo.target}% · {b.slo.window_days}d window
@@ -282,7 +310,8 @@ export default function OverviewPage() {
               )}
 
               <SectionTitle title="Recent changes" meta="audit" />
-              {audit.length === 0 ? (
+              {failNote(failed.audit, audit !== null)}
+              {audit === null ? null : audit.length === 0 ? (
                 <Empty>No recent activity.</Empty>
               ) : (
                 <div className="sx-chg">

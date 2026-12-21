@@ -428,6 +428,9 @@ export default function IncidentConsolePage() {
   // transcript event stream.
   const actions: LiveResultItem[] = liveResults.length > 0 ? liveResults : normalizedTranscript
   const aggregateDecision = liveActReport?.aggregate_decision ?? transcriptActReport?.aggregate_decision
+  // The act report's own summary says how many actions were dry-run first; only
+  // autonomous actions are, so the page must not claim it for every decision.
+  const actSummary = liveActReport?.summary ?? transcriptActReport?.summary
   const verification = liveActReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
 
@@ -459,8 +462,9 @@ export default function IncidentConsolePage() {
 
           {inc.description && (
             <div className="sx-origin">
-              <b>Origin signal.</b> {inc.description.split("\n\n")[0]}
-              {" — opened by telemetry, not by hand."}
+              {/* The incident row does not record whether an alert or a person opened
+                  it, so the page says only what the description says. */}
+              <b>Origin.</b> {inc.description.split("\n\n")[0]}
             </div>
           )}
 
@@ -671,7 +675,8 @@ export default function IncidentConsolePage() {
               )}
               {aggregateDecision && (
                 <div className="sx-dry" style={{ textAlign: "left", marginTop: 8 }}>
-                  Gate decision: {aggregateDecision} · dry-run verified
+                  Gate decision: {aggregateDecision}
+                  {actSummary ? ` · ${actSummary}` : ""}
                 </div>
               )}
               {awaitingApproval && (

@@ -33,7 +33,9 @@ class UserBase(BaseModel):
     full_name: Optional[str] = None
 
 class UserCreate(UserBase):
-    password: str
+    # Same floor as InvitationAccept. The register form's minLength is only a
+    # browser hint; a direct POST skipped it.
+    password: str = Field(min_length=8)
     org_name: str  # Create a new organization with the user
 
 class UserResponse(UserBase):
@@ -59,7 +61,7 @@ class UserProfileResponse(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     current_password: str
-    new_password: str
+    new_password: str = Field(min_length=8)
 
 
 # ----------------------------------------------------------------------
@@ -342,12 +344,19 @@ class SLOResponse(BaseModel):
     last_calculated: Optional[datetime] = None
 
 class SLOStatusResponse(BaseModel):
-    """Enriched SLO status with burn rate."""
+    """An SLO's live status. Every measured field is null when Prometheus
+    could not answer for it: unknown is never reported as healthy."""
     slo: SLOResponse
-    budget_consumed_percent: float
+    # The SLI right now, as a percentage.
+    current_value: Optional[float] = None
+    # Share of the error budget spent across the SLO's window, capped at 100.
+    budget_consumed_percent: Optional[float] = None
+    # Share of the window Prometheus holds samples for. Under 100 means the
+    # budget is measured over less history than window_days says.
+    window_coverage_percent: Optional[float] = None
     burn_rate_1h: Optional[float] = None
     burn_rate_6h: Optional[float] = None
-    is_breaching: bool
+    is_breaching: Optional[bool] = None
 
 # ----------------------------------------------------------------------
 # Job Schemas

@@ -7,7 +7,7 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote, Sparkline, useFreshness } from "@/components/console/ui"
-import { type ServiceHealth, round, errCls } from "@/lib/console"
+import { type ServiceHealth, apiErrorDetail, round, errCls } from "@/lib/console"
 
 export default function ServicesPage() {
   const { id } = useParams<{ id: string }>()
@@ -15,7 +15,9 @@ export default function ServicesPage() {
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [services, setServices] = useState<ServiceHealth[]>([])
   const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState(false)
+  // The API names what is missing (no Prometheus URL, an incomplete metrics
+  // profile); a generic "unreachable" sent people to the wrong fix.
+  const [err, setErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
   // Rolling per-service error% history so each row shows a live trend.
   const [hist, setHist] = useState<Record<string, number[]>>({})
@@ -25,17 +27,17 @@ export default function ServicesPage() {
     try {
       const { data } = await api.get<ServiceHealth[]>(`/clusters/${id}/services`)
       setServices(data)
-      setErr(false)
+      setErr(null)
       setUpdatedAt(Date.now())
       setHist((h) => {
         const next: Record<string, number[]> = {}
         for (const s of data) {
-          next[s.name] = [...(h[s.name] ?? []), s.error_pct ?? 0].slice(-24)
+          next[s.name] = s.error_pct === null ? (h[s.name] ?? []) : [...(h[s.name] ?? []), s.error_pct].slice(-24)
         }
         return next
       })
-    } catch {
-      setErr(true)
+    } catch (e) {
+      setErr(apiErrorDetail(e, "Could not read per-service signals from this cluster's Prometheus."))
     } finally {
       setLoading(false)
     }
@@ -64,7 +66,7 @@ export default function ServicesPage() {
         <Spinner />
       ) : err ? (
         <ErrorNote>
-          Prometheus is unreachable for this cluster, so per-service signals aren’t available.{" "}
+          {err}{" "}
           <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Check this cluster’s connections →</Link>
         </ErrorNote>
       ) : services.length === 0 ? (

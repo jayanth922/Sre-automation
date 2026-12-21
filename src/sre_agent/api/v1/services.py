@@ -345,27 +345,67 @@ async def cluster_nl_query(
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
-    """Natural-language metric query. Translates the question to PromQL, verifies
-    it (allow-listed metrics/functions, bounded window — never arbitrary code),
-    then runs the *validated* query against this cluster's Prometheus."""
-    from sre_agent.nl_query import plan_and_generate
+    """Natural-language metric query, planned from this cluster's own metrics
+    profile. Translates the question to PromQL over the metric names the
+    profile states, verifies it (only those identifiers, bounded window, never
+    arbitrary code), then runs the *validated* query against this cluster's
+    Prometheus. A cluster without a complete profile gets a reason, not an
+    answer computed from some other application's metric names."""
+    from sre_agent.nl_query import plan_for_profile
 
     cluster = await _load_cluster(cluster_id, user, db)
     question = str((payload or {}).get("question", "")).strip()
     if not question:
         raise HTTPException(status_code=400, detail="question is required")
 
-    plan = plan_and_generate(question)
     result: Dict[str, Any] = {
         "question": question,
-        "promql": plan.promql,
-        "valid": plan.valid,
+        "promql": "",
+        "valid": False,
         "executed": False,
         "data": None,
-        "error": None if plan.valid else plan.reason,
+        "unit": None,
+        "service": None,
+        "error": None,
     }
-    if not plan.valid:
+    base = _prom_base(cluster)
+    if not base:
+        result["error"] = "No Prometheus endpoint configured for this cluster."
         return result
+    try:
+        cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
+    except mp.MetricsProfileNotConfigured as exc:
+        result["error"] = (
+            "This cluster's metrics profile is incomplete (missing "
+            f"{', '.join(exc.missing)}). Finish it in Settings → AI & metrics."
+        )
+        return result
+    except mp.MetricsProfileMalformed as exc:
+        result["error"] = f"This cluster's metrics profile is malformed: {exc}"
+        return result
+
+    async with httpx.AsyncClient(timeout=6.0) as client:
+        services = sorted(
+            await _query_by_label(client, base, mp.q_service_rps(cfg), cfg["service_label"])
+        )
+        plan = plan_for_profile(question, cfg, services)
+        result.update(
+            promql=plan.promql, valid=plan.valid, unit=plan.unit, service=plan.service
+        )
+        if not plan.valid:
+            result["error"] = plan.reason
+            return result
+        try:
+            resp = await client.get(f"{base}/api/v1/query", params={"query": plan.promql})
+            data = resp.json()
+            if data.get("status") == "success":
+                result["executed"] = True
+                result["data"] = data["data"]["result"]
+            else:
+                result["error"] = f"Prometheus rejected the query: {data.get('error') or 'no reason given'}"
+        except Exception as e:
+            result["error"] = f"Execution failed: {e}"
+    return result
 
     base = _prom_base(cluster)
     if not base:

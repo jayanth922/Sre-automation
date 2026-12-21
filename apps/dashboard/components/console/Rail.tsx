@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-import { clusterStatusTone, type Cluster } from "@/lib/console"
+import { clusterSignal, clusterStatusTone, type Cluster } from "@/lib/console"
 
 interface RailProps {
   cluster: Cluster
@@ -74,11 +74,16 @@ export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDeg
         </div>
       </div>
 
-      <Link href="/" className="sx-env" title="Switch cluster">
+      <Link
+        href="/?pick=1"
+        className="sx-env"
+        title={`Switch or connect a cluster. Status comes from the age of the last signal the platform received; Alertmanager only calls while an alert fires, so route an always-firing Watchdog alert here to keep it current.`}
+      >
         <span className="sq" style={{ background: clusterStatusTone(cluster.status) }} />
         <b>{cluster.name}</b>
         <i>▾</i>
       </Link>
+      <div className="sx-envst sx-mono">{clusterSignal(cluster)}</div>
 
       <div className="sx-navsec sx-sc">Monitor</div>
       <nav>{MONITOR.map(item)}</nav>
