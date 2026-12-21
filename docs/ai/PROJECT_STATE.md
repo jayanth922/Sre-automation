@@ -38,8 +38,10 @@ Rule: batch fixes, verify offline, then spend.
 - New artifact fields need a round-trip test.
 
 ## Completed or verified work
-- Stack pushed: `safe-rollback` (PR #61) → `spend-rails` → `frontend-audit`
-  → `dry-run` → `burn-rate-paging` → `ci-images` → `action-preconditions`.
+- Stack pushed: `spend-rails` → `frontend-audit` → `dry-run` →
+  `burn-rate-paging` → `ci-images` → `action-preconditions` (PR #62, now
+  → `master`, ready for review). PR #61 closed as superseded.
+- Jira removed (`2e4c8ce`, migration `d0e1f2a3b4c5`); Slack only.
 - Rehearsals 4–8 all VERIFIED_RECOVERED with comparable manifests; 8
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
 - **Earlier v3 dev trials:** `inventory_slow_queries`,
@@ -86,9 +88,10 @@ Rule: batch fixes, verify offline, then spend.
 - Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Full suite: 3649 passed, 6 skipped (`uv sync
+- Full suite: 3638 passed, 6 skipped (`uv sync
   --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
+- Dashboard `tsc --noEmit` and eslint pass.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
@@ -102,7 +105,7 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 Publish-ready (2026-12-21): results in `docs/ai/AI_RESULTS.md` and README;
-history scanned, no secrets. Owner's steps: PR #62 → `master` (merge is
-theirs; the release gate blocks by design: ≥80 paired trials), close #61
-(superseded), delete the Codespace when done. Optional paid: repeat dev
+history scanned, no secrets. Owner's steps: merge PR #62 into `master`
+(theirs; the release gate blocks by design: ≥80 paired trials), delete the
+Codespace when done. Optional paid: repeat dev
 batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.

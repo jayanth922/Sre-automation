@@ -2781,3 +2781,18 @@ earlier rule fixes. The run that exposed this keeps its FAIL.
 
 **Rejected.** Editing the holdout; re-scoring the run; and defining the two
 labels apart in the prompt, which needs the holdout's contents to do honestly.
+
+## Slack is the only incident channel; Jira is removed (2026-12-20)
+
+**Decision.** The Jira integration is gone: no client, no ticket API or panel,
+no open/resolve hooks, no per-cluster Jira credentials. Migration
+`d0e1f2a3b4c5` drops the five columns, the encrypted API token among them.
+
+**Reason.** The owner uses Slack only. An unused integration still stored a
+credential and ran on every incident start and resolve.
+
+**Consequences.** Deploying the migration deletes any saved Jira settings.
+`db94419c24dc`, which added the columns, stays so deployed databases keep a
+valid chain. A downgrade re-adds the columns empty; nothing is restored.
+
+**Rejected.** Leaving it in, disabled: dead code that holds a secret.
