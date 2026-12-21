@@ -150,6 +150,9 @@ export default function JobsPage() {
   }, [load])
 
   const active = jobs.some((j) => ACTIVE.has(j.status))
+  // Said "one still running" for any number of jobs, queued ones included.
+  const queued = jobs.filter((j) => j.status === "pending").length
+  const running = jobs.filter((j) => j.status === "running").length
 
   useEffect(() => {
     if (!active) return
@@ -220,7 +223,13 @@ export default function JobsPage() {
         <>
           <SectionTitle
             title="Durable jobs"
-            meta={`${jobs.length} recorded${active ? " · one still running" : ""}`}
+            meta={[
+              `${jobs.length} recorded`,
+              queued ? `${queued} queued` : "",
+              running ? `${running} running` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           />
           <table className="sx-tbl">
             <thead>
