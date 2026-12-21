@@ -14,9 +14,6 @@ export interface Cluster {
   k8s_api_server: string | null
   github_repo: string | null
   notion_database_id: string | null
-  jira_url: string | null
-  jira_email: string | null
-  jira_project_key: string | null
   metrics_config: string | null
   namespace: string | null
   llm_provider: string | null
@@ -59,7 +56,6 @@ export interface Incident {
   summary: string | null
   created_at: string
   resolved_at: string | null
-  jira_issue_key: string | null
 }
 
 export interface TimelineEvent {

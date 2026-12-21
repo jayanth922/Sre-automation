@@ -792,8 +792,7 @@ async def acknowledge_incident_resolution(
     """CAS an incident's status PENDING_ACKNOWLEDGMENT -> RESOLVED once a
     human confirms a verified fix actually worked, and fire the same
     side effects the old auto-resolve path used to fire inline (closing the
-    war room, publishing the "resolved" lifecycle event, transitioning any
-    linked Jira issue). Shared by the dashboard's resolve action and Slack's
+    war room and publishing the "resolved" lifecycle event). Shared by the dashboard's resolve action and Slack's
     "acknowledge" command (src/sre_agent/war_room.py) so neither surface can
     race the other into a double resolution.
 
@@ -1181,16 +1180,6 @@ async def _finalize_resolution_integrations(
             "Could not publish resolved lifecycle for %s: %s",
             incident_id,
             publish_err,
-        )
-    try:
-        from .integrations.jira import transition_jira_issue
-
-        await transition_jira_issue(
-            incident_id, str(cluster_id), str(models.IncidentStatus.RESOLVED)
-        )
-    except Exception as jira_err:
-        logger.warning(
-            "Could not transition Jira issue for %s: %s", incident_id, jira_err
         )
 
 

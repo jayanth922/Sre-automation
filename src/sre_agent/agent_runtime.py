@@ -340,10 +340,6 @@ app.include_router(services_router.router, prefix="/api/v1")
 from sre_agent.api.v1 import runbooks as runbooks_router
 app.include_router(runbooks_router.router, prefix="/api/v1")
 
-# Jira Tickets Router (manual create/link/status for an incident's ticket)
-from sre_agent.api.v1 import tickets as jira_tickets_router
-app.include_router(jira_tickets_router.router, prefix="/api/v1")
-
 # Recommendations Router
 from sre_agent.api.v1 import recommendations as recommendations_router
 app.include_router(recommendations_router.router, prefix="/api/v1")
@@ -1493,7 +1489,7 @@ async def _run_graph_impl(
     # event nobody reads would be the same silence this guard exists to stop.
     # Only `_AUTOMATIC_INVESTIGATION_TRIGGERS` are refused.
     #
-    # Placed above the war-room, Jira and lifecycle publishes on purpose: a
+    # Placed above the war-room and lifecycle publishes on purpose: a
     # run that will not happen should not announce itself first.
     async with database.AsyncSessionLocal() as db:
         existing_incident = await db.get(models.Incident, incident_id)
@@ -1567,16 +1563,6 @@ async def _run_graph_impl(
         asyncio.create_task(maybe_open_war_room(session_id, str(cluster_id), alert_name))
     except Exception as war_err:
         logger.debug(f"war-room start skipped: {war_err}")
-
-    # Open a Jira issue for this incident (no-op unless the owning cluster
-    # has Jira configured). Fire-and-forget; never blocks the investigation.
-    try:
-        from sre_agent.integrations.jira import maybe_create_jira_issue
-        asyncio.create_task(
-            maybe_create_jira_issue(session_id, str(cluster_id), alert_name, alert_name, alert_severity)
-        )
-    except Exception as jira_err:
-        logger.debug(f"jira start skipped: {jira_err}")
 
     # Durable lifecycle publish so multi-replica dashboards/Slack resume from
     # the shared bus rather than process-local memory.
@@ -2241,7 +2227,7 @@ async def _run_graph_impl(
             # The incident was committed just above, so the investigation's
             # findings are kept; what is refused is only the claim on the job
             # row. Returning normally would additionally let a run that lost
-            # its lease announce this resolution to Jira, Slack and the event
+            # its lease announce this resolution to Slack and the event
             # bus below while the worker that now owns the incident is still
             # working on it.
             from .durable_jobs import DurableJobError
@@ -2256,34 +2242,6 @@ async def _run_graph_impl(
             raise DurableJobError(
                 f"job {job_id} was reclaimed or cancelled before it finished"
             )
-
-        # Transition the incident's linked Jira issue (no-op unless Jira is
-        # configured and an issue was created at open time). On resolve,
-        # attach the deterministically-generated postmortem as a comment.
-        try:
-            from sre_agent.integrations.jira import transition_jira_issue
-
-            jira_comment = None
-            if effective_status == IncidentStatus.RESOLVED:
-                try:
-                    from sre_agent.runbook_generator import generate_runbook_markdown, input_from_act
-
-                    jira_comment = generate_runbook_markdown(
-                        input_from_act(current_execution_state, act_report)
-                    )
-                except Exception as postmortem_err:
-                    logger.debug(f"jira: postmortem generation skipped: {postmortem_err}")
-            if not resolution_already_recorded:
-                asyncio.create_task(
-                    transition_jira_issue(
-                        session_id,
-                        str(cluster_id),
-                        effective_status.value,
-                        jira_comment,
-                    )
-                )
-        except Exception as jira_err:
-            logger.debug(f"jira transition skipped: {jira_err}")
 
         try:
             from .live_events import publish_lifecycle_event

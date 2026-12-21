@@ -179,18 +179,12 @@ async def test_every_resolve_path_stops_the_investigation_first(monkeypatch):
     async def fake_publish(*_a, **_kw):
         order.append("publish")
 
-    async def fake_jira(*_a, **_kw):
-        order.append("jira")
-
     monkeypatch.setattr(job_store, "cancel_incident_investigations", fake_cancel)
     monkeypatch.setattr(
         "sre_agent.war_room_service.close_war_room", fake_close, raising=False
     )
     monkeypatch.setattr(
         "sre_agent.live_events.publish_lifecycle_event", fake_publish, raising=False
-    )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue", fake_jira, raising=False
     )
 
     class _Incident:
@@ -202,7 +196,7 @@ async def test_every_resolve_path_stops_the_investigation_first(monkeypatch):
         _Incident(), str(uuid.uuid4()), str(uuid.uuid4())
     )
 
-    assert order == ["cancel", "war_room", "publish", "jira"]
+    assert order == ["cancel", "war_room", "publish"]
 
 
 @pytest.mark.asyncio
@@ -251,9 +245,6 @@ async def test_the_thread_is_told_only_when_work_was_actually_stopped(
     )
     monkeypatch.setattr(
         "sre_agent.live_events.publish_lifecycle_event", noop, raising=False
-    )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue", noop, raising=False
     )
 
     class _Incident:
@@ -312,9 +303,6 @@ async def test_an_undelivered_stop_notice_is_an_error_only_when_a_thread_exists(
     )
     monkeypatch.setattr("sre_agent.war_room_service.close_war_room", noop, raising=False)
     monkeypatch.setattr("sre_agent.live_events.publish_lifecycle_event", noop, raising=False)
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue", noop, raising=False
-    )
 
     class _Incident:
         id = uuid.uuid4()
@@ -375,9 +363,6 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
     async def fake_publish(*_a, **_kw):
         order.append("publish")
 
-    async def fake_jira(*_a, **_kw):
-        order.append("jira")
-
     monkeypatch.setattr(job_store, "cancel_incident_investigations", must_not_cancel)
     monkeypatch.setattr(
         approval_flow, "retire_pending_remediation_approvals", fake_retire
@@ -398,11 +383,6 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
         fake_publish,
         raising=False,
     )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue",
-        fake_jira,
-        raising=False,
-    )
 
     class _ExternalIncident:
         id = uuid.uuid4()
@@ -413,7 +393,7 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
         _ExternalIncident(), str(uuid.uuid4()), str(uuid.uuid4())
     )
 
-    assert order == ["retire", "signal", "post", "war_room", "publish", "jira"]
+    assert order == ["retire", "signal", "post", "war_room", "publish"]
     assert len(posts) == 1
     assert "investigation will finish" in posts[0]
     assert "approvals were withdrawn" in posts[0]
@@ -955,7 +935,6 @@ def _resolution_harness(monkeypatch, *, cancelled_jobs=0):
     for target in (
         "sre_agent.war_room_service.close_war_room",
         "sre_agent.live_events.publish_lifecycle_event",
-        "sre_agent.integrations.jira.transition_jira_issue",
     ):
         monkeypatch.setattr(target, noop, raising=False)
     return events

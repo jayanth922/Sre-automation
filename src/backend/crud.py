@@ -240,10 +240,6 @@ async def create_cluster(
         github_repo=cluster.github_repo,
         notion_api_key=cluster.notion_api_key,
         notion_database_id=cluster.notion_database_id,
-        jira_url=cluster.jira_url,
-        jira_email=cluster.jira_email,
-        jira_api_token=cluster.jira_api_token,
-        jira_project_key=cluster.jira_project_key,
         metrics_config=(
             _json.dumps(cluster.metrics_config) if cluster.metrics_config else None
         ),
@@ -286,7 +282,6 @@ async def update_cluster(
         "k8s_token",
         "github_token",
         "notion_api_key",
-        "jira_api_token",
         "llm_api_key",
     }
     for field in (
@@ -299,10 +294,6 @@ async def update_cluster(
         "github_repo",
         "notion_api_key",
         "notion_database_id",
-        "jira_url",
-        "jira_email",
-        "jira_api_token",
-        "jira_project_key",
         "llm_router_enabled",
     ):
         if field in data and data[field] is not None:
@@ -624,14 +615,6 @@ async def get_incident_by_id(db: AsyncSession, incident_id: uuid.UUID):
     return result.scalars().first()
 
 
-async def set_incident_jira_key(db: AsyncSession, incident_id: uuid.UUID, issue_key: str) -> None:
-    await db.execute(
-        models.Incident.__table__
-        .update()
-        .where(models.Incident.id == incident_id)
-        .values(jira_issue_key=issue_key)
-    )
-    await db.commit()
 
 
 def _serialize_timeline_payload(payload: Any) -> Optional[str]:

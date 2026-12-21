@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """A mounted router with no caller is a feature nobody can reach.
 
-The jobs and tickets routers were both mounted, both authenticated, and both
-invisible: nothing in the dashboard ever called them. Neither the type check
-nor the production build can notice that, because an unreferenced endpoint is
-not a type error. These tests pin the call sites instead.
+The jobs router was mounted, authenticated and invisible: nothing in the
+dashboard ever called it. Neither the type check nor the production build can
+notice that, because an unreferenced endpoint is not a type error. These tests pin the call sites instead.
 """
 
 import re
@@ -170,12 +169,6 @@ def test_the_jobs_page_is_in_the_rail():
     assert '{ n: "11", label: "Settings", seg: "settings" }' in rail
 
 
-def test_the_incident_page_reaches_both_ticket_endpoints():
-    page = _INCIDENT_PAGE.read_text()
-    assert "api.get<Ticket>(`/clusters/${id}/incidents/${incidentId}/ticket`)" in page
-    assert "api.post(`/clusters/${id}/incidents/${incidentId}/ticket`" in page
-
-
 def test_console_incident_status_vocabulary_matches_the_backend():
     """A new durable status must not silently render as a critical "Open" row."""
     from backend.models import IncidentStatus
@@ -215,17 +208,6 @@ def test_remediation_gate_status_vocabulary_matches_the_backend():
     assert frontend_statuses == {status.value for status in ApprovalStatus}
     assert 'gates.filter((g) => g.status === "pending")' in page
     assert 'g.status === "approved"' in page
-
-
-def test_the_ticket_panel_refetches_after_creating():
-    """POST /ticket answers with the issue key alone.
-
-    The browse URL is assembled by the GET from the cluster's Jira base, so a
-    panel that trusted the POST response would render a bare key with no link.
-    """
-    page = _INCIDENT_PAGE.read_text()
-    create = page.split("const createTicket")[1].split("useEffect")[0]
-    assert "await loadTicket()" in create
 
 
 _STREAM_REFRESH_ONLY = [
@@ -291,9 +273,9 @@ def test_the_incident_page_refuses_another_cluster_s_incident():
     """`get_owned_incident` joins on org, not cluster.
 
     So /clusters/<A>/incidents/<B's incident> loads B's transcript and renders
-    it under A's breadcrumb. Only the ticket call is cluster-scoped, so it
-    fails on its own while the rest of the page looks correct. The page has the
-    cluster on the incident it just fetched; it has to check it.
+    it under A's breadcrumb. No call on the page is cluster-scoped, so nothing
+    fails and the page looks correct. The page has the cluster on the incident
+    it just fetched; it has to check it.
     """
     src = _INCIDENT_PAGE.read_text()
     assert "if (tx.incident.cluster_id !== id) {" in src

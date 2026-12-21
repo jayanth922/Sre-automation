@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Materialise the three secrets that cannot live in the settings database.
 
-Everything a user configures — provider keys, Slack, Notion, Jira, cluster
+Everything a user configures — provider keys, Slack, Notion, cluster
 endpoints — belongs in the dashboard's Settings, encrypted at rest. Three
 values cannot. ``CREDENTIAL_ENCRYPTION_KEY`` is what decrypts that store,
 ``SECRET_KEY`` signs the session tokens you need in order to reach the settings
