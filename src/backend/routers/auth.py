@@ -242,4 +242,9 @@ async def reset_password(
     )
     await db.commit()
     await _issue_refresh(db, response, user, family_id=uuid.uuid4())
-    return {"message": "Password updated. Every other session has been signed out."}
+    # Other sessions lose their refresh tokens now; an access token they already
+    # hold is not bound to a session and lives out its ACCESS_TOKEN_EXPIRE_MINUTES.
+    return {
+        "message": "Password updated. Every other session is signed out at its next refresh, "
+        f"within {auth.ACCESS_TOKEN_EXPIRE_MINUTES} minutes at most."
+    }

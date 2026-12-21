@@ -89,6 +89,11 @@ def test_a_change_revokes_every_session_and_keeps_this_browser_signed_in():
     events = [o for o in out.db.added if isinstance(o, models.AuditEvent)]
     assert [e.action_type for e in events] == ["USER_PASSWORD_CHANGED"]
     assert events[0].organization_id == out.user.org_id
+    # Access tokens are not bound to a session, so the others end at their next
+    # refresh: the message says so, with the configured lifetime, not "at once".
+    message = out.response.json()["message"]
+    assert "next refresh" in message
+    assert f"within {backend_auth.ACCESS_TOKEN_EXPIRE_MINUTES} minutes" in message
 
 
 def test_a_wrong_current_password_changes_nothing():

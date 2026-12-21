@@ -40,10 +40,11 @@ Rule: batch fixes, verify offline, then spend.
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
 - PRs #63 (Remove-cluster, removal-500 fix) and #64 (the 19-page audit,
   `docs/ai/FRONTEND_AUDIT.md`, and its fixes) merged: master `68d4b4d`.
-- Branch `frontend-audit-batch2` (worktree `safe-rollback`, verified
-  offline): Connections rows for Kubernetes writes and the LLM key (via
-  executor SSARs and a free `/v1/models` call), failure reasons, the
-  change-password form, and invitation list/revoke. Not yet clicked through.
+- Branch `frontend-audit-batch2` (worktree `safe-rollback`): Connections
+  rows for Kubernetes writes and the LLM key (executor SSARs, a free
+  `/v1/models` call), failure reasons, change-password, invitation
+  list/revoke. Clicked through at CI release `9727591`: all pass, $0.
+  A later copy fix is tested only.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
@@ -52,14 +53,14 @@ Rule: batch fixes, verify offline, then spend.
   - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
   whenever work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs master `68d4b4d` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `9727591` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
   views are fixed (master `68d4b4d`). Open half-built items are
   listed in FRONTEND_AUDIT.md; batch 2 (Connections, password,
-  invitations) waits for its Codespace click-through. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
+  invitations) passed its click-through and waits for its PR. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
 - With learning on, each run teaches the agent: back up and clear its
   learned items, with approval, after each run. None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -92,15 +93,14 @@ Rule: batch fixes, verify offline, then spend.
 - No paid run without pricing and approval. ≈$53.81 spent; 2026-12-21 used $8.79 of $20.
 - The ApprovalRequest row has no harness marker.
 - Refresh model prices by 2027-01-17.
-- Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
+- Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - A local-image deploy is not recorded: if it migrates the DB, boot then
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Click through `frontend-audit-batch2` on the Codespace (with approval).
-Push, let CI build a release, then `cs_sync_deploy.sh <sha>`: the executor
-image changed. Check Settings → Connections (both new rows), change a password
-and confirm another session is signed out, and invite then revoke. Then the PR.
+Push the copy fix; open the batch-2 PR (sign-off). After merge,
+deploy master's CI release so the Codespace leaves the branch checkout. Then
+FRONTEND_AUDIT.md open item 2: end other sessions at once on a password change.
 Optional paid: repeat dev
 batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.

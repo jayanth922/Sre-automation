@@ -77,7 +77,8 @@ export default function TeamPage() {
   const [pwConfirm, setPwConfirm] = useState("")
   const [pwSaving, setPwSaving] = useState(false)
   const [pwErr, setPwErr] = useState<string | null>(null)
-  const [pwDone, setPwDone] = useState(false)
+  // The server says how soon other sessions end: it knows the token lifetime.
+  const [pwDone, setPwDone] = useState<string | null>(null)
 
   const orgId = user?.org_id ?? ""
   const inviteLink = invite
@@ -131,14 +132,18 @@ export default function TeamPage() {
   const changePassword = async () => {
     setPwSaving(true)
     setPwErr(null)
-    setPwDone(false)
+    setPwDone(null)
     try {
       // The auth router is served at /auth, not under the client's /api/v1 base.
-      await api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew }, { baseURL: "/" })
+      const res = await api.post<{ message: string }>(
+        "/auth/password",
+        { current_password: pwCurrent, new_password: pwNew },
+        { baseURL: "/" },
+      )
       setPwCurrent("")
       setPwNew("")
       setPwConfirm("")
-      setPwDone(true)
+      setPwDone(`${res.data.message} This session stays signed in.`)
     } catch (e) {
       setPwErr(errorDetail(e, "Could not change your password."))
     } finally {
@@ -288,9 +293,8 @@ export default function TeamPage() {
         </form>
         <div className="sx-mono" style={{ fontSize: 11, color: pwDone ? "var(--ok)" : "var(--ink3)", marginBottom: 18 }}>
           {pwProblem ??
-            (pwDone
-              ? "Password changed. Every other session was signed out; this one stays signed in."
-              : "Changing it signs out every other session you have.")}
+            pwDone ??
+            "Changing it signs out your other sessions, each at its next refresh."}
         </div>
         {pwErr && <ErrorNote>{pwErr}</ErrorNote>}
 
