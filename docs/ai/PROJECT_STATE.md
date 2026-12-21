@@ -107,4 +107,5 @@ tested, **not pushed or live**. Each step needs approval:
 2. meridian-shop: promtail collects no payment-service logs; checkout needs a
    ~1Gi limit for the two `blocked_reason` leak scenarios.
 3. Open decision: severity for a leak with no failed requests.
-4. Then price the train split or a repeat dev batch (n>1 per scenario).
+4. Repeat dev batch priced: n=3 each on `3e216fc`, 15 trials, 2 days,
+   ≈$23.
