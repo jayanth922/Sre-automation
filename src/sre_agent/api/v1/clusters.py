@@ -224,8 +224,26 @@ async def delete_cluster(
     db: AsyncSession = Depends(database.get_db),
     owned_cluster: models.Cluster = Depends(get_owned_cluster),
 ):
-    """Delete a cluster. Admin only."""
+    """Delete a cluster and everything recorded under it. Admin only.
+
+    The delete cascades to the cluster's incidents, jobs, SLOs and audit
+    events. It is refused while work is in flight, because a running
+    investigation or remediation would go on writing to rows that are gone."""
     await require_admin(user)
+    incidents, jobs = await crud.count_active_work(db, cluster_id)
+    if incidents or jobs:
+        busy = []
+        if incidents:
+            busy.append(
+                f"{incidents} incident{'s' if incidents != 1 else ''} still being "
+                "investigated, awaiting approval or remediated"
+            )
+        if jobs:
+            busy.append(f"{jobs} investigation job{'s' if jobs != 1 else ''} queued or running")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Not removed: {' and '.join(busy)}. Try again once that work has finished.",
+        )
     success = await crud.delete_cluster(db, cluster_id, user.org_id)
     if not success:
         raise HTTPException(status_code=404, detail="Cluster not found")

@@ -51,13 +51,27 @@ let accessToken: string | null = null
 
 export const api = axios.create({ baseURL: "/api/v1", withCredentials: true })
 
-api.interceptors.request.use((config) => {
+api.interceptors.request.use(async (config) => {
+  // Every page load starts with no access token. React runs a page's effects
+  // before the AuthProvider's, so without this the page's first requests go
+  // out bare, 401, and are sent again after the refresh: twice the traffic
+  // and a console full of errors on every load.
+  await restoreSession()
   if (accessToken) {
     config.headers = config.headers ?? {}
     config.headers["Authorization"] = `Bearer ${accessToken}`
   }
   return config
 })
+
+// Mints the load's first access token from the refresh cookie, once. Every
+// caller before it settles waits on the same request.
+let sessionRestored = false
+async function restoreSession(): Promise<void> {
+  if (sessionRestored || accessToken) return
+  await refreshAccessToken()
+  sessionRestored = true
+}
 
 // Single-flight refresh so concurrent 401s don't stampede /auth/refresh.
 let refreshPromise: Promise<string | null> | null = null
@@ -120,8 +134,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     // Bootstrap: the access token is in memory only, so on every load we try to
     // mint one from the refresh cookie. Failure just means "not logged in".
-    void refreshAccessToken().then((t) => {
-      if (t) setUser(decodeJwt(t))
+    // Shared with the request interceptor, so the load refreshes once.
+    void restoreSession().then(() => {
+      if (accessToken) setUser(decodeJwt(accessToken))
     })
   }, [router])
 

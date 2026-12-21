@@ -6,6 +6,7 @@ import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
+import { RemoveClusterControl } from "@/components/console/RemoveCluster"
 import { SectionTitle } from "@/components/console/ui"
 
 interface ConnCheck {
@@ -662,7 +663,12 @@ export default function SettingsPage() {
           </div>
         )}
 
-        {tab === "safety" && <BreakGlassControl clusterId={id} />}
+        {tab === "safety" && (
+          <>
+            <BreakGlassControl clusterId={id} />
+            <RemoveClusterControl clusterId={id} clusterName={cluster?.name ?? ""} />
+          </>
+        )}
 
         {err && <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 14, marginTop: 18 }}>{err}</div>}
       </div>

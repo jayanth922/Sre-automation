@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, text
+from sqlalchemy import delete, func, or_, text
 from backend import auth, crypto, models, schemas
 import uuid
 
@@ -781,20 +781,76 @@ async def get_recent_timeline_turns(
     ]
 
 
+# An incident in one of these states has something running against it: an
+# investigation, a graph paused on an approver, or a remediation being applied.
+# Each one ends on its own, so a removal refused for it can simply wait.
+ACTIVE_INCIDENT_STATUSES = (
+    models.IncidentStatus.INVESTIGATING.value,
+    models.IncidentStatus.AWAITING_APPROVAL.value,
+    models.IncidentStatus.REMEDIATION_IN_PROGRESS.value,
+)
+ACTIVE_JOB_STATUSES = (models.JobStatus.PENDING.value, models.JobStatus.RUNNING.value)
+
+
+async def count_active_work(db: AsyncSession, cluster_id: uuid.UUID) -> tuple[int, int]:
+    """(incidents being worked on, investigation jobs queued or running)."""
+    incidents = await db.scalar(
+        select(func.count())
+        .select_from(models.Incident)
+        .where(
+            models.Incident.cluster_id == cluster_id,
+            models.Incident.status.in_(ACTIVE_INCIDENT_STATUSES),
+        )
+    )
+    jobs = await db.scalar(
+        select(func.count())
+        .select_from(models.Job)
+        .where(
+            models.Job.cluster_id == cluster_id,
+            models.Job.status.in_(ACTIVE_JOB_STATUSES),
+        )
+    )
+    return int(incidents or 0), int(jobs or 0)
+
+
 async def delete_cluster(
     db: AsyncSession, cluster_id: uuid.UUID, org_id: uuid.UUID
 ) -> bool:
-    result = await db.execute(
-        select(models.Cluster).filter(
+    """Delete a cluster and every row that belongs to it, children first.
+
+    This used to be `db.delete(cluster)`, leaving the order to the ORM
+    cascade, and that failed with a foreign-key violation (a 500) on any
+    cluster with an incident and a job: jobs.incident_id,
+    incident_timeline_events.incident_id and agent_audit_logs.cluster_id
+    have no ON DELETE rule, nothing told the unit of work to delete jobs
+    before incidents, and nothing deleted agent_audit_logs at all. Run
+    manifests, evidence, approval requests and gate approvals cascade in the
+    database. One transaction: a failure leaves the cluster whole.
+    """
+    owned = await db.scalar(
+        select(models.Cluster.id).where(
             models.Cluster.id == cluster_id, models.Cluster.org_id == org_id
         )
     )
-    cluster = result.scalars().first()
-    if cluster:
-        await db.delete(cluster)
-        await db.commit()
-        return True
-    return False
+    if owned is None:
+        return False
+    incident_ids = select(models.Incident.id).where(models.Incident.cluster_id == cluster_id)
+    for stmt in (
+        delete(models.Job).where(
+            or_(models.Job.cluster_id == cluster_id, models.Job.incident_id.in_(incident_ids))
+        ),
+        delete(models.IncidentTimelineEvent).where(
+            models.IncidentTimelineEvent.incident_id.in_(incident_ids)
+        ),
+        delete(models.Incident).where(models.Incident.cluster_id == cluster_id),
+        delete(models.SLO).where(models.SLO.cluster_id == cluster_id),
+        delete(models.AuditEvent).where(models.AuditEvent.cluster_id == cluster_id),
+        delete(models.AgentAuditLog).where(models.AgentAuditLog.cluster_id == cluster_id),
+        delete(models.Cluster).where(models.Cluster.id == cluster_id),
+    ):
+        await db.execute(stmt.execution_options(synchronize_session=False))
+    await db.commit()
+    return True
 
 
 # ----------------------------------------------------------------------
