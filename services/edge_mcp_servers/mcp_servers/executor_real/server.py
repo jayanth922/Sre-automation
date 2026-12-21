@@ -198,9 +198,87 @@ host = os.getenv("HOST", "0.0.0.0")
 mcp = FastMCP("executor-real-mcp-server", host=host, port=port)
 
 
+# What the write tools send to the API server, by (verb, API group, resource).
+# get_rollout_state lists ReplicaSets, recreate_pod deletes a pod, and every
+# deployment write is a patch.
+_WRITE_PATH_ACCESS = (
+    ("get", "apps", "deployments"),
+    ("patch", "apps", "deployments"),
+    ("list", "apps", "replicasets"),
+    ("get", "", "pods"),
+    ("delete", "", "pods"),
+)
+
+
+def _authz_api():
+    global k8s_client
+    if k8s_client is None:
+        try:
+            _initialize_client()
+        except Exception as e:
+            logger.error(f"❌ Failed to initialize Kubernetes client: {e}")
+            return None
+    return client.AuthorizationV1Api(k8s_client)
+
+
+def _review_allowed(review) -> bool:
+    status = review.get("status") if isinstance(review, dict) else getattr(review, "status", None)
+    allowed = status.get("allowed") if isinstance(status, dict) else getattr(status, "allowed", None)
+    return allowed is True
+
+
+async def _namespace_access(api, namespace: str) -> dict:
+    """Ask the API server what this service account may do in ``namespace``.
+
+    A SelfSubjectAccessReview answers for the caller's own identity and writes
+    nothing, and every authenticated account may create one. A cluster-wide
+    list cannot stand in for it: least-privilege RBAC grants namespaced Roles,
+    so that list is refused where every real write would succeed.
+    """
+    access = {}
+    for verb, group, resource in _WRITE_PATH_ACCESS:
+        body = {
+            "apiVersion": "authorization.k8s.io/v1",
+            "kind": "SelfSubjectAccessReview",
+            "spec": {
+                "resourceAttributes": {
+                    "namespace": namespace,
+                    "verb": verb,
+                    "group": group,
+                    "resource": resource,
+                }
+            },
+        }
+        review = await asyncio.to_thread(api.create_self_subject_access_review, body)
+        access[f"{verb} {resource}"] = _review_allowed(review)
+    return access
+
+
 @mcp.tool()
-async def executor_health() -> str:
-    """Report executor connectivity and the operator-configured safety envelope."""
+async def executor_health(namespace: str = "") -> str:
+    """Report executor connectivity and the operator-configured safety envelope.
+
+    Given a namespace, it checks the write path into it: whether the namespace
+    is on the allow-list, and which of the calls the write tools make the
+    service account is permitted there. It writes nothing.
+    """
+    namespace = (namespace or "").strip()
+    allowed = sorted(allowed_namespaces())
+    payload = {"allowed_namespaces": allowed, "min_replicas": int(os.getenv("EXECUTOR_MIN_REPLICAS", "1"))}
+    if namespace:
+        payload["namespace"] = namespace
+        payload["namespace_allowed"] = namespace in allowed
+        api = _authz_api()
+        if api is None:
+            return _dump({**payload, "status": "unhealthy", "detail": "client not initialized"})
+        try:
+            payload["permissions"] = await _namespace_access(api, namespace)
+        except ApiException as e:
+            return _dump({**payload, "status": "unhealthy", "detail": f"{e.status} {e.reason}"})
+        except Exception as e:
+            return _dump({**payload, "status": "unhealthy", "detail": f"{type(e).__name__}: {e}"})
+        return _dump({**payload, "status": "healthy", "detail": "connected"})
+
     api = _apps_api()
     ok = False
     detail = "client not initialized"
@@ -210,15 +288,7 @@ async def executor_health() -> str:
             ok, detail = True, "connected"
         except Exception as e:
             detail = str(e)
-    return json.dumps(
-        {
-            "status": "healthy" if ok else "unhealthy",
-            "detail": detail,
-            "allowed_namespaces": sorted(allowed_namespaces()),
-            "min_replicas": int(os.getenv("EXECUTOR_MIN_REPLICAS", "1")),
-        },
-        separators=(",", ":"),
-    )
+    return _dump({**payload, "status": "healthy" if ok else "unhealthy", "detail": detail})
 
 
 @mcp.tool()

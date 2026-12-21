@@ -118,6 +118,7 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [conns, setConns] = useState<ConnCheck[] | null>(null)
+  const [connsErr, setConnsErr] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const [tab, setTab] = useState<"infra" | "integrations" | "ai" | "safety">("infra")
 
@@ -126,8 +127,18 @@ export default function SettingsPage() {
     try {
       const { data } = await api.get<{ checks: ConnCheck[] }>(`/clusters/${id}/connections`)
       setConns(data.checks)
-    } catch {
+      setConnsErr(null)
+    } catch (e) {
+      const ax = e as { response?: { status?: number; data?: { detail?: unknown } }; message?: string }
+      const detail = ax.response?.data?.detail
       setConns(null)
+      setConnsErr(
+        typeof detail === "string"
+          ? detail
+          : ax.response?.status
+            ? `the API answered ${ax.response.status}`
+            : ax.message || "the API could not be reached",
+      )
     } finally {
       setChecking(false)
     }
@@ -285,12 +296,12 @@ export default function SettingsPage() {
         <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 10, marginBottom: 26 }}>
           {conns === null ? (
             <div className="sx-dry" style={{ textAlign: "left" }}>
-              {checking ? "Checking connections…" : "Could not run the connection check."}
+              {checking ? "Checking connections…" : `Could not run the connection check: ${connsErr ?? "no reason given"}.`}
             </div>
           ) : (
             conns.map((c) => {
               const color = c.ok === true ? "var(--ok)" : c.ok === false ? "var(--crit)" : "var(--ink3)"
-              const label = c.ok === true ? "OK" : c.ok === false ? "FAILING" : "not set"
+              const label = c.ok === true ? "OK" : c.ok === false ? "FAILING" : c.configured ? "UNKNOWN" : "not set"
               return (
                 <div
                   key={c.name}

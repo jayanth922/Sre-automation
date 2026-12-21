@@ -207,15 +207,44 @@ async def read_current_user(
     )
 
 
-@router.post("/password")
+@router.post("/password", dependencies=[Depends(rate_limit(5, 60))])
 async def reset_password(
     payload: schemas.PasswordResetRequest,
+    response: Response,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ):
+    """Change the signed-in user's password.
+
+    A password is changed because it may be known to someone else, so every
+    refresh session the user holds is revoked, and this browser alone gets a
+    new one. Access tokens already issued still run out on their own clock.
+    The rate limit is there because a stolen access token could otherwise
+    guess the current password here without limit.
+    """
     if not auth.verify_password(payload.current_password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if auth.verify_password(payload.new_password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="The new password must differ from the current one")
 
     user.hashed_password = auth.get_password_hash(payload.new_password)
+    await crud.revoke_all_user_refresh_sessions(db, user.id)
+    db.add(
+        models.AuditEvent(
+            organization_id=user.org_id,
+            cluster_id=None,
+            actor_type="USER",
+            actor_id=str(user.id),
+            action_type="USER_PASSWORD_CHANGED",
+            resource_target=f"user/{user.id}",
+            outcome="SUCCESS",
+        )
+    )
     await db.commit()
-    return {"message": "Password updated successfully"}
+    await _issue_refresh(db, response, user, family_id=uuid.uuid4())
+    # Other sessions lose their refresh tokens now; an access token they already
+    # hold is not bound to a session and lives out its ACCESS_TOKEN_EXPIRE_MINUTES.
+    return {
+        "message": "Password updated. Every other session is signed out at its next refresh, "
+        f"within {auth.ACCESS_TOKEN_EXPIRE_MINUTES} minutes at most."
+    }

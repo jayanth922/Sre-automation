@@ -199,3 +199,26 @@ def test_the_dashboard_calls_both_invitation_endpoints():
     # The raw token is returned exactly once, so the page has to hand it over
     # rather than assume it can be fetched again.
     assert "Shown once" in team_page
+
+
+def test_pending_invitations_can_be_listed_and_revoked():
+    """The token is shown once and only its hash is kept, so without these an
+    invitation sent to the wrong address stayed live with no way to stop it."""
+    path = _ROOT / "src" / "sre_agent" / "api" / "v1" / "invitations.py"
+    listing = _function_source(path, "list_invitations")
+    revoke = _function_source(path, "revoke_invitation")
+    for block in (listing, revoke):
+        assert "admin: models.User = Depends(require_admin)" in block
+        assert "admin.org_id != org_id" in block
+    assert '@organization_router.get("", response_model=List[schemas.InvitationResponse])' in path.read_text()
+    from backend.schemas import InvitationResponse
+
+    assert not [f for f in InvitationResponse.model_fields if "token" in f]
+    # The same lock acceptance takes, so a revoke and an accept serialise.
+    assert ".with_for_update()" in revoke
+    assert "models.OrgInvitation.organization_id == org_id" in revoke
+    assert "ORG_INVITATION_REVOKED" in revoke
+
+    team_page = (_ROOT / "apps" / "dashboard" / "app" / "(dashboard)" / "clusters" / "[id]" / "team" / "page.tsx").read_text()
+    assert "api.get<PendingInvitation[]>(`/organizations/${orgId}/invitations`)" in team_page
+    assert "api.delete(`/organizations/${orgId}/invitations/${inv.id}`)" in team_page

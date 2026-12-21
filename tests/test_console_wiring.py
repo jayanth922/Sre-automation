@@ -500,3 +500,60 @@ def test_the_token_screen_gives_the_webhook_and_receiver():
     assert "/api/v1/alerts/webhook" in src
     assert "credentials: ${token}" in src
     assert "type: Bearer" in src
+
+
+_TEAM_PAGE = _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "team" / "page.tsx"
+
+
+def test_a_failed_connection_check_says_why():
+    """It said only "Could not run the connection check.", so a 403, a 500
+    and a dead API all looked the same."""
+    src = _SETTINGS_PAGE.read_text()
+    assert "Could not run the connection check: ${connsErr" in src
+    assert "ax.response?.data?.detail" in src
+    # A configured row with an unknown result is not "not set".
+    assert 'c.configured ? "UNKNOWN" : "not set"' in src
+
+
+def test_a_password_can_be_changed_from_the_console():
+    """POST /auth/password existed with no form calling it."""
+    src = _TEAM_PAGE.read_text()
+    flat = re.sub(r"\s+", " ", src)
+    assert 'api.post<{ message: string }>( "/auth/password", { current_password: pwCurrent, new_password: pwNew }, { baseURL: "/" }, )' in flat
+    # The success line is the server's: it knows how long other sessions last.
+    assert "setPwDone(`${res.data.message} This session stays signed in.`)" in src
+    assert 'autoComplete="current-password"' in src
+    assert 'aria-label="Confirm the new password"' in src
+    assert 'id="account"' in src
+    assert "/team#account" in _RAIL.read_text()
+
+
+def test_a_failed_org_load_is_shown_not_swallowed():
+    """It was swallowed, so Slack and Langfuse read as never connected."""
+    src = _TEAM_PAGE.read_text()
+    assert "setOrgErr(" in src
+    assert "{orgErr && <ErrorNote>{orgErr}</ErrorNote>}" in src
+
+
+def test_auth_routes_are_not_called_under_the_api_v1_base():
+    """The auth router is mounted at /auth with no /api/v1 prefix, and the
+    shared client's base is /api/v1, so `api.post("/auth/x")` without its own
+    baseURL reaches /api/v1/auth/x and 404s. The change-password form shipped
+    that way in one commit: its string-pinning test passed regardless."""
+    runtime = (_ROOT / "src" / "sre_agent" / "agent_runtime.py").read_text()
+    assert "app.include_router(auth_router.router)\n" in runtime
+    calls = []
+    for path in [*(_DASH / "app").rglob("*.tsx"), *(_DASH / "components").rglob("*.tsx"), *(_DASH / "lib").rglob("*.ts*")]:
+        text = path.read_text()
+        for m in re.finditer(r"\bapi\.(?:get|post|put|patch|delete)(?:<[^>]*>)?\(\s*[\"`]/auth/", text):
+            # The whole call, however it is wrapped: up to its closing paren.
+            open_paren = m.start() + m.group(0).index("(")
+            depth, end = 0, open_paren
+            for end in range(open_paren, len(text)):
+                depth += {"(": 1, ")": -1}.get(text[end], 0)
+                if depth == 0:
+                    break
+            calls.append((path.name, text[m.start() : end + 1]))
+    assert calls, "expected at least the change-password call"
+    bad = [c for c in calls if 'baseURL: "/"' not in c[1]]
+    assert not bad, bad

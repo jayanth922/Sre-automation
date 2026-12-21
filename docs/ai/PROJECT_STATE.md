@@ -38,37 +38,37 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PR #63 merged (master `a2cab80`): Remove-cluster control, 409 while work
-  is in flight, session restored before a load's first request, and the
-  removal-500 fix found by the write-flow click-through.
-- Branch `frontend-audit-fixes` (PR open against master): the 19-page audit
-  (`docs/ai/FRONTEND_AUDIT.md`) and its fixes.
+- PRs #63 (Remove-cluster, removal-500 fix) and #64 (the 19-page audit,
+  `docs/ai/FRONTEND_AUDIT.md`, and its fixes) merged: master `68d4b4d`.
+- PR #65 (`frontend-audit-batch2`, worktree `safe-rollback`): Connections
+  rows (Kubernetes writes, LLM key), change-password, invitation
+  list/revoke. Clicked through at `9727591` ($0); copy fix `fc15324` tested.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
-  - 2026-12-21 batch on `3e216fc`, $7.12: four VERIFIED_RECOVERED, one
-    HANDOFF_REQUIRED (per-scenario costs in `docs/ai/AI_RESULTS.md`).
-  - `checkout_leak_with_inventory_noise` is blocked (meridian-shop limit).
-  - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
+  - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`; main checkout
+    `reports/rehearsal-20261220-v3dev/`); leak scenario blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
   whenever work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs master `275d281` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `9727591` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
-- **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
-  views are fixed on `frontend-audit-fixes`. Open half-built items are
-  listed in FRONTEND_AUDIT.md: Connections k8s/LLM rows, change-password
-  UI, invitation list. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
-- With learning on, each run teaches the agent: back up and clear its
-  learned items, with approval, after each run. None are live.
+- **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
+  how it shows what the agent did and why, not SaaS features. Batch 2 is
+  PR #65 (clicked through). The release gate blocks it on the protected
+  executor tool path (fails closed; owner's call). The
+  incident-page transparency audit is in FRONTEND_AUDIT.md: most evidence
+  reaches the browser and is not drawn.
+- Learning on teaches the agent each run: back up and clear learned items
+  (with approval) afterwards. None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge catches planted errors
   but failed all 12 real causal chains: single evidence entries only, opens
   no gate. Data: main checkout `reports/judge-calibration-20261220-12cases/`.
-- Not fixed: the bench posts an alert before the rule's hold has passed; a
-  failed run can overwrite a verified `RB-AUTO-<class>-<service>` page. A leak with no
-  failed requests always measures SEV4 (severity rule unchanged: owner's call).
+- Not fixed: the bench alerts before the rule's hold; a failed run can
+  overwrite a verified `RB-AUTO-*` page; a leak with no failed requests
+  measures SEV4 (owner's call).
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
@@ -79,10 +79,12 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3677 passed, 6 skipped (`uv sync
-  --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
+- Full suite: 3710 passed, 10 skipped; 3720 passed with
+  `DATABASE_URL` at a scratch Postgres 15 (OrbStack, port 55432),
+  as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
+  temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit` and eslint pass.
+- Dashboard `tsc --noEmit`, eslint and `next build` pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -90,14 +92,15 @@ Rule: batch fixes, verify offline, then spend.
 - No paid run without pricing and approval. ≈$53.81 spent; 2026-12-21 used $8.79 of $20.
 - The ApprovalRequest row has no harness marker.
 - Refresh model prices by 2027-01-17.
-- Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
+- Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - A local-image deploy is not recorded: if it migrates the DB, boot then
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. With approval: merge the `frontend-audit-fixes` PR, then
-   `deploy_release.sh <merge sha>` on the Codespace (still on `275d281`).
-2. Next fix batch: the open rows in FRONTEND_AUDIT.md.
-Optional paid: repeat dev
-batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.
+Build the incident page's "Why this happened" panel (FRONTEND_AUDIT.md,
+transparency audit): per-action verdict, reason, probability vs threshold,
+reversibility, binding; probe before/after; run strip (manifest SHA, cost,
+tokens vs spend ledger, trace completeness). Frontend only; verify offline.
+PR #65: owner merges or orders the paid evaluation; then deploy master's
+CI release. Optional paid: dev batch n=3 on `3e216fc` (≈$23).

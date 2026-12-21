@@ -9,7 +9,7 @@ allow-listed set of remediation tools over MCP (SSE), published on host port
 
 | Tool | Effect | `kubectl` equivalent |
 | --- | --- | --- |
-| `executor_health` | Connectivity + safety envelope | — |
+| `executor_health` | Connectivity + safety envelope; given `namespace`, also its allow-list status and a SelfSubjectAccessReview for each write call there (writes nothing) | — |
 | `restart_deployment` | Rolling restart, only on `expected_template_hash` | `kubectl rollout restart deployment/<n>` |
 | `scale_deployment` | Scale from `expected_replicas` to N (≥ floor) | `kubectl scale deployment/<n> --current-replicas=M --replicas=N` |
 | `patch_resource_limits` | Set container mem/cpu limits, only on `expected_template_hash` | `kubectl set resources ...` |

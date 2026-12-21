@@ -6,6 +6,7 @@ not one demo's. Services with no samples simply don't appear; missing metrics
 return nulls rather than synthetic data.
 """
 import os
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -14,8 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import crud, database, models
-from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent import metrics_profile as mp
+from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.multitenant.slack_oauth import resolve_slack_bot_token
 
 router = APIRouter(
@@ -62,6 +63,196 @@ def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) ->
             return False, "Repo not found — check the name or the token's scope."
         return False, "Repo not found — check the name, or save a token if the repo is private."
     return False, f"Responded {status_code}."
+
+
+_URL_USERINFO = re.compile(r"(://)[^/@\s]+@")
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Why a probe failed, in words an operator can act on.
+
+    The class name alone ("ConnectError") hid the cause: a refused connection,
+    a DNS failure and a TLS error all read the same. An exception group (the
+    MCP client raises one) is reported by its first leaf. Credentials in a
+    URL's userinfo are masked, since every member of the org sees this text.
+    """
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    message = _URL_USERINFO.sub(r"\1***@", str(exc).strip())
+    if len(message) > 200:
+        message = message[:199] + "…"
+    name = type(exc).__name__
+    return f"{name}: {message}" if message else name
+
+
+def _executor_verdict(payload: Optional[Dict[str, Any]], namespace: str) -> tuple[Optional[bool], str]:
+    """(healthy, detail) for the executor's write-path report on one namespace.
+
+    The executor is the only process that writes to Kubernetes, with its own
+    service account, so this grades that path and not the evidence reads.
+    """
+    if payload is None:
+        return False, "The executor's answer could not be read."
+    if payload.get("status") != "healthy":
+        return False, f"The executor cannot reach the Kubernetes API: {payload.get('detail') or 'no reason given'}."
+    allowed = [str(n) for n in payload.get("allowed_namespaces") or []]
+    if namespace not in allowed:
+        return False, (
+            f"{namespace} is not on the executor's namespace allow-list "
+            f"({', '.join(allowed) or 'empty'}), so every write there is refused."
+        )
+    permissions = payload.get("permissions")
+    if not isinstance(permissions, dict) or not permissions:
+        return None, (
+            f"Connected, and {namespace} is on the allow-list. This executor build does not "
+            "report its permissions, so whether its writes would be allowed is unknown."
+        )
+    denied = [name for name, ok in permissions.items() if ok is not True]
+    if denied:
+        return False, (
+            f"Connected, but the executor's service account may not {', '.join(denied)} "
+            f"in {namespace}, so writes there will fail."
+        )
+    return True, f"Connected. {namespace} is on the allow-list, and the executor may {', '.join(permissions)} there."
+
+
+def _llm_verdict(
+    status_code: int,
+    *,
+    model: Optional[str],
+    replaced: Optional[str],
+    routed: bool,
+    saved_key: bool,
+) -> tuple[bool, str]:
+    """(healthy, detail) for an Anthropic models probe, naming the key it used.
+
+    Without a key saved for the cluster the agent falls back to this server's
+    own ANTHROPIC_API_KEY, exactly as the GitHub check falls back to the host's
+    token, so the detail says which one answered.
+    """
+    whose = "" if saved_key else " This server's own key answered: none is saved for this cluster."
+    if status_code == 200:
+        if model:
+            detail = f"Key accepted, and {model} is available to it."
+            if replaced:
+                detail += f" {replaced} is retired, so {model} is called in its place."
+        elif routed:
+            detail = "Key accepted. The router picks a model for each task."
+        else:
+            detail = "Key accepted. No model is pinned for this cluster."
+        return True, detail + whose
+    if status_code == 401:
+        if saved_key:
+            return False, "Key rejected (401). Save a valid key on the AI & metrics tab."
+        return False, "No key is saved for this cluster, and this server's own key was rejected (401)."
+    if status_code == 403:
+        return False, "The key may not use the API (403)." + whose
+    if status_code == 404 and model:
+        return False, f"Key accepted, but {model} is not available to it. Pick another on the AI & metrics tab." + whose
+    return False, f"Anthropic responded {status_code}." + whose
+
+
+_EXECUTOR_PROBE_SECONDS = 8.0
+
+
+async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
+    """The write path: the executor MCP server, its allow-list and its RBAC."""
+    import asyncio
+
+    from sre_agent.execution_context import ExecutionContext, operator_mcp_endpoints
+    from sre_agent.executor import _structured_payload, build_executor_tool_caller
+    from sre_agent.namespace_scope import namespace_required
+
+    name = "Kubernetes (writes)"
+    namespace = (getattr(cluster, "namespace", None) or "").strip()
+    if not namespace:
+        if namespace_required():
+            return _conn_row(name, False, False, "No namespace set, so the agent refuses to work on this cluster. Set one on the Infrastructure tab.")
+        return _conn_row(name, False, None, "No namespace set. Set one on the Infrastructure tab to check the write path into it.")
+    endpoint = operator_mcp_endpoints().get("executor")
+    if not endpoint:
+        return _conn_row(name, False, False, "This server has no executor configured (MCP_EXECUTOR_URI), so no write can run.")
+
+    # Built here rather than by from_cluster, which also authorizes the LLM: a
+    # missing model setting must not read as a broken Kubernetes connection.
+    context = ExecutionContext(
+        organization_id=str(cluster.org_id),
+        cluster_id=str(cluster.id),
+        mcp_endpoints={"executor": endpoint},
+        namespace=namespace,
+    )
+
+    async def probe() -> Any:
+        caller = await build_executor_tool_caller(context)
+        return await caller("executor_health", {"namespace": namespace})
+
+    try:
+        response = await asyncio.wait_for(probe(), timeout=_EXECUTOR_PROBE_SECONDS)
+    except asyncio.TimeoutError:
+        return _conn_row(name, True, False, f"The executor did not answer within {_EXECUTOR_PROBE_SECONDS:g}s.")
+    except Exception as exc:
+        return _conn_row(name, True, False, f"Executor unreachable: {_failure_reason(exc)}.")
+    ok, detail = _executor_verdict(_structured_payload(response), namespace)
+    return _conn_row(name, True, ok, detail)
+
+
+async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
+    """The agent's model credential, resolved the way the runtime resolves it."""
+    from urllib.parse import quote
+
+    from sre_agent import model_catalog
+    from sre_agent.anthropic_models import ANTHROPIC_API_BASE, ANTHROPIC_VERSION
+    from sre_agent.cluster_context import (
+        UnauthorizedLLMConfigError,
+        resolve_authorized_llm,
+    )
+    from sre_agent.provider_config import (
+        ProviderConfigError,
+        validate_provider_credentials,
+    )
+
+    name = "LLM (agent model)"
+    try:
+        llm = resolve_authorized_llm(cluster)
+    except UnauthorizedLLMConfigError as exc:
+        if not (getattr(cluster, "llm_provider", None) or "").strip():
+            return _conn_row(name, False, False, "No provider set, so no investigation can start. Choose one on the AI & metrics tab.")
+        return _conn_row(name, True, False, str(exc))
+
+    saved_key = llm.get("api_key")
+    key = saved_key or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    try:
+        validate_provider_credentials(llm["provider"], api_key=key)
+    except ProviderConfigError:
+        return _conn_row(name, False, False, "No API key: none is saved for this cluster and this server has none. Save one on the AI & metrics tab.")
+
+    model, replaced = llm.get("model"), None
+    if model:
+        resolution = model_catalog.resolve(model)
+        model = resolution.model_id.rsplit("/", 1)[-1]
+        replaced = resolution.replaced.rsplit("/", 1)[-1] if resolution.replaced else None
+    base = (llm.get("base_url") or ANTHROPIC_API_BASE).rstrip("/")
+    url = f"{base}/v1/models/{quote(model, safe='')}" if model else f"{base}/v1/models"
+    try:
+        r = await client.get(
+            url,
+            params=None if model else {"limit": 1},
+            headers={"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION},
+        )
+    except Exception as exc:
+        return _conn_row(name, True, False, f"Unreachable: {_failure_reason(exc)}.")
+    ok, detail = _llm_verdict(
+        r.status_code,
+        model=model,
+        replaced=replaced,
+        routed=bool(getattr(cluster, "llm_router_enabled", False)),
+        saved_key=bool(saved_key),
+    )
+    return _conn_row(name, True, ok, detail)
+
+
+def _conn_row(name: str, configured: bool, ok: Optional[bool], detail: str) -> Dict[str, Any]:
+    return {"name": name, "configured": configured, "ok": ok, "detail": detail}
 
 
 async def _query_scalar(client: httpx.AsyncClient, base: str, promql: str) -> Optional[float]:
@@ -186,9 +377,11 @@ async def get_cluster_connections(
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
     """Preflight for a cluster's integrations — actively checks whether Prometheus,
-    Loki, GitHub, Notion, and Slack are reachable/authorized, and whether Alertmanager
-    has delivered anything. Lets a new user see at a glance if their setup is wired,
-    instead of discovering it's broken only when an incident fails to open."""
+    Loki, GitHub, Notion, and Slack are reachable/authorized, whether Alertmanager
+    has delivered anything, whether the executor may write to the cluster's
+    namespace, and whether the agent's model key works. Lets a new user see at a
+    glance if their setup is wired, instead of discovering it's broken only when
+    an incident fails to open. It writes nothing and spends no model tokens."""
     import asyncio
     from datetime import datetime, timezone
 
@@ -203,8 +396,7 @@ async def get_cluster_connections(
     org = await crud.get_org_by_id(db, user.org_id)
     slack_token = resolve_slack_bot_token(org) if org else None
 
-    def _row(name, configured, ok, detail):
-        return {"name": name, "configured": configured, "ok": ok, "detail": detail}
+    _row = _conn_row
 
     async def check_prometheus(client):
         if not prom:
@@ -215,7 +407,7 @@ async def get_cluster_connections(
                 return _row("Prometheus", True, True, "Reachable and answering queries.")
             return _row("Prometheus", True, False, f"Responded {r.status_code}.")
         except Exception as e:
-            return _row("Prometheus", True, False, f"Unreachable: {type(e).__name__}.")
+            return _row("Prometheus", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     async def check_loki(client):
         if not loki:
@@ -226,7 +418,7 @@ async def get_cluster_connections(
                 return _row("Loki (logs)", True, True, "Ready.")
             return _row("Loki (logs)", True, False, f"Responded {r.status_code}.")
         except Exception as e:
-            return _row("Loki (logs)", True, False, f"Unreachable: {type(e).__name__}.")
+            return _row("Loki (logs)", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     async def check_github(client):
         if not repo:
@@ -241,7 +433,7 @@ async def get_cluster_connections(
             )
             return _row("GitHub", True, healthy, detail)
         except Exception as e:
-            return _row("GitHub", True, False, f"Unreachable: {type(e).__name__}.")
+            return _row("GitHub", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     async def check_notion(client):
         if not (notion_db and notion_key):
@@ -259,7 +451,7 @@ async def get_cluster_connections(
                 return _row("Notion runbooks", True, False, "Database not found — check the ID.")
             return _row("Notion runbooks", True, False, f"Responded {r.status_code}.")
         except Exception as e:
-            return _row("Notion runbooks", True, False, f"Unreachable: {type(e).__name__}.")
+            return _row("Notion runbooks", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     async def check_slack(client):
         if not slack_token:
@@ -275,7 +467,7 @@ async def get_cluster_connections(
                 return _row("Slack", True, True, f"Connected to {team}.")
             return _row("Slack", True, False, f"Auth failed: {payload.get('error', 'unknown_error')}.")
         except Exception as e:
-            return _row("Slack", True, False, f"Unreachable: {type(e).__name__}.")
+            return _row("Slack", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     def check_alerts():
         hb = cluster.last_heartbeat
@@ -297,12 +489,18 @@ async def get_cluster_connections(
         return _row("Alerts (Alertmanager)", True, True if ok and source == "alertmanager" else None, detail)
 
     async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client:
-        prom_r, loki_r, gh_r, notion_r, slack_r = await asyncio.gather(
-            check_prometheus(client), check_loki(client), check_github(client), check_notion(client), check_slack(client)
+        prom_r, loki_r, k8s_r, llm_r, gh_r, notion_r, slack_r = await asyncio.gather(
+            check_prometheus(client),
+            check_loki(client),
+            _check_kubernetes_writes(cluster),
+            _check_llm(cluster, client),
+            check_github(client),
+            check_notion(client),
+            check_slack(client),
         )
 
     return {
-        "checks": [prom_r, loki_r, check_alerts(), gh_r, notion_r, slack_r],
+        "checks": [prom_r, loki_r, check_alerts(), k8s_r, llm_r, gh_r, notion_r, slack_r],
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
