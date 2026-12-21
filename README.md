@@ -9,7 +9,12 @@ The project is designed to demonstrate rigorous AI engineering: reproducible
 evaluation, content-addressed evidence, explicit cost bounds, durable agent
 state, grounded tool use, and fail-closed release gates. It does not present a
 single smoke run as model-quality evidence. Measured results and limitations
-are published in [AI_RESULTS.md](docs/ai/AI_RESULTS.md).
+are published in [AI_RESULTS.md](docs/ai/AI_RESULTS.md). Latest (December
+2026): on a live k3s cluster, all 7 runnable fault scenarios of the dev split
+passed every automatically graded criterion, five recovered (median 868 s) and
+two were correctly handed to a person, at a mean $1.44 of model spend each.
+One run per scenario, approvals by the test harness; two judge-graded
+criteria await human calibration.
 
 ## Core properties
 

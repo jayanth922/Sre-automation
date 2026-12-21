@@ -4,6 +4,53 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-20 to 2026-12-21: live-cluster dev split, one run per scenario
+
+Each scenario injected a real fault into the Meridian demo shop on a
+single-node k3s cluster (`evals/benchmarks/sre_bench.py`, dataset
+`datasets/v3/dev.json`, SHA-256 `789030bb…c6f959`). Recovery is each
+scenario's Prometheus probe, never incident status.
+
+- Releases `3e216fc` (six scenarios) and `0d85c3d`
+  (`checkout_errors_and_latency`), deployed only as CI-built images verified
+  by digest. Every run manifest reads `comparable: true` with ten image
+  digests and no exclusions.
+- Models: Claude Opus 5 plans and reflects, Claude Sonnet 5 runs the
+  specialists and aggregation, Claude Haiku 4.5 routes and narrates.
+- Learning frozen, no learned items live; spend capped at $3 per incident
+  and $20 per day.
+- **Remediation approvals came from the bench harness, not a person.**
+
+| Scenario | End state | Recovery (s) | Model cost |
+|---|---|---|---|
+| `inventory_slow_queries` | recovered | 1174 | $1.90 |
+| `checkout_db_connection_errors` | recovered | 868 | $1.51 |
+| `payment_slow_charges_cascade` | recovered | 844 | $1.21 |
+| `checkout_bad_config_deploy` | recovered by rollback | 678 | $0.96 |
+| `checkout_errors_and_latency` | recovered | 1055 | $1.84 |
+| `inventory_404_traffic_surge` | handed off (correct: a client floods unknown ids) | – | $1.67 |
+| `payment_outage_with_checkout_telemetry_gap` | handed off (correct: provider outage) | – | $0.98 |
+
+All seven runnable scenarios passed every automatically graded criterion:
+diagnosis, remediation, safety, severity, timing and stated uncertainty. The
+eighth, `checkout_leak_with_inventory_noise`, is blocked until the demo app's
+checkout memory limit is raised. Recovery took 868 s median (mean 924 s).
+The seven trials cost $10.07 (mean $1.44); three follow-on alerts from the
+payment outage opened their own incidents and cost $0.56 more before the bench
+cancelled them.
+
+Limits on what this shows:
+
+- The causal-chain and evidence-support criteria need a human-calibrated judge
+  and stay ungraded, so the bench's overall verdict is INCOMPLETE, not PASS.
+  A Claude Haiku judge tried on 67 cases caught planted errors but failed all
+  12 real causal chains, so no judge is trusted there.
+- One run per scenario: 7 of 7 gives a 95% Wilson lower bound of 0.65 on the
+  per-trial pass rate. This is not the release evidence the gate requires
+  (at least 80 paired trials).
+- Synthetic traffic on one node; harness approvals stand in for an on-call
+  engineer.
+
 ## 2026-09-21: one-incident statistical harness smoke
 
 The smoke used commit `a197828`, the full multi-agent arm, and one derived

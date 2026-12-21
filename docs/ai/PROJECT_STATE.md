@@ -101,11 +101,8 @@ Rule: batch fixes, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-`bfdb51a` (no false ERROR when a closed incident never had a Slack thread) is
-tested, **not pushed or live**. Each step needs approval:
-1. Push to `action-preconditions`; deploy with the next paid run.
-2. meridian-shop: promtail collects no payment-service logs; checkout needs a
-   ~1Gi limit for the two `blocked_reason` leak scenarios.
-3. Open decision: severity for a leak with no failed requests.
-4. Repeat dev batch priced: n=3 each on `3e216fc`, 15 trials, 2 days,
-   ≈$23.
+Publish-ready (2026-12-21): results in `docs/ai/AI_RESULTS.md` and README;
+history scanned, no secrets. Owner's steps: PR #62 → `master` (merge is
+theirs; the release gate blocks by design: ≥80 paired trials), close #61
+(superseded), delete the Codespace when done. Optional paid: repeat dev
+batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.
