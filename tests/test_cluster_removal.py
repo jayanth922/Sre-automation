@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Removing a cluster deletes its whole record, so it waits for work to finish.
 
-`DELETE /clusters/{id}` cascades through the ORM to the cluster's incidents,
-jobs, SLOs and audit events. An investigation, a graph paused on an approver or
+`DELETE /clusters/{id}` deletes the cluster's incidents, jobs, SLOs and audit
+rows with it. An investigation, a graph paused on an approver or
 a remediation being applied would go on writing against rows that are gone, so
 the route refuses with 409 while any of them is in flight and says which.
 
@@ -117,3 +117,69 @@ def test_the_count_is_scoped_to_the_cluster_and_its_live_states():
         assert "cluster_id = " in sql and cluster_id.hex in sql.replace("-", "")
     assert "status IN ('investigating', 'awaiting_approval', 'remediation_in_progress')" in incidents
     assert "status IN ('pending', 'running')" in jobs
+
+
+class _RecordingDB:
+    """Records the tables `crud.delete_cluster` deletes from, in order."""
+
+    def __init__(self, owned=True):
+        self.owned = owned
+        self.statements = []
+        self.committed = False
+
+    async def scalar(self, _stmt):
+        return uuid.uuid4() if self.owned else None
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+
+    async def commit(self):
+        self.committed = True
+
+
+def _references_the_database_will_not_cascade():
+    """(child, parent) for each foreign key into a cluster's rows with no ON DELETE CASCADE.
+
+    Read from the models, so a table added later with such a key fails the
+    test below until delete_cluster deletes it too. The migrations declare the
+    same rules (jobs.incident_id, incident_timeline_events.incident_id and
+    agent_audit_logs.cluster_id have none; run manifests, evidence and the
+    approval tables cascade).
+    """
+    parents = {"clusters", "incidents", "jobs"}
+    return {
+        (table.name, fk.column.table.name)
+        for table in models.Base.metadata.sorted_tables
+        for fk in table.foreign_keys
+        if fk.column.table.name in parents and (fk.ondelete or "").upper() != "CASCADE"
+    }
+
+
+def test_removal_deletes_what_the_database_will_not_cascade_children_first():
+    # A cluster with an incident and its job came back 500 from Postgres: the
+    # ORM cascade deleted the incident before the job that pointed at it.
+    db = _RecordingDB()
+    assert asyncio.run(crud.delete_cluster(db, uuid.uuid4(), uuid.uuid4())) is True
+    order = [stmt.table.name for stmt in db.statements]
+    refs = _references_the_database_will_not_cascade()
+    assert ("jobs", "incidents") in refs and ("agent_audit_logs", "clusters") in refs
+    for child, parent in sorted(refs):
+        assert child in order, f"{child} points at {parent} with no cascade and is never deleted"
+        assert order.index(child) < order.index(parent), f"{child} must go before {parent}"
+    assert order[-1] == "clusters" and db.committed
+
+
+def test_every_delete_is_scoped_to_the_cluster():
+    cluster_id = uuid.uuid4()
+    db = _RecordingDB()
+    asyncio.run(crud.delete_cluster(db, cluster_id, uuid.uuid4()))
+    for stmt in db.statements:
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        assert stmt.whereclause is not None, f"unscoped DELETE FROM {stmt.table.name}"
+        assert cluster_id in compiled.params.values(), f"{stmt.table.name} delete ignores the cluster"
+
+
+def test_a_cluster_of_another_org_is_left_alone():
+    db = _RecordingDB(owned=False)
+    assert asyncio.run(crud.delete_cluster(db, uuid.uuid4(), uuid.uuid4())) is False
+    assert db.statements == [] and not db.committed
