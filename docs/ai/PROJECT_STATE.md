@@ -41,8 +41,8 @@ Rule: batch fixes, verify offline, then spend.
 - PR #63 merged (master `a2cab80`): Remove-cluster control, 409 while work
   is in flight, session restored before a load's first request, and the
   removal-500 fix found by the write-flow click-through.
-- Branch `frontend-audit-fixes` (PR open against master): the 19-page audit
-  (`docs/ai/FRONTEND_AUDIT.md`) and its fixes.
+- PR #64 merged (master `68d4b4d`, CI green, images built): the 19-page
+  audit (`docs/ai/FRONTEND_AUDIT.md`) and its fixes.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
@@ -52,12 +52,12 @@ Rule: batch fixes, verify offline, then spend.
   - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
   whenever work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs master `275d281` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
+  (`SENTINEL_ABLATION_ARM=full`). Runs master `68d4b4d` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
-  views are fixed on `frontend-audit-fixes`. Open half-built items are
+  views are fixed (master `68d4b4d`). Open half-built items are
   listed in FRONTEND_AUDIT.md: Connections k8s/LLM rows, change-password
   UI, invitation list. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
 - With learning on, each run teaches the agent: back up and clear its
@@ -96,8 +96,8 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. With approval: merge the `frontend-audit-fixes` PR, then
-   `deploy_release.sh <merge sha>` on the Codespace (still on `275d281`).
-2. Next fix batch: the open rows in FRONTEND_AUDIT.md.
+Next fix batch, on branch `frontend-audit-batch2`: the open rows in
+FRONTEND_AUDIT.md (Connections k8s/LLM rows, change-password UI,
+invitation list). Click-through them on the Codespace before the PR.
 Optional paid: repeat dev
 batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.
