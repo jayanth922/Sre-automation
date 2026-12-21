@@ -235,3 +235,14 @@
 .sx-toast .x{background:none;border:none;color:var(--ink3);font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
 .sx-toast .x:hover{color:var(--ink)}
 @keyframes sxtoast{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+/* Why this happened (incident page): a missing field prints its reason, in .na */
+.sx-why-grid{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:9px 0 0;font-size:11.5px;align-items:baseline}
+.sx-why-grid dt{color:var(--ink3)}
+.sx-why-grid dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.sx-why .mono{font-family:var(--font-mono),monospace}
+.sx-why .na{color:var(--ink3);font-style:italic}
+.sx-why .sub{color:var(--ink2);font-size:11px;margin-top:2px}
+.sx-why .warnc{color:var(--warn)}.sx-why .okc{color:var(--ok)}
+.sx-why .facts{margin:4px 0 0;padding:0;list-style:none;font-family:var(--font-mono),monospace;font-size:11px;color:var(--ink2)}
+.sx-why .facts .fk{color:var(--ink3)}
+.sx-why-strip a{color:var(--sel)}

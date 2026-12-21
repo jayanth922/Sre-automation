@@ -7,43 +7,30 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, useFreshness } from "@/components/console/ui"
+import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
   type TimelineEvent,
+  apiErrorDetail,
   sev,
   statusBadge,
   timeAgo,
   elapsed,
 } from "@/lib/console"
+import {
+  type ActReport,
+  type AgentMetrics,
+  type GraphStatusLite,
+  type JobLite,
+  type LiveResult,
+  reportSource,
+} from "@/lib/why"
 
-interface LiveResultItem {
-  action_type?: string
-  target?: string
-  status?: string
-  command?: string
-  detail?: string
-}
+type LiveResultItem = LiveResult
 
-interface Verification {
-  status?: string
-  current_value?: number
-  threshold?: number
-  improvement_pct?: number
-  detail?: string
-}
-
-interface ActReportPayload {
-  live_results?: LiveResultItem[]
-  executed?: LiveResultItem[]
-  verification?: Verification
-  aggregate_decision?: string
-  summary?: string
-}
-
-interface GraphStatus {
+interface GraphStatus extends GraphStatusLite {
   status: string
   next?: unknown
-  values?: { act_report?: ActReportPayload } & Record<string, unknown>
   approval?: {
     approval_request_id: string
     action_hash: string
@@ -87,13 +74,6 @@ const GATE_LABEL: Record<GateApproval["gate"], string> = {
   raise_pr: "Raise pull request",
   retry_fix: "Retry the fix",
   close_incident: "Hand off to manual review",
-}
-
-interface AgentMetrics {
-  nodes: Record<string, { runs: number; errors: number; total_ms: number; avg_ms: number }>
-  total_runs: number
-  total_errors: number
-  total_ms: number
 }
 
 /** One flight-recorder row. The endpoint folds Redis step logs into the same
@@ -256,7 +236,13 @@ export default function IncidentConsolePage() {
   const { received, connected } = useLiveStream(incidentId)
   const [tx, setTx] = useState<Transcript | null>(null)
   const [status, setStatus] = useState<GraphStatus | null>(null)
+  const [statusErr, setStatusErr] = useState<string | null>(null)
   const [agent, setAgent] = useState<AgentMetrics | null>(null)
+  const [agentErr, setAgentErr] = useState<string | null>(null)
+  // The run manifest lives on the incident's job; the job list is the only
+  // route that maps an incident to its jobs.
+  const [jobs, setJobs] = useState<JobLite[] | null>(null)
+  const [jobsErr, setJobsErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [gates, setGates] = useState<GateApproval[]>([])
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -281,8 +267,10 @@ export default function IncidentConsolePage() {
     try {
       const { data } = await api.get<GraphStatus>(`/incidents/${incidentId}/status`)
       setStatus(data)
-    } catch {
-      /* graph may not be started */
+      setStatusErr(null)
+    } catch (e) {
+      // Keep the last good state on screen; the panel says the refresh failed.
+      setStatusErr(apiErrorDetail(e, "the request failed"))
     }
   }, [incidentId])
 
@@ -290,10 +278,21 @@ export default function IncidentConsolePage() {
     try {
       const { data } = await api.get<AgentMetrics>(`/incidents/${incidentId}/agent-metrics`)
       setAgent(data)
-    } catch {
-      /* recorder may be empty */
+      setAgentErr(null)
+    } catch (e) {
+      setAgentErr(apiErrorDetail(e, "the request failed"))
     }
   }, [incidentId])
+
+  const loadJobs = useCallback(async () => {
+    try {
+      const { data } = await api.get<JobLite[]>(`/clusters/${id}/jobs`)
+      setJobs(data)
+      setJobsErr(null)
+    } catch (e) {
+      setJobsErr(apiErrorDetail(e, "the request failed"))
+    }
+  }, [id])
 
   const loadGates = useCallback(async () => {
     try {
@@ -326,7 +325,8 @@ export default function IncidentConsolePage() {
     loadStatus()
     loadAgent()
     loadGates()
-  }, [loadTranscript, loadStatus, loadAgent, loadGates])
+    loadJobs()
+  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs])
 
   // Graph state and gates can change without a stream frame (an interrupt
   // waiting on a person), so they are polled while the incident is live. A
@@ -349,8 +349,9 @@ export default function IncidentConsolePage() {
       loadStatus()
       loadAgent()
       loadGates()
+      loadJobs()
     }
-  }, [received, loadTranscript, loadStatus, loadAgent, loadGates])
+  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadJobs])
 
   const freshness = useFreshness(updatedAt)
 
@@ -406,11 +407,10 @@ export default function IncidentConsolePage() {
   // (current_state.values, updated the moment the Act node runs) over the
   // transcript-derived one, which only updates once a matching trace_step
   // event has been persisted and fetched.
-  type ActItem = { decision?: string; command?: string; rollback_command?: string; action_type?: string; target?: string }
   const transcriptActReport = (() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const p = events[i].payload as Record<string, unknown> | null
-      if (p && p.act_report) return p.act_report as { executed?: ActItem[]; aggregate_decision?: string; summary?: string }
+      if (p && p.act_report) return p.act_report as ActReport
     }
     return null
   })()
@@ -433,6 +433,7 @@ export default function IncidentConsolePage() {
   const actSummary = liveActReport?.summary ?? transcriptActReport?.summary
   const verification = liveActReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
+  const whySource = reportSource(status, statusErr, transcriptActReport)
 
   return (
     <ConsolePage
@@ -467,6 +468,16 @@ export default function IncidentConsolePage() {
               <b>Origin.</b> {inc.description.split("\n\n")[0]}
             </div>
           )}
+
+          <WhyPanel
+            clusterId={id}
+            incidentId={incidentId}
+            source={whySource}
+            metrics={agent}
+            metricsError={agentErr}
+            jobs={jobs}
+            jobsError={jobsErr}
+          />
 
           {/* timeline */}
           <div className="sx-phase" style={{ marginTop: 10 }}>
@@ -664,10 +675,10 @@ export default function IncidentConsolePage() {
                     <span className={`sx-badge ${liveStatusTone(verification.status)}`}>{(verification.status || "unknown").toLowerCase()}</span>
                     verification
                   </div>
-                  {verification.current_value !== undefined && verification.threshold !== undefined && (
+                  {typeof verification.current_value === "number" && typeof verification.threshold === "number" && (
                     <div className="ad">
                       {verification.current_value} vs threshold {verification.threshold}
-                      {verification.improvement_pct !== undefined && ` · ${verification.improvement_pct.toFixed(1)}% improvement`}
+                      {typeof verification.improvement_pct === "number" && ` · ${verification.improvement_pct.toFixed(1)}% improvement`}
                     </div>
                   )}
                   {verification.detail && <div className="gate" style={{ color: "var(--ink2)" }}>{verification.detail}</div>}
@@ -702,9 +713,6 @@ export default function IncidentConsolePage() {
                     <span className="v">{n.runs}× · {(n.avg_ms / 1000).toFixed(1)}s avg</span>
                   </div>
                 ))}
-              <div className="sx-dry" style={{ textAlign: "left", marginTop: 8, color: "var(--ink3)" }}>
-                Token &amp; cost accounting in Langfuse when enabled.
-              </div>
             </div>
           )}
 

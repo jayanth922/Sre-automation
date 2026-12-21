@@ -557,3 +557,69 @@ def test_auth_routes_are_not_called_under_the_api_v1_base():
     assert calls, "expected at least the change-password call"
     bad = [c for c in calls if 'baseURL: "/"' not in c[1]]
     assert not bad, bad
+
+
+# ---------------------------------------------------------------- why panel
+
+_WHY_PANEL = _DASH / "components" / "console" / "WhyPanel.tsx"
+_WHY_LIB = _DASH / "lib" / "why.ts"
+_WHY_TEST = _DASH / "lib" / "why.test.ts"
+
+
+def test_incident_page_feeds_the_why_panel_from_status_metrics_and_jobs():
+    """The panel explains a run from the graph's act report, the in-memory
+    trace recorders and the run manifest, so the page must fetch all three
+    and hand the panel their errors, not just their data."""
+    src = _INCIDENT_PAGE.read_text()
+    assert "`/incidents/${incidentId}/status`" in src
+    assert "`/incidents/${incidentId}/agent-metrics`" in src
+    assert "`/clusters/${id}/jobs`" in src
+    assert "<WhyPanel" in src
+    for prop in ("metricsError={agentErr}", "jobsError={jobsErr}", "source={whySource}"):
+        assert prop in src, prop
+    # The live graph's report wins; the timeline copy is the fallback.
+    assert "reportSource(status, statusErr, transcriptActReport)" in src
+    # The claim was untrue: the panel shows cost and tokens from the trace now.
+    assert "Langfuse when enabled" not in src
+
+
+def test_why_panel_shows_every_field_or_says_it_is_missing():
+    """A missing field renders its reason, never an empty cell or a zero."""
+    panel = _WHY_PANEL.read_text()
+    lib = _WHY_LIB.read_text()
+    assert 'className="na"' in panel
+    assert "export type Field<T> = { value: T } | { missing: string }" in lib
+    for label in ("Probability", "Reversibility", "Write binding", "Before", "After", "Threshold",
+                  "Manifest", "Models", "Spend ledger", "Tokens", "Trace"):
+        assert f">{label}<" in panel, label
+    # The run strip links the manifest to its comparison on the Jobs page.
+    assert "/jobs?job=${m.jobId}" in panel
+
+
+def test_jobs_page_opens_the_job_named_in_the_url():
+    src = _JOBS_PAGE.read_text()
+    assert 'new URLSearchParams(window.location.search).get("job")' in src
+    assert "ref={detailRef}" in src
+    assert "is not in this cluster&apos;s job list" in src
+
+
+def test_why_lib_unit_tests_pass():
+    """lib/why.ts holds every decision about what the panel shows and why a
+    field is missing; its node:test suite runs here and in the CI frontend job."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    major = int(subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v").split(".")[0])
+    if major < 23:
+        pytest.skip(f"node {major} cannot run .ts files without a loader")
+    run = subprocess.run(
+        [node, "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", str(_WHY_TEST)],
+        capture_output=True, text=True, cwd=_DASH, timeout=120,
+    )
+    assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
+    assert re.search(r"^ℹ fail 0$", run.stdout, re.M), run.stdout[-2000:]

@@ -38,42 +38,43 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63 (Remove-cluster, removal-500 fix) and #64 (the 19-page audit,
-  `docs/ai/FRONTEND_AUDIT.md`, and its fixes) merged: master `68d4b4d`.
-- PR #65 (`frontend-audit-batch2`, worktree `safe-rollback`): Connections
-  rows (Kubernetes writes, LLM key), change-password, invitation
-  list/revoke. Clicked through at `9727591` ($0); copy fix `fc15324` tested.
-- Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
+- PRs #63, #64 (19-page audit, `docs/ai/FRONTEND_AUDIT.md`) and #65
+  (Connections write/key checks, change-password, invitations; clicked
+  through at `9727591`) merged: master `6c1dad8`.
+- Branch `incident-why-panel` (worktree `safe-rollback`), uncommitted:
+  the "Why this happened" panel. Per action: decision, reason,
+  calibrated probability vs threshold, reversibility, write binding; probe;
+  run strip (manifest → `/jobs?job=`, models, cost, ledger, tokens, trace
+  completeness). Missing fields say why. Not clicked through.
+- Rehearsals 4–8 VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
   - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`; main checkout
     `reports/rehearsal-20261220-v3dev/`); leak scenario blocked (meridian-shop limit).
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
-  whenever work pauses). Spend halted, **learning off**
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
+  when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `9727591` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
-  how it shows what the agent did and why, not SaaS features. Batch 2 is
-  PR #65 (clicked through). The release gate blocks it on the protected
-  executor tool path (fails closed; owner's call). The
-  incident-page transparency audit is in FRONTEND_AUDIT.md: most evidence
-  reaches the browser and is not drawn.
+  how it shows what the agent did and why, not SaaS features. Panel gaps
+  needing backend work: `verify_live` drops `original_value` (probe "before"
+  reads Not recorded); `/agent-metrics` recorders are in memory (lost on
+  API restart); no approval-binding route.
 - Learning on teaches the agent each run: back up and clear learned items
-  (with approval) afterwards. None are live.
+  (with approval). None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge catches planted errors
   but failed all 12 real causal chains: single evidence entries only, opens
   no gate. Data: main checkout `reports/judge-calibration-20261220-12cases/`.
 - Not fixed: the bench alerts before the rule's hold; a failed run can
-  overwrite a verified `RB-AUTO-*` page; a leak with no failed requests
-  measures SEV4 (owner's call).
+  overwrite a verified `RB-AUTO-*` page; a no-error leak measures SEV4.
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
   `docs/ai/FRONTEND_AUDIT.md`),
-  `components/console/`, `lib/{auth-context,console}.tsx|ts`.
+  `components/console/` (`WhyPanel.tsx`), `lib/{auth-context,console,why}`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
@@ -84,12 +85,14 @@ Rule: batch fixes, verify offline, then spend.
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint and `next build` pass.
+- Dashboard `tsc --noEmit`, eslint, `next build` and `npm test` (24
+  node:test cases, `lib/why.test.ts`; CI step added) pass;
+  `tests/test_console_wiring.py` 42 passed.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$53.81 spent; 2026-12-21 used $8.79 of $20.
+- No paid run without pricing and approval. ≈$53.81 spent; $8.79 of $20 on 2026-12-21.
 - The ApprovalRequest row has no harness marker.
 - Refresh model prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
@@ -98,9 +101,8 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Build the incident page's "Why this happened" panel (FRONTEND_AUDIT.md,
-transparency audit): per-action verdict, reason, probability vs threshold,
-reversibility, binding; probe before/after; run strip (manifest SHA, cost,
-tokens vs spend ledger, trace completeness). Frontend only; verify offline.
-PR #65: owner merges or orders the paid evaluation; then deploy master's
-CI release. Optional paid: dev batch n=3 on `3e216fc` (≈$23).
+Commit `incident-why-panel` and open its PR (owner sign-off). Click the
+panel through on the Codespace (owner approval; a bound write, an approval
+hold, a runbook gap; $0 with spend halted), after deploying master's CI
+release. Then the backend gaps, `original_value` first.
+Optional paid: dev batch n=3 on `3e216fc` (≈$23).

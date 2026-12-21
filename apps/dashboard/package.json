@@ -6,7 +6,8 @@
     "dev": "next dev -p 3000 -H 0.0.0.0",
     "build": "next build",
     "start": "cp -R .next/static .next/standalone/.next/ && node .next/standalone/server.js",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test 'lib/**/*.test.ts'"
   },
   "dependencies": {
     "axios": "^1.13.5",

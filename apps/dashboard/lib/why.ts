@@ -1,0 +1,719 @@
+/**
+ * "Why this happened": the incident page's account of each decision, the
+ * recovery probe and the run, derived from what /status, /agent-metrics and
+ * the cluster's job list already return.
+ *
+ * Every field is either a value or the reason it is absent. The panel prints
+ * the reason, so a field the backend did not record reads as "not recorded,
+ * because ..." and never as blank or as a reassuring default.
+ *
+ * Pure and free of React and path aliases, so `node --test` runs it as is.
+ */
+
+/** A value, or why there is none. */
+export type Field<T> = { value: T } | { missing: string }
+
+export function isMissing<T>(f: Field<T>): f is { missing: string } {
+  return "missing" in f
+}
+
+// ---------------------------------------------------------------------------
+// Inputs, as the backend serializes them. Every field is optional: older runs,
+// failed runs and partial state all reach the browser.
+// ---------------------------------------------------------------------------
+
+/** One entry of `act_report.action_reports` (act_phase.run_act_phase). */
+export interface ActionReport {
+  action_type?: string
+  target?: string
+  namespace?: string
+  parameters?: Record<string, unknown> | null
+  decision?: string
+  reversibility?: string
+  reason?: string
+  confidence_calibrated?: boolean
+  calibrated_action_probability?: number | null
+  minimum_autonomy_probability?: number | null
+  command?: string
+  rollback_command?: string
+}
+
+export interface Verification {
+  status?: string
+  original_value?: number | null
+  current_value?: number | null
+  threshold?: number | null
+  improvement_pct?: number | null
+  detail?: string
+  promql?: string
+  signal?: string
+  alert_name?: string
+}
+
+export interface LiveResult {
+  action_type?: string
+  target?: string
+  status?: string
+  command?: string
+  detail?: string
+}
+
+/** `ActReport.to_dict()` plus what the live act node adds to it. */
+export interface ActReport {
+  severity?: string
+  policy_severity?: string | null
+  severity_rationale?: string
+  plan_present?: boolean
+  aggregate_decision?: string | null
+  action_reports?: ActionReport[]
+  executed?: ActionReport[]
+  summary?: string
+  unknown_telemetry?: boolean
+  confidence_status?: string
+  raw_action_confidence?: number | null
+  calibrated_action_probability?: number | null
+  minimum_autonomy_probability?: number | null
+  calibration_artifact_version?: string | null
+  autonomy_blocked_reason?: string | null
+  planning_failed?: string | null
+  runbook_gap?: string | null
+  live_results?: LiveResult[]
+  verification?: Verification
+  verification_error_type?: string
+  remediation_halted?: { reason?: string; source?: string }
+  live_error?: string
+}
+
+/** One record of `metadata.write_preconditions` or `metadata.rollback_bindings`. */
+export interface BindingRecord {
+  action_index?: number
+  tool?: string
+  bound?: boolean
+  reason?: string
+}
+
+export interface ModelAccounting {
+  complete?: boolean
+  completeness_reasons?: string[]
+  calls?: number
+  cost_usd?: number | null
+  cost_sources?: string[]
+  tokens?: Tokens | null
+  unfinished_calls?: number
+  cost_bound?: string
+  fallbacks?: { call_id?: string; from?: string; to_provider?: string; to_model?: string }[]
+}
+
+export interface Tokens {
+  input?: number
+  output?: number
+  total?: number
+  cache_read?: number
+  cache_creation?: number
+}
+
+export interface TraceCompleteness {
+  complete?: boolean
+  completeness_reasons?: string[]
+  root_trace_id?: string | null
+  spans?: number
+  error_spans?: number
+  cost_complete?: boolean
+  cost_usd?: number | null
+  cost_bound?: string
+  cost_sources?: string[]
+  unfinished_model_calls?: number
+  tokens?: Tokens | null
+}
+
+export interface SpendLedger {
+  available?: boolean
+  error?: string
+  incident_spent_usd?: number | null
+  incident_calls?: number | null
+  basis?: string
+}
+
+export interface AgentMetrics {
+  nodes: Record<string, { runs: number; errors: number; total_ms: number; avg_ms: number }>
+  total_runs: number
+  total_errors: number
+  total_ms: number
+  model_accounting?: ModelAccounting
+  trace_completeness?: TraceCompleteness
+  spend_ledger?: SpendLedger
+}
+
+export interface RunManifest {
+  manifest_sha256: string
+  comparable: boolean
+  non_comparable_reasons: string[]
+  manifest: Record<string, unknown>
+  root_trace_id?: string
+  created_at?: string
+}
+
+export interface JobLite {
+  id: string
+  incident_id: string | null
+  created_at: string
+  run_manifest: RunManifest | null
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+function num(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v)
+}
+
+function text(v: unknown): string {
+  return typeof v === "string" ? v.trim() : ""
+}
+
+/** Up to four significant digits, without trailing zeros or exponent noise. */
+export function fmtNum(n: number): string {
+  if (Number.isInteger(n)) return String(n)
+  return String(Number(n.toPrecision(4)))
+}
+
+export function fmtUsd(n: number): string {
+  return `$${n.toFixed(n < 1 ? 4 : 2)}`
+}
+
+function fmtInt(n: number): string {
+  return Math.round(n).toLocaleString("en-US")
+}
+
+// ---------------------------------------------------------------------------
+// Which act report to explain
+// ---------------------------------------------------------------------------
+
+export interface GraphStatusLite {
+  status?: string
+  error?: string
+  values?: ({ act_report?: ActReport; metadata?: Record<string, unknown> } & Record<string, unknown>) | null
+}
+
+export interface ReportSource {
+  report: ActReport
+  source: string
+  metadata: Record<string, unknown> | null
+}
+
+/**
+ * Live graph state wins: it is updated the moment the act node runs. The
+ * timeline's `act` event is written after the live write and its probe, so it
+ * is a complete copy when graph state is gone (a restarted API with an
+ * in-memory checkpointer), only without the binding step's metadata.
+ */
+export function reportSource(
+  status: GraphStatusLite | null,
+  statusError: string | null,
+  timelineReport: ActReport | null,
+): Field<ReportSource> {
+  const live = status?.values?.act_report
+  if (live && typeof live === "object") {
+    return {
+      value: {
+        report: live,
+        source: "live graph state (/status)",
+        metadata: (status?.values?.metadata as Record<string, unknown> | undefined) ?? null,
+      },
+    }
+  }
+  if (timelineReport) {
+    return { value: { report: timelineReport, source: "the timeline's act event", metadata: null } }
+  }
+  let graph: string
+  if (statusError) graph = `/status failed: ${statusError}`
+  else if (!status) graph = "/status has not answered yet"
+  else if (status.status === "NOT_STARTED") graph = `there is no graph state for this incident${status.error ? ` (${status.error})` : ""}`
+  else if (status.status === "UNKNOWN") graph = "the graph state is empty"
+  else graph = "the agent has not reached the act step"
+  return { missing: `No decisions to explain yet: ${graph}, and the timeline has no act event.` }
+}
+
+// ---------------------------------------------------------------------------
+// Per-action decisions
+// ---------------------------------------------------------------------------
+
+export const DECISION_LABEL: Record<string, { label: string; tone: string }> = {
+  autonomous: { label: "ran on its own", tone: "ok" },
+  requires_approval: { label: "held for approval", tone: "warn" },
+  blocked: { label: "blocked", tone: "crit" },
+}
+
+export const REVERSIBILITY_LABEL: Record<string, string> = {
+  reversible: "reversible: trivially undone",
+  risky: "risky: undoable only with a plan",
+  irreversible: "irreversible: cannot be safely undone",
+  read_only: "read only: changes nothing",
+}
+
+export interface Probability {
+  probability: number
+  threshold: number
+  meets: boolean
+}
+
+export type Binding =
+  | { state: "bound"; kind: string; facts: [string, string][] }
+  | { state: "unbound"; reason: string }
+  | { state: "none"; note: string }
+
+export interface ActionWhy {
+  index: number
+  actionType: string
+  target: string
+  namespace: string
+  decision: Field<{ raw: string; label: string; tone: string }>
+  reason: Field<string>
+  probability: Field<Probability>
+  reversibility: Field<string>
+  binding: Binding
+  command?: string
+}
+
+const NO_BINDING_NOTE =
+  "No binding recorded. Only writes carry one (rollback, restart, resource or env patch, " +
+  "scale, pod recreation), and the executor refuses a write that has none."
+
+function shortHash(v: unknown): string {
+  const s = text(v)
+  return s.length > 12 ? s.slice(0, 12) : s
+}
+
+function revision(v: unknown): string {
+  return v === null || v === undefined || v === "" ? "" : ` (rev ${String(v)})`
+}
+
+function images(v: unknown): string {
+  if (!v || typeof v !== "object") return ""
+  return Object.entries(v as Record<string, unknown>)
+    .map(([c, img]) => `${c}=${String(img)}`)
+    .join(", ")
+}
+
+function kv(v: unknown): string {
+  if (!v || typeof v !== "object") return ""
+  return Object.entries(v as Record<string, unknown>)
+    .map(([k, x]) => `${k}=${x === null || x === undefined ? "unset" : String(x)}`)
+    .join(", ")
+}
+
+/** Read one binding object (`rollback_binding` or `precondition`) from an action's parameters. */
+function bindingFromParams(key: string, raw: unknown): Binding | null {
+  if (!raw || typeof raw !== "object") return null
+  const b = raw as Record<string, unknown>
+  const unbound = text(b.unbound_reason)
+  if (unbound) return { state: "unbound", reason: unbound }
+  const facts: [string, string][] = []
+  const push = (k: string, v: string) => {
+    if (v) facts.push([k, v])
+  }
+  const ns = text(b.namespace)
+  let kind = "write"
+  if (key === "rollback_binding") {
+    kind = "rollback"
+    push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
+    push("expects template", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
+    push("rolls back to", `${shortHash(b.to_template_hash)}${revision(b.to_revision)}`)
+    push("expected images", images(b.expected_images))
+    push("target images", images(b.to_images))
+  } else if (b.expected_uid !== undefined) {
+    kind = "pod"
+    const owner = (b.owner ?? {}) as Record<string, unknown>
+    push("pod", `${text(b.pod)}${ns ? ` -n ${ns}` : ""}`)
+    push("expects UID", text(b.expected_uid))
+    push("owner", [text(owner.kind), text(owner.name)].filter(Boolean).join("/"))
+    push("phase", text(b.phase))
+    push("node", text(b.node))
+  } else if (b.expected_replicas !== undefined) {
+    kind = "replicas"
+    push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
+    push("expects replicas", String(b.expected_replicas))
+  } else if (b.expected_template_hash !== undefined) {
+    kind = "template"
+    push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
+    push("expects template", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
+    push("expected images", images(b.expected_images))
+    push("container", text(b.container))
+    push("prior limits", kv(b.prior_limits))
+    push("prior env", kv(b.prior_env))
+  } else {
+    return null
+  }
+  push("observed", text(b.observed_at))
+  return { state: "bound", kind, facts }
+}
+
+function resolveBinding(
+  report: ActionReport,
+  index: number,
+  records: BindingRecord[],
+): Binding {
+  const params = report.parameters ?? {}
+  for (const key of ["rollback_binding", "precondition"]) {
+    const b = bindingFromParams(key, params[key])
+    if (b) return b
+  }
+  // The plan's copy lost its parameters (an older run); the binding node's own
+  // record still says whether the write was bound and why not.
+  const record = records.find((r) => r.action_index === index)
+  if (record?.bound === true) {
+    return {
+      state: "bound",
+      kind: text(record.tool) || "write",
+      facts: [["detail", "bound, but the act report's copy of the action carries no binding details"]],
+    }
+  }
+  if (record?.bound === false) {
+    return { state: "unbound", reason: text(record.reason) || "the binding step gave no reason" }
+  }
+  return { state: "none", note: NO_BINDING_NOTE }
+}
+
+function probabilityFor(action: ActionReport, report: ActReport): Field<Probability> {
+  const p = action.calibrated_action_probability
+  const t = action.minimum_autonomy_probability
+  if (num(p) && num(t)) return { value: { probability: p, threshold: t, meets: p >= t } }
+  if ((action.action_type ?? "").toLowerCase() === "escalate") {
+    return { missing: "Not needed: an escalation only pages people and changes nothing in the cluster." }
+  }
+  const calibrated = action.confidence_calibrated ?? report.confidence_status === "calibrated"
+  if (!calibrated) {
+    const why = text(report.autonomy_blocked_reason) || "no calibration artifact applied to this run"
+    const raw = num(report.raw_action_confidence)
+      ? ` The model reported ${fmtNum(report.raw_action_confidence)} itself; the gate does not accept a self-reported confidence as authorization.`
+      : ""
+    return { missing: `No calibrated probability: ${why}.${raw}` }
+  }
+  if (num(p)) return { missing: `Probability ${fmtNum(p)} was recorded with no threshold to compare it against.` }
+  return { missing: "Not recorded for this action." }
+}
+
+export function actionWhys(
+  report: ActReport | null | undefined,
+  metadata?: Record<string, unknown> | null,
+): ActionWhy[] {
+  const actions = report?.action_reports ?? []
+  const records: BindingRecord[] = [
+    ...((metadata?.write_preconditions as BindingRecord[] | undefined) ?? []),
+    ...((metadata?.rollback_bindings as BindingRecord[] | undefined) ?? []),
+  ].filter((r) => r && typeof r === "object")
+  return actions.map((a, index) => {
+    const decisionRaw = text(a.decision)
+    const known = DECISION_LABEL[decisionRaw]
+    const reversibilityRaw = text(a.reversibility)
+    return {
+      index,
+      actionType: text(a.action_type) || "action",
+      target: text(a.target),
+      namespace: text(a.namespace),
+      decision: decisionRaw
+        ? { value: { raw: decisionRaw, label: known?.label ?? decisionRaw, tone: known?.tone ?? "sel" } }
+        : { missing: "The gate recorded no decision for this action." },
+      reason: text(a.reason) ? { value: text(a.reason) } : { missing: "The gate recorded no reason." },
+      probability: probabilityFor(a, report ?? {}),
+      reversibility: reversibilityRaw
+        ? { value: REVERSIBILITY_LABEL[reversibilityRaw] ?? reversibilityRaw }
+        : { missing: "Not recorded." },
+      binding: resolveBinding(a, index, records),
+      command: text(a.command) || undefined,
+    }
+  })
+}
+
+/** The plan-level facts the per-action decisions rest on. */
+export interface PlanWhy {
+  aggregate: Field<string>
+  severity: Field<string>
+  rationale?: string
+  unknownTelemetry: boolean
+  noActions?: string
+}
+
+export function planWhy(report: ActReport | null | undefined): PlanWhy {
+  const r = report ?? {}
+  const measured = text(r.severity)
+  const policy = text(r.policy_severity)
+  let severity: Field<string> = { missing: "Not recorded." }
+  if (measured && policy && policy !== measured) {
+    severity = { value: `${policy} (measured ${measured}, rounded up because the diagnosis was unsure)` }
+  } else if (measured || policy) {
+    severity = { value: policy || measured }
+  }
+  let noActions: string | undefined
+  if ((r.action_reports ?? []).length === 0) {
+    if (text(r.runbook_gap)) noActions = `No runbook prescribes a fix: ${text(r.runbook_gap)}`
+    else if (text(r.planning_failed)) noActions = `The planner failed: ${text(r.planning_failed)}`
+    else if (r.plan_present === false) noActions = "There was no remediation plan to gate."
+    else noActions = "The act report lists no actions."
+  }
+  return {
+    aggregate: text(r.aggregate_decision)
+      ? { value: DECISION_LABEL[text(r.aggregate_decision)]?.label ?? text(r.aggregate_decision) }
+      : { missing: "Not recorded." },
+    severity,
+    rationale: text(r.severity_rationale) || undefined,
+    unknownTelemetry: r.unknown_telemetry === true,
+    noActions,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recovery probe
+// ---------------------------------------------------------------------------
+
+export interface ProbeWhy {
+  status: string
+  signal: string
+  before: Field<string>
+  after: Field<string>
+  threshold: Field<string>
+  improvement?: string
+  detail?: string
+  promql?: string
+}
+
+function reading(v: unknown, signal: string): string | null {
+  if (!num(v)) return null
+  if (signal === "alert_state") return `${fmtNum(v)} (${v >= 1 ? "firing" : "clear"})`
+  return fmtNum(v)
+}
+
+/** The probe the live act node ran after a write, or why there is none. */
+export function probeWhy(report: ActReport | null | undefined): Field<ProbeWhy> {
+  const r = report ?? {}
+  const v = r.verification
+  if (!v || typeof v !== "object") {
+    if (r.verification_error_type) {
+      return { missing: `The probe itself failed (${r.verification_error_type}), so no reading was taken.` }
+    }
+    if (r.remediation_halted?.reason) {
+      return { missing: `No probe: remediation was halted (${r.remediation_halted.reason}).` }
+    }
+    if (text(r.live_error)) return { missing: `No probe: the live remediation failed (${text(r.live_error)}).` }
+    const executed = (r.live_results ?? []).some((x) => (x.status ?? "").toUpperCase() === "EXECUTED")
+    if (!executed) return { missing: "No probe: nothing was written to the cluster, so there was nothing to verify." }
+    return { missing: "No probe recorded: the executed actions were notifications or reads, which cannot move the metric." }
+  }
+  const signal = text(v.signal)
+  const before = reading(v.original_value, signal)
+  const after = reading(v.current_value, signal)
+  const threshold = num(v.threshold) ? fmtNum(v.threshold) : null
+  return {
+    value: {
+      status: text(v.status) || "UNKNOWN",
+      signal: signal === "alert_state" && text(v.alert_name) ? `alert ${text(v.alert_name)}` : signal || "unrecorded signal",
+      before: before !== null
+        ? { value: before }
+        : { missing: "Not recorded: the act report keeps only the probe's last reading." },
+      after: after !== null ? { value: after } : { missing: "No reading: the probe's query returned nothing." },
+      threshold: threshold !== null ? { value: threshold } : { missing: "Not recorded." },
+      improvement: num(v.improvement_pct) ? `${v.improvement_pct.toFixed(1)}%` : undefined,
+      detail: text(v.detail) || undefined,
+      promql: text(v.promql) || undefined,
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Run strip
+// ---------------------------------------------------------------------------
+
+export interface ModelRoute {
+  model: string
+  tasks: string[]
+}
+
+export interface ManifestWhy {
+  jobId: string
+  sha: string
+  comparable: boolean
+  nonComparableReasons: string[]
+  runs: number
+  codeSha?: string
+  dirty?: boolean
+  models: Field<ModelRoute[]>
+}
+
+/** The newest run manifest among this incident's jobs, or why there is none. */
+export function manifestWhy(
+  jobs: JobLite[] | null,
+  jobsError: string | null,
+  incidentId: string,
+): Field<ManifestWhy> {
+  if (jobsError) return { missing: `Could not read the job list: ${jobsError}` }
+  if (jobs === null) return { missing: "Loading the job list." }
+  const mine = jobs.filter((j) => j.incident_id === incidentId)
+  if (mine.length === 0) return { missing: "No job in this cluster's job list ran this incident." }
+  const withManifest = mine
+    .filter((j) => j.run_manifest)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+  if (withManifest.length === 0) {
+    return {
+      missing: `${mine.length === 1 ? "This incident's job" : `None of this incident's ${mine.length} jobs`} left a run manifest, so the run cannot be compared or reproduced.`,
+    }
+  }
+  const job = withManifest[0]
+  const m = job.run_manifest as RunManifest
+  const body = m.manifest ?? {}
+  const provenance = (body.provenance ?? {}) as Record<string, unknown>
+  const models = (body.models ?? {}) as Record<string, unknown>
+  const routes = Array.isArray(models.routes) ? (models.routes as Record<string, unknown>[]) : []
+  const byModel = new Map<string, string[]>()
+  for (const r of routes) {
+    const model = [text(r.provider), text(r.model_id)].filter(Boolean).join("/") || "unnamed model"
+    const tasks = byModel.get(model) ?? []
+    if (text(r.task_type)) tasks.push(text(r.task_type))
+    byModel.set(model, tasks)
+  }
+  return {
+    value: {
+      jobId: job.id,
+      sha: m.manifest_sha256,
+      comparable: m.comparable,
+      nonComparableReasons: m.non_comparable_reasons ?? [],
+      runs: mine.length,
+      codeSha: text(provenance.code_sha) || undefined,
+      dirty: provenance.working_tree_dirty === true ? true : undefined,
+      models: byModel.size > 0
+        ? { value: [...byModel].map(([model, tasks]) => ({ model, tasks })) }
+        : { missing: "The manifest names no model routes." },
+    },
+  }
+}
+
+export interface CostWhy {
+  calls: Field<string>
+  traceCost: Field<string>
+  ledger: Field<string>
+  tokens: Field<string>
+  fallbacks: string[]
+}
+
+const NOT_HERE =
+  "This API process recorded no model calls for the run. The recorders are in memory, so a run from " +
+  "before the API last restarted, or on another replica, does not show here."
+
+export function costWhy(metrics: AgentMetrics | null, metricsError: string | null): CostWhy {
+  if (metricsError || !metrics) {
+    const why = metricsError ? `Could not read /agent-metrics: ${metricsError}` : "Loading /agent-metrics."
+    return { calls: { missing: why }, traceCost: { missing: why }, ledger: { missing: why }, tokens: { missing: why }, fallbacks: [] }
+  }
+  const ma = metrics.model_accounting ?? {}
+  const tc = metrics.trace_completeness ?? {}
+  const calls = num(ma.calls) ? ma.calls : 0
+  const accountingReasons = (ma.completeness_reasons ?? []).join(", ")
+  const incomplete = calls === 0
+    ? NOT_HERE
+    : `Not known: model accounting is incomplete${accountingReasons ? ` (${accountingReasons})` : ""}.`
+
+  // Trace cost is published only on complete accounting; the root-scoped
+  // figure is in trace_completeness when the root trace exists, else in
+  // model_accounting (incident-scoped).
+  const cost = num(tc.cost_usd) ? tc.cost_usd : num(ma.cost_usd) ? ma.cost_usd : null
+  const bound = tc.cost_bound ?? ma.cost_bound
+  const unfinished = num(tc.unfinished_model_calls) ? tc.unfinished_model_calls : num(ma.unfinished_calls) ? ma.unfinished_calls : 0
+  const sources = (tc.cost_sources?.length ? tc.cost_sources : ma.cost_sources) ?? []
+  let traceCost: Field<string> = { missing: incomplete }
+  if (cost !== null) {
+    const parts = [fmtUsd(cost)]
+    parts.push(bound === "lower_bound" ? `a floor: ${unfinished} call(s) were cut off in flight` : "exact")
+    if (sources.length) parts.push(`priced by ${sources.join(", ")}`)
+    traceCost = { value: parts.join(" · ") }
+  }
+
+  const t = tc.tokens ?? ma.tokens
+  let tokens: Field<string> = { missing: incomplete }
+  if (t && num(t.total)) {
+    const extra = [
+      num(t.input) ? `${fmtInt(t.input)} in` : "",
+      num(t.output) ? `${fmtInt(t.output)} out` : "",
+      num(t.cache_read) && t.cache_read > 0 ? `${fmtInt(t.cache_read)} cache read` : "",
+    ].filter(Boolean)
+    tokens = { value: `${fmtInt(t.total)}${extra.length ? ` (${extra.join(", ")})` : ""}` }
+  }
+
+  const sl = metrics.spend_ledger
+  let ledger: Field<string>
+  if (!sl) ledger = { missing: "Not returned by /agent-metrics." }
+  else if (sl.available === false) ledger = { missing: `The spend ledger could not be read (${sl.error ?? "no reason given"}).` }
+  else if (!num(sl.incident_spent_usd)) ledger = { missing: "The ledger holds nothing for this incident." }
+  else {
+    const n = num(sl.incident_calls) ? ` over ${sl.incident_calls} call(s)` : ""
+    ledger = { value: `${fmtUsd(sl.incident_spent_usd)}${n}` }
+  }
+
+  return {
+    calls: calls > 0 ? { value: String(calls) } : { missing: NOT_HERE },
+    traceCost,
+    ledger,
+    tokens,
+    fallbacks: (ma.fallbacks ?? []).map(
+      (f) => `${f.from ?? "?"} → ${[f.to_provider, f.to_model].filter(Boolean).join("/") || "?"}`,
+    ),
+  }
+}
+
+export interface ReasonLine {
+  code: string
+  text: string
+}
+
+/** Plain words for a trace-completeness reason code; unknown codes pass through. */
+export function describeReason(code: string): string {
+  if (code === "root_trace_not_recorded") {
+    return "This API process holds no trace of the run. The recorders are in memory, so a run from before the API last restarted, or on another replica, does not show here."
+  }
+  if (code === "root_span_missing") return "The run's root span was never started."
+  if (code === "root_span_not_finalized") return "The run is still going, or stopped without closing its trace."
+  if (code === "root_span_failed") return "The run ended in an error."
+  let m = /^missing_span:(.+)$/.exec(code)
+  if (m) return `No ${m[1]} span was recorded.`
+  m = /^missing_attribute:([^:]+):(.+)$/.exec(code)
+  if (m) return `The ${m[1]} span is missing its ${m[2]} attribute.`
+  if (code === "model_accounting:no_model_calls_recorded") return "No model calls were recorded."
+  m = /^model_accounting:.+:trace_not_finalized$/.exec(code)
+  if (m) return "A model call's trace was never finalized."
+  m = /^model_accounting:(.+)$/.exec(code)
+  if (m) return `Model accounting: ${m[1].replace(/_/g, " ")}.`
+  return code.replace(/_/g, " ")
+}
+
+export interface CompletenessWhy {
+  complete: Field<boolean>
+  spans?: number
+  errorSpans?: number
+  rootTraceId?: string
+  reasons: ReasonLine[]
+}
+
+export function completenessWhy(metrics: AgentMetrics | null, metricsError: string | null): CompletenessWhy {
+  if (metricsError || !metrics) {
+    return {
+      complete: { missing: metricsError ? `Could not read /agent-metrics: ${metricsError}` : "Loading /agent-metrics." },
+      reasons: [],
+    }
+  }
+  const tc = metrics.trace_completeness
+  if (!tc || typeof tc.complete !== "boolean") {
+    return { complete: { missing: "/agent-metrics returned no trace completeness." }, reasons: [] }
+  }
+  const reasons = tc.complete
+    ? []
+    : (tc.completeness_reasons ?? []).map((code) => ({ code, text: describeReason(code) }))
+  if (!tc.complete && reasons.length === 0) {
+    reasons.push({ code: "unstated", text: "Marked incomplete with no reason given." })
+  }
+  return {
+    complete: { value: tc.complete },
+    spans: num(tc.spans) ? tc.spans : undefined,
+    errorSpans: num(tc.error_spans) ? tc.error_spans : undefined,
+    rootTraceId: text(tc.root_trace_id) || undefined,
+    reasons,
+  }
+}
