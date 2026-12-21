@@ -6,15 +6,12 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { type SLO, type SLOStatus, round } from "@/lib/console"
+import { type SLO, type SLOStatus, type BudgetView, budgetView, burnText, round } from "@/lib/console"
 
 const emptyForm = { name: "", sli_metric: "", target: "99.9", window_days: "30" }
 
-interface Row {
+interface Row extends BudgetView {
   slo: SLO
-  remaining: number
-  breaching: boolean
-  tone: "ok" | "warn" | "crit"
 }
 
 export default function SlosPage() {
@@ -41,11 +38,9 @@ export default function SlosPage() {
         slos.map(async (s) => {
           try {
             const { data } = await api.get<SLOStatus>(`/clusters/${id}/slos/${s.id}/status`)
-            const remaining = Math.max(0, Math.round(100 - data.budget_consumed_percent))
-            const tone: Row["tone"] = remaining < 15 ? "crit" : remaining < 40 ? "warn" : "ok"
-            return { slo: s, remaining, breaching: data.is_breaching, tone }
+            return { slo: s, ...budgetView(data) }
           } catch {
-            return { slo: s, remaining: 100, breaching: false, tone: "ok" as const }
+            return { slo: s, ...budgetView(null) }
           }
         }),
       )
@@ -197,7 +192,7 @@ export default function SlosPage() {
             onChange={(e) => setForm({ ...form, sli_metric: e.target.value })}
           />
           <small style={{ color: "var(--ink3)", fontSize: 10.5 }}>
-            Evaluated against this cluster&apos;s Prometheus every 20s. Needs a Prometheus URL saved on the Infrastructure tab — without one, Current stays at the last value ever recorded.
+            Measured against this cluster&apos;s Prometheus when this page loads, then every 20s while it stays open. The budget is the SLI&apos;s average across the whole window, not its current value. Needs a Prometheus URL saved on the Infrastructure tab — without one, or without data, the budget shows as unmeasured, never as full.
           </small>
         </div>
         <div style={{ display: "flex", gap: 12 }}>
@@ -294,17 +289,23 @@ export default function SlosPage() {
                     {r.slo.sli_metric}
                   </td>
                   <td>{r.slo.target}%</td>
-                  <td className={r.tone === "crit" ? "bad" : r.tone === "warn" ? "warnc" : ""}>{r.slo.current_value === null ? "—" : `${round(r.slo.current_value, 2)}%`}</td>
+                  <td className={r.tone === "crit" ? "bad" : r.tone === "warn" ? "warnc" : ""}>{r.current === null ? "—" : `${round(r.current, 2)}%`}</td>
                   <td className="l">
                     <div className="sx-track" style={{ height: 6 }}>
-                      <span style={{ width: `${r.remaining}%`, background: `var(--${r.tone})` }} />
+                      <span style={{ width: `${r.remaining ?? 0}%`, background: r.tone === "unknown" ? "var(--ink3)" : `var(--${r.tone})` }} />
                     </div>
-                    <small className="sx-mono" style={{ fontSize: 10, color: "var(--ink3)" }}>
-                      {r.remaining}% remaining · {r.slo.window_days}d
+                    <small className="sx-mono" style={{ fontSize: 10, color: "var(--ink3)", display: "block" }}>
+                      {r.remaining === null ? r.note : `${r.remaining}% remaining`} · {r.slo.window_days}d
+                      {r.coverage !== null && r.coverage < 99.5 ? ` · data for ${Math.round(r.coverage)}% of it` : ""}
                     </small>
+                    {burnText(r) && (
+                      <small className="sx-mono" style={{ fontSize: 10, color: "var(--ink3)", display: "block" }}>{burnText(r)}</small>
+                    )}
                   </td>
                   <td>
-                    <span className={`sx-badge ${r.breaching ? "crit" : r.tone}`}>{r.breaching ? "Breaching" : r.tone === "ok" ? "Healthy" : "At risk"}</span>
+                    <span className={`sx-badge ${r.breaching ? "crit" : r.tone === "unknown" ? "" : r.tone}`}>
+                      {r.breaching ? "Breaching" : r.tone === "unknown" ? "Unknown" : r.tone === "ok" ? "Healthy" : "At risk"}
+                    </span>
                   </td>
                   <td>
                     {confirmDelete === r.slo.id ? (

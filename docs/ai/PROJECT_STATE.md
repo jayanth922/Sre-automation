@@ -41,8 +41,12 @@ Rule: batch fixes, verify offline, then spend.
 - Branch `remove-cluster` (local, unpushed): Remove-cluster control on
   Settings → Safety (typed name, admin only); `DELETE /clusters/{id}` now
   409s while work is in flight; the dashboard restores the session before
-  a load's first request. A Playwright click-through of 25 views found
-  both bugs it fixes; all signed-in views now clean.
+  a load's first request.
+- Branch `frontend-audit-fixes` (from `remove-cluster`, uncommitted):
+  the 19-page audit (`docs/ai/FRONTEND_AUDIT.md`) and its fix batch: SLO
+  budget over the window, profile-driven NL query, no false claims, audit
+  trail detail, trigger 503 and retry, rail status, second cluster,
+  webhook snippet, password minimum.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
@@ -56,10 +60,10 @@ Rule: batch fixes, verify offline, then spend.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
-- **Frontend completeness (owner, 2026-12-21):** "a lot of functionalities
-  in frontend are not properly built". Not yet itemized. The click-through
-  covered page loads and tabs, no write flows. Thin views (maybe honest
-  empty states): open incidents, SLOs, Insights, Services, Analytics.
+- **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
+  views are fixed on `frontend-audit-fixes`. Open half-built items are
+  listed in FRONTEND_AUDIT.md: Connections k8s/LLM rows, change-password
+  UI, invitation list. Not yet exercised in a browser: write flows.
 - With learning on, each run teaches the agent: back up and clear its
   learned items, with approval, after each run. None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -71,7 +75,8 @@ Rule: batch fixes, verify offline, then spend.
   failed requests always measures SEV4 (severity rule unchanged: owner's call).
 
 ## Relevant files
-- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages),
+- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
+  `docs/ai/FRONTEND_AUDIT.md`),
   `components/console/`, `lib/{auth-context,console}.tsx|ts`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
@@ -93,13 +98,10 @@ Rule: batch fixes, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-Frontend functional audit, then one fix batch, in a fresh session:
-1. For each of the 19 pages, list every control and data view, trace it to
-   its API route and backend, and classify it: works, half-built, fake or
-   dead. Use the screenshots in main checkout
-   `reports/dashboard-clickthrough-20261220/`.
-2. Fix on a new branch from `remove-cluster`; verify offline.
-3. With approval: Codespace deploy, extend `clickthrough.py` to the write
-   flows, re-run, stop the Codespace.
-Pending owner approval: push `remove-cluster` and open its PR. Optional paid: repeat dev
+1. Owner review of `frontend-audit-fixes`; commit it, with approval.
+2. With approval: Codespace deploy, extend `clickthrough.py` to the write
+   flows (trigger, settings save, NL query, second cluster), re-run, stop
+   the Codespace.
+3. Next fix batch: the open rows in FRONTEND_AUDIT.md.
+Pending owner approval: push `remove-cluster` and `frontend-audit-fixes`, open PRs. Optional paid: repeat dev
 batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.

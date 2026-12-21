@@ -91,12 +91,55 @@ export interface SLO {
   last_calculated: string | null
 }
 
+// Every measured field is null when Prometheus could not answer for it.
 export interface SLOStatus {
   slo: SLO
-  budget_consumed_percent: number
+  current_value: number | null
+  budget_consumed_percent: number | null
+  window_coverage_percent: number | null
   burn_rate_1h: number | null
   burn_rate_6h: number | null
-  is_breaching: boolean
+  is_breaching: boolean | null
+}
+
+export interface BudgetView {
+  /** Budget left across the window, 0–100; null when it was not measured. */
+  remaining: number | null
+  tone: "ok" | "warn" | "crit" | "unknown"
+  breaching: boolean
+  current: number | null
+  coverage: number | null
+  burn1h: number | null
+  burn6h: number | null
+  /** Why `remaining` is null, in words for the page. */
+  note: string | null
+}
+
+/** One SLO's status as the console draws it. `status` is null when the status
+ *  request itself failed. Neither case may read as a full, healthy budget. */
+export function budgetView(status: SLOStatus | null): BudgetView {
+  if (!status) {
+    return { remaining: null, tone: "unknown", breaching: false, current: null, coverage: null, burn1h: null, burn6h: null, note: "status unavailable" }
+  }
+  const base = {
+    current: status.current_value,
+    coverage: status.window_coverage_percent,
+    burn1h: status.burn_rate_1h,
+    burn6h: status.burn_rate_6h,
+  }
+  if (status.budget_consumed_percent === null) {
+    return { ...base, remaining: null, tone: "unknown", breaching: false, note: "no data for this window" }
+  }
+  const remaining = Math.max(0, Math.round(100 - status.budget_consumed_percent))
+  const tone = remaining < 15 ? "crit" : remaining < 40 ? "warn" : "ok"
+  return { ...base, remaining, tone, breaching: status.is_breaching === true, note: null }
+}
+
+/** "burn 1h 0.4× · 6h 0.2×", or null when neither window was measured. */
+export function burnText(v: BudgetView): string | null {
+  if (v.burn1h === null && v.burn6h === null) return null
+  const x = (n: number | null) => (n === null ? "—" : `${n < 10 ? n.toFixed(1) : Math.round(n)}×`)
+  return `burn 1h ${x(v.burn1h)} · 6h ${x(v.burn6h)}`
 }
 
 export interface MetricsSnapshot {
@@ -134,6 +177,10 @@ export interface NLQueryResult {
   valid: boolean
   executed: boolean
   data: unknown
+  /** The answer's unit ("%", "ms", "req/s", "errors"), null when the profile's own query sets it. */
+  unit?: string | null
+  /** The service the answer is scoped to; null means the whole cluster. */
+  service?: string | null
   error: string | null
 }
 
@@ -215,6 +262,17 @@ export function clusterStatusTone(s: Cluster["status"]): string {
   return "var(--crit)"
 }
 
+/** What the cluster's status square means, in words. The status is the age
+ *  of the last signal the platform received from the cluster, which in API
+ *  mode is an Alertmanager webhook delivery, so a quiet cluster with no alert
+ *  firing drifts to "offline" while every service is healthy. */
+export function clusterSignal(c: Cluster): string {
+  if (c.status === "maintenance") return "maintenance · break glass on"
+  if (!c.last_heartbeat) return "no signal yet · Alertmanager has never called"
+  const via = c.heartbeat_source ? ` from ${c.heartbeat_source}` : ""
+  return `${c.status} · last signal${via} ${timeAgo(c.last_heartbeat)}`
+}
+
 export function cap(s: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s
 }
@@ -251,6 +309,21 @@ export function fmtTimeUTC(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return "—"
   return d.toISOString().slice(11, 19)
+}
+
+/** "2026-12-20 14:03:09" in UTC, for records that span days. */
+export function fmtDateTimeUTC(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "—"
+  return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 19)}`
+}
+
+/** The API's own reason for a failed request (FastAPI's string `detail`),
+ *  else `fallback`. A 503 that names the missing setting is more use than a
+ *  generic "unreachable". */
+export function apiErrorDetail(e: unknown, fallback: string): string {
+  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  return typeof detail === "string" && detail.trim() ? detail : fallback
 }
 
 export function round(n: number | null | undefined, dp = 2): string {

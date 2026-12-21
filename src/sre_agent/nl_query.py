@@ -74,6 +74,10 @@ class QueryPlan:
     valid: bool
     reason: str = ""
     generated_by: str = "template"  # "template" | "llm"
+    # Set by plan_for_profile: the answer's unit, and the service it is scoped
+    # to (None = the whole cluster), so the console can say what it answered.
+    unit: Optional[str] = None
+    service: Optional[str] = None
 
 
 @dataclass
@@ -248,6 +252,86 @@ def plan_and_generate(question: str) -> QueryPlan:
     promql = build_promql(intent)
     valid, reason = validate_promql(promql)
     return QueryPlan(question, steps, intent, promql, valid, reason)
+
+
+# ── Profile-driven planning: the console's question box ──────────────────────
+#
+# The templates above name the demo application's metrics, and
+# _KNOWN_SERVICES names its services. A cluster that has saved an
+# observability profile has told the platform its own metric names, so the
+# console plans from those: the same intents, rendered against this cluster's
+# request counter, status label, latency histogram and CPU/memory queries, and
+# validated against exactly the identifiers that profile names. Questions only
+# the demo app could answer (payment failures, a payment provider's status, a
+# database histogram) are refused rather than answered from metrics the
+# cluster may not have.
+
+_PROFILE_KINDS = ("error_rate", "error_count", "latency", "traffic", "saturation")
+
+
+def match_service(question: str, services: List[str]) -> Optional[str]:
+    """The longest of `services` named as a whole word in the question."""
+    q = " ".join(question.lower().split())
+    hits = [
+        s for s in services
+        if s and re.search(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", q)
+    ]
+    return max(hits, key=len) if hits else None
+
+
+def _label_value(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def plan_for_profile(
+    question: str, cfg: Dict[str, str], services: Optional[List[str]] = None
+) -> QueryPlan:
+    """Plan a console question from a resolved metrics profile
+    (``metrics_profile.resolve``). No I/O: `services` is the cluster's own
+    service-label values, fetched by the caller."""
+    from sre_agent import metrics_profile as mp
+
+    steps = ["parse intent", "generate PromQL from this cluster's profile", "validate query", "execute"]
+    intent = parse_intent(question)
+    if intent is None or intent.metric_kind not in _PROFILE_KINDS:
+        return QueryPlan(
+            question, steps, intent, "", False,
+            "Ask about error rate, error count, latency, traffic, or CPU/memory: "
+            "those are the signals this cluster's metrics profile names.",
+        )
+    service = match_service(question, services or [])
+    intent.service = service
+    w = intent.window
+    svc = f'{cfg["service_label"]}="{_label_value(service)}"' if service else ""
+    sel = mp._sel(cfg, svc)
+    err = mp._sel(cfg, svc, f'{cfg["status_label"]}=~"{_label_value(cfg["error_regex"])}"')
+    req, hist = cfg["request_metric"], f'{cfg["latency_histogram"]}_bucket'
+    allowed = {req, hist}
+    unit: Optional[str]
+    if intent.metric_kind == "error_rate":
+        promql = f"(sum(rate({req}{err}[{w}])) or vector(0)) / (sum(rate({req}{sel}[{w}])) > 0) * 100"
+        unit = "%"
+    elif intent.metric_kind == "error_count":
+        promql = f"sum(increase({req}{err}[{w}]))"
+        unit = "errors"
+    elif intent.metric_kind == "latency":
+        promql = f"histogram_quantile({intent.quantile}, sum by (le) (rate({hist}{sel}[{w}]))) * 1000"
+        unit = "ms"
+    elif intent.metric_kind == "traffic":
+        promql = f"sum(rate({req}{sel}[{w}]))"
+        unit = "req/s"
+    else:
+        # The profile's CPU and memory queries are whole expressions the admin
+        # wrote, cluster-wide by construction; they run as saved, and may use
+        # only the identifiers they already contain.
+        q = " ".join(question.lower().split())
+        key = "cpu_query" if "cpu" in q else "mem_query"
+        promql = cfg[key]
+        allowed = set(_identifiers_to_check(promql))
+        unit = None
+        intent.service = service = None
+    valid, reason = validate_promql(promql, frozenset(allowed))
+    return QueryPlan(question, steps, intent, promql, valid, reason, unit=unit, service=service)
 
 
 # ── Production-grade augmentation: live catalog, real parser, LLM fallback ──

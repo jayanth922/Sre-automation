@@ -43,16 +43,6 @@ async def trigger_incident(
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")
 
-    # Check for duplicate incident
-    existing = await crud.find_duplicate_incident(db, cluster_id, payload.title)
-    if existing:
-        logger.info(f"Dedup: incident '{payload.title}' already open as {existing.id}")
-        return existing
-
-    # 1. Create Incident Record
-    incident = await crud.create_incident(db, payload, cluster_id)
-
-    # 2. Enqueue a durable leased investigation job (idempotent per incident).
     from sre_agent.job_worker import enqueue_and_kick
 
     parsed_labels: dict = {}
@@ -69,28 +59,54 @@ async def trigger_incident(
         except Exception as parse_err:
             logger.debug(f"Could not parse labels from description: {parse_err}")
 
-    try:
-        await enqueue_and_kick(
-            db=db,
-            cluster_id=cluster.id,
-            organization_id=cluster.org_id,
-            incident_id=incident.id,
-            alert_name=payload.title,
-            alert_labels=parsed_labels,
-            alert_annotations=parsed_annotations,
-            alert_starts_at=None,
-            alert_severity=(
-                payload.severity.value
-                if hasattr(payload.severity, "value")
-                else str(payload.severity)
-            ),
-            triggered_by="manual_trigger",
-        )
-    except Exception as e:
-        logger.error(
-            f"Failed to enqueue investigation for incident {incident.id}: {e}"
-        )
+    async def queue(incident: models.Incident) -> None:
+        """Enqueue a durable leased investigation job (idempotent per incident
+        while one is pending or running). A failure is the caller's to see:
+        this used to be logged and swallowed, so the console said
+        "Investigation started" for an incident nothing would ever work."""
+        try:
+            await enqueue_and_kick(
+                db=db,
+                cluster_id=cluster.id,
+                organization_id=cluster.org_id,
+                incident_id=incident.id,
+                alert_name=payload.title,
+                alert_labels=parsed_labels,
+                alert_annotations=parsed_annotations,
+                alert_starts_at=None,
+                alert_severity=(
+                    payload.severity.value
+                    if hasattr(payload.severity, "value")
+                    else str(payload.severity)
+                ),
+                triggered_by="manual_trigger",
+            )
+        except Exception as e:
+            logger.error(f"Failed to enqueue investigation for incident {incident.id}: {e}")
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Incident {str(incident.id)[:8]} was recorded, but its investigation "
+                    "could not be queued. Trigger it again with the same title to queue it."
+                ),
+            )
 
+    # An open incident with this title is returned rather than duplicated. If
+    # it never got a job (its first enqueue failed), this is the retry the
+    # 503 above asks for. An incident that already had one is not
+    # re-investigated: a finished job means the agent already worked it.
+    existing = await crud.find_duplicate_incident(db, cluster_id, payload.title)
+    if existing:
+        logger.info(f"Dedup: incident '{payload.title}' already open as {existing.id}")
+        had_job = await db.execute(
+            select(models.Job.id).where(models.Job.incident_id == existing.id).limit(1)
+        )
+        if had_job.first() is None:
+            await queue(existing)
+        return existing
+
+    incident = await crud.create_incident(db, payload, cluster_id)
+    await queue(incident)
     return incident
 
 
