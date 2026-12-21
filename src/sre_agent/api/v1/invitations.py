@@ -3,8 +3,9 @@
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -127,6 +128,93 @@ async def create_invitation(
         expires_at=invitation.expires_at,
         token=raw_token,
     )
+
+
+@organization_router.get("", response_model=List[schemas.InvitationResponse])
+async def list_invitations(
+    org_id: uuid.UUID,
+    admin: models.User = Depends(require_admin),
+    db: AsyncSession = Depends(database.get_db),
+):
+    """The organization's pending invitations: not accepted, revoked or expired.
+
+    Pending is the only state an admin can act on, and it is the one that
+    still lets someone in, so it is the one worth listing.
+    """
+    if admin.org_id != org_id:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        select(models.OrgInvitation, models.User.email)
+        .outerjoin(models.User, models.User.id == models.OrgInvitation.invited_by_user_id)
+        .where(
+            models.OrgInvitation.organization_id == org_id,
+            models.OrgInvitation.accepted_at.is_(None),
+            models.OrgInvitation.revoked_at.is_(None),
+            models.OrgInvitation.expires_at > now,
+        )
+        .order_by(models.OrgInvitation.created_at.desc())
+    )
+    return [
+        schemas.InvitationResponse(
+            id=invitation.id,
+            email=invitation.email,
+            role=invitation.role,
+            expires_at=invitation.expires_at,
+            created_at=invitation.created_at,
+            invited_by_email=inviter_email,
+        )
+        for invitation, inviter_email in result.all()
+    ]
+
+
+@organization_router.delete("/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_invitation(
+    org_id: uuid.UUID,
+    invitation_id: uuid.UUID,
+    admin: models.User = Depends(require_admin),
+    db: AsyncSession = Depends(database.get_db),
+):
+    """Revoke a pending invitation, so its link stops working.
+
+    The row lock is the one acceptance takes, so a revoke and an accept of
+    the same invitation are serialised: whichever commits second sees the
+    other's result. Revoking twice is a no-op, not an error.
+    """
+    if admin.org_id != org_id:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    result = await db.execute(
+        select(models.OrgInvitation)
+        .where(
+            models.OrgInvitation.id == invitation_id,
+            models.OrgInvitation.organization_id == org_id,
+        )
+        .with_for_update()
+    )
+    invitation = result.scalars().first()
+    if invitation is None:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if invitation.accepted_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This invitation was already accepted. Deactivate the member instead.",
+        )
+    if invitation.revoked_at is not None:
+        await db.rollback()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    invitation.revoked_at = datetime.now(timezone.utc)
+    db.add(
+        _audit_event(
+            organization_id=org_id,
+            actor_id=str(admin.id),
+            action_type="ORG_INVITATION_REVOKED",
+            invitation_id=invitation.id,
+            details={"email": invitation.email, "role": _role_value(invitation.role)},
+        )
+    )
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/accept", response_model=schemas.UserResponse)

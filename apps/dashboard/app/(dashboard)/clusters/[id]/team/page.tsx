@@ -24,6 +24,25 @@ interface Invitation {
   token: string
 }
 
+// A pending invitation as the list returns it. The token is not in it: only
+// its hash is stored.
+interface PendingInvitation {
+  id: string
+  email: string
+  role: "admin" | "member"
+  expires_at: string
+  created_at: string
+  invited_by_email: string | null
+}
+
+function errorDetail(e: unknown, fallback: string): string {
+  const ax = e as { response?: { status?: number; data?: { detail?: unknown } } }
+  const detail = ax.response?.data?.detail
+  if (typeof detail === "string") return detail
+  if (ax.response?.status === 429) return "Too many attempts. Wait a minute and try again."
+  return fallback
+}
+
 export default function TeamPage() {
   const { user } = useAuth()
   const isAdmin = (user?.role ?? "member") === "admin"
@@ -49,6 +68,16 @@ export default function TeamPage() {
   const [invite, setInvite] = useState<Invitation | null>(null)
   const [copied, setCopied] = useState(false)
   const [origin, setOrigin] = useState("")
+  const [orgErr, setOrgErr] = useState<string | null>(null)
+  const [pending, setPending] = useState<PendingInvitation[] | null>(null)
+  const [pendingErr, setPendingErr] = useState<string | null>(null)
+  const [revoking, setRevoking] = useState<string | null>(null)
+  const [pwCurrent, setPwCurrent] = useState("")
+  const [pwNew, setPwNew] = useState("")
+  const [pwConfirm, setPwConfirm] = useState("")
+  const [pwSaving, setPwSaving] = useState(false)
+  const [pwErr, setPwErr] = useState<string | null>(null)
+  const [pwDone, setPwDone] = useState(false)
 
   const orgId = user?.org_id ?? ""
   const inviteLink = invite
@@ -58,6 +87,63 @@ export default function TeamPage() {
   useEffect(() => {
     setOrigin(window.location.origin)
   }, [])
+
+  const loadPending = useCallback(async () => {
+    if (!isAdmin || !orgId) return
+    try {
+      const r = await api.get<PendingInvitation[]>(`/organizations/${orgId}/invitations`)
+      setPending(r.data)
+      setPendingErr(null)
+    } catch (e) {
+      setPendingErr(errorDetail(e, "Could not load the pending invitations."))
+    }
+  }, [isAdmin, orgId])
+
+  useEffect(() => {
+    loadPending()
+  }, [loadPending])
+
+  const revokeInvitation = async (inv: PendingInvitation) => {
+    if (!window.confirm(`Revoke the invitation for ${inv.email}? Its link stops working at once.`)) return
+    setRevoking(inv.id)
+    setPendingErr(null)
+    try {
+      await api.delete(`/organizations/${orgId}/invitations/${inv.id}`)
+      if (invite?.id === inv.id) {
+        setInvite(null)
+        setCopied(false)
+      }
+    } catch (e) {
+      setPendingErr(errorDetail(e, `Could not revoke the invitation for ${inv.email}. It still works.`))
+    } finally {
+      setRevoking(null)
+      await loadPending()
+    }
+  }
+
+  const pwProblem =
+    pwNew && pwNew.length < 8
+      ? "The new password needs at least 8 characters."
+      : pwConfirm && pwConfirm !== pwNew
+        ? "The two new passwords differ."
+        : null
+
+  const changePassword = async () => {
+    setPwSaving(true)
+    setPwErr(null)
+    setPwDone(false)
+    try {
+      await api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew })
+      setPwCurrent("")
+      setPwNew("")
+      setPwConfirm("")
+      setPwDone(true)
+    } catch (e) {
+      setPwErr(errorDetail(e, "Could not change your password."))
+    } finally {
+      setPwSaving(false)
+    }
+  }
 
   const createInvitation = async () => {
     if (!orgId) return
@@ -72,6 +158,7 @@ export default function TeamPage() {
       })
       setInvite(data)
       setInviteEmail("")
+      await loadPending()
     } catch (e) {
       const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
       setInviteErr(
@@ -110,8 +197,10 @@ export default function TeamPage() {
     try {
       const r = await api.get<Org>("/organization")
       setOrg(r.data)
-    } catch {
-      /* org info is a nice-to-have; Slack section falls back to no status */
+      setOrgErr(null)
+    } catch (e) {
+      // Without it the Slack and Langfuse rows would read as never connected.
+      setOrgErr(errorDetail(e, "Could not load your organization, so whether Slack and Langfuse are connected is unknown."))
     }
   }, [])
 
@@ -143,6 +232,68 @@ export default function TeamPage() {
   return (
     <ConsolePage title="Team">
       <div style={{ maxWidth: 820 }}>
+        <div id="account" />
+        <SectionTitle title="Your account" meta={user?.email ?? undefined} />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            changePassword()
+          }}
+          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}
+        >
+          {/* Lets a password manager tie the new password to this account. */}
+          <input type="email" name="username" autoComplete="username" value={user?.email ?? ""} readOnly hidden />
+          <input
+            className="sx-input"
+            type="password"
+            autoComplete="current-password"
+            placeholder="Current password"
+            value={pwCurrent}
+            onChange={(e) => setPwCurrent(e.target.value)}
+            disabled={pwSaving}
+            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
+            aria-label="Current password"
+          />
+          <input
+            className="sx-input"
+            type="password"
+            autoComplete="new-password"
+            placeholder="New password (8+ characters)"
+            value={pwNew}
+            onChange={(e) => setPwNew(e.target.value)}
+            disabled={pwSaving}
+            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
+            aria-label="New password"
+          />
+          <input
+            className="sx-input"
+            type="password"
+            autoComplete="new-password"
+            placeholder="New password again"
+            value={pwConfirm}
+            onChange={(e) => setPwConfirm(e.target.value)}
+            disabled={pwSaving}
+            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
+            aria-label="Confirm the new password"
+          />
+          <button
+            type="submit"
+            className="sx-btn"
+            style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
+            disabled={pwSaving || !pwCurrent || !pwNew || pwConfirm !== pwNew || pwNew.length < 8}
+          >
+            {pwSaving ? "Changing…" : "Change password"}
+          </button>
+        </form>
+        <div className="sx-mono" style={{ fontSize: 11, color: pwDone ? "var(--ok)" : "var(--ink3)", marginBottom: 18 }}>
+          {pwProblem ??
+            (pwDone
+              ? "Password changed. Every other session was signed out; this one stays signed in."
+              : "Changing it signs out every other session you have.")}
+        </div>
+        {pwErr && <ErrorNote>{pwErr}</ErrorNote>}
+
+        {orgErr && <ErrorNote>{orgErr}</ErrorNote>}
         <SectionTitle title="Slack" meta="incident notifications for your organization" />
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}>
           <input
@@ -313,7 +464,8 @@ export default function TeamPage() {
             </div>
             <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: invite ? 10 : 18 }}>
               Nothing is emailed — you get a single-use link to pass on yourself. Inviting the same
-              address again revokes the earlier link.
+              address again revokes the earlier link. The link is shown only once; the list below
+              shows who still holds one, and Revoke stops it working.
             </div>
             {inviteErr && <ErrorNote>{inviteErr}</ErrorNote>}
             {invite && (
@@ -353,6 +505,57 @@ export default function TeamPage() {
                   </button>
                 </div>
               </div>
+            )}
+            {pendingErr && <ErrorNote>{pendingErr}</ErrorNote>}
+            {pending === null ? (
+              !pendingErr && (
+                <div style={{ padding: 16, display: "flex", justifyContent: "center" }}>
+                  <Spinner />
+                </div>
+              )
+            ) : pending.length === 0 ? (
+              <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 18 }}>
+                No pending invitations.
+              </div>
+            ) : (
+              <table className="sx-tbl" style={{ marginBottom: 22 }}>
+                <thead>
+                  <tr>
+                    <th className="l">Pending invitation</th>
+                    <th className="l">Role</th>
+                    <th className="l">Invited by</th>
+                    <th className="l">Expires</th>
+                    <th className="l">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pending.map((inv) => (
+                    <tr key={inv.id}>
+                      <td className="l" style={{ fontWeight: 500 }}>{inv.email}</td>
+                      <td className="l">
+                        <span className={`sx-badge ${inv.role === "admin" ? "sel" : "neutral"}`}>
+                          {inv.role === "admin" ? "Admin" : "Member"}
+                        </span>
+                      </td>
+                      <td className="l sx-mono" style={{ fontSize: 11 }}>
+                        {inv.invited_by_email ?? "—"} · {timeAgo(inv.created_at)}
+                      </td>
+                      <td className="l sx-mono" style={{ fontSize: 11 }}>{new Date(inv.expires_at).toLocaleString()}</td>
+                      <td className="l">
+                        <button
+                          className="sx-btn"
+                          style={{ flex: "none", padding: "6px 10px", fontSize: 11.5 }}
+                          disabled={revoking === inv.id}
+                          onClick={() => revokeInvitation(inv)}
+                          title="The link stops working at once"
+                        >
+                          {revoking === inv.id ? "Revoking…" : "Revoke"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </>
         ) : (

@@ -500,3 +500,33 @@ def test_the_token_screen_gives_the_webhook_and_receiver():
     assert "/api/v1/alerts/webhook" in src
     assert "credentials: ${token}" in src
     assert "type: Bearer" in src
+
+
+_TEAM_PAGE = _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "team" / "page.tsx"
+
+
+def test_a_failed_connection_check_says_why():
+    """It said only "Could not run the connection check.", so a 403, a 500
+    and a dead API all looked the same."""
+    src = _SETTINGS_PAGE.read_text()
+    assert "Could not run the connection check: ${connsErr" in src
+    assert "ax.response?.data?.detail" in src
+    # A configured row with an unknown result is not "not set".
+    assert 'c.configured ? "UNKNOWN" : "not set"' in src
+
+
+def test_a_password_can_be_changed_from_the_console():
+    """POST /auth/password existed with no form calling it."""
+    src = _TEAM_PAGE.read_text()
+    assert 'api.post("/auth/password", { current_password: pwCurrent, new_password: pwNew })' in src
+    assert 'autoComplete="current-password"' in src
+    assert 'aria-label="Confirm the new password"' in src
+    assert 'id="account"' in src
+    assert "/team#account" in _RAIL.read_text()
+
+
+def test_a_failed_org_load_is_shown_not_swallowed():
+    """It was swallowed, so Slack and Langfuse read as never connected."""
+    src = _TEAM_PAGE.read_text()
+    assert "setOrgErr(" in src
+    assert "{orgErr && <ErrorNote>{orgErr}</ErrorNote>}" in src

@@ -38,16 +38,16 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PR #63 merged (master `a2cab80`): Remove-cluster control, 409 while work
-  is in flight, session restored before a load's first request, and the
-  removal-500 fix found by the write-flow click-through.
-- PR #64 merged (master `68d4b4d`, CI green, images built): the 19-page
-  audit (`docs/ai/FRONTEND_AUDIT.md`) and its fixes.
+- PRs #63 (Remove-cluster, removal-500 fix) and #64 (the 19-page audit,
+  `docs/ai/FRONTEND_AUDIT.md`, and its fixes) merged: master `68d4b4d`.
+- Branch `frontend-audit-batch2` (worktree `safe-rollback`, verified
+  offline): Connections rows for Kubernetes writes and the LLM key (via
+  executor SSARs and a free `/v1/models` call), failure reasons, the
+  change-password form, and invitation list/revoke. Not yet clicked through.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
-  - 2026-12-21 batch on `3e216fc`, $7.12: four VERIFIED_RECOVERED, one
-    HANDOFF_REQUIRED (per-scenario costs in `docs/ai/AI_RESULTS.md`).
+  - 2026-12-21 batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`).
   - `checkout_leak_with_inventory_noise` is blocked (meridian-shop limit).
   - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
@@ -58,17 +58,17 @@ Rule: batch fixes, verify offline, then spend.
 ## Active problem
 - **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
   views are fixed (master `68d4b4d`). Open half-built items are
-  listed in FRONTEND_AUDIT.md: Connections k8s/LLM rows, change-password
-  UI, invitation list. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
+  listed in FRONTEND_AUDIT.md; batch 2 (Connections, password,
+  invitations) waits for its Codespace click-through. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
 - With learning on, each run teaches the agent: back up and clear its
   learned items, with approval, after each run. None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge catches planted errors
   but failed all 12 real causal chains: single evidence entries only, opens
   no gate. Data: main checkout `reports/judge-calibration-20261220-12cases/`.
-- Not fixed: the bench posts an alert before the rule's hold has passed; a
-  failed run can overwrite a verified `RB-AUTO-<class>-<service>` page. A leak with no
-  failed requests always measures SEV4 (severity rule unchanged: owner's call).
+- Not fixed: the bench alerts before the rule's hold; a failed run can
+  overwrite a verified `RB-AUTO-*` page; a leak with no failed requests
+  measures SEV4 (owner's call).
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
@@ -79,10 +79,12 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3677 passed, 6 skipped (`uv sync
-  --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
+- Full suite: 3710 passed, 10 skipped; 3720 passed with
+  `DATABASE_URL` at a scratch Postgres 15 (OrbStack, port 55432),
+  as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
+  temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit` and eslint pass.
+- Dashboard `tsc --noEmit`, eslint and `next build` pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -96,8 +98,9 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Next fix batch, on branch `frontend-audit-batch2`: the open rows in
-FRONTEND_AUDIT.md (Connections k8s/LLM rows, change-password UI,
-invitation list). Click-through them on the Codespace before the PR.
+Click through `frontend-audit-batch2` on the Codespace (with approval).
+Push, let CI build a release, then `cs_sync_deploy.sh <sha>`: the executor
+image changed. Check Settings → Connections (both new rows), change a password
+and confirm another session is signed out, and invite then revoke. Then the PR.
 Optional paid: repeat dev
 batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.

@@ -98,9 +98,13 @@ export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDeg
       <div className="sx-who">
         <div className="av">{initials}</div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 500, fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <Link
+            href={`${base}/team#account`}
+            title="Your account: change your password"
+            style={{ display: "block", fontWeight: 500, fontSize: 12.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: "inherit", textDecoration: "none" }}
+          >
             {user?.email ?? "—"}
-          </div>
+          </Link>
           <button
             onClick={logout}
             className="sx-mono"

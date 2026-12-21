@@ -123,6 +123,18 @@ class InvitationCreateResponse(BaseModel):
     token: str
 
 
+class InvitationResponse(BaseModel):
+    """A pending invitation as an admin sees it. The token is never in it:
+    only its hash is stored, and the raw value was shown once, at creation."""
+
+    id: uuid.UUID
+    email: str
+    role: UserRole
+    expires_at: datetime
+    created_at: datetime
+    invited_by_email: Optional[str] = None
+
+
 class InvitationAccept(BaseModel):
     token: str = Field(min_length=32)
     password: str = Field(min_length=8)

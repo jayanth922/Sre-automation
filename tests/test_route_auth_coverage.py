@@ -120,7 +120,7 @@ def test_auth_router_me_and_password_require_user_auth():
     src = (_ROOT / "src" / "backend" / "routers" / "auth.py").read_text()
     for route_decorator, fn_name in (
         ('@router.get("/me"', "read_current_user"),
-        ('@router.post("/password")', "reset_password"),
+        ('@router.post("/password"', "reset_password"),
     ):
         idx = src.index(route_decorator)
         fn_idx = src.index(f"def {fn_name}", idx)
