@@ -81,6 +81,9 @@ reports/
 
 # Docker
 .dockerignore
+# The console image's build context is apps/dashboard; without this file a
+# host's node_modules (native binaries) is sent into the Linux build.
+!/apps/dashboard/.dockerignore
 
 # Local config
 config.yaml

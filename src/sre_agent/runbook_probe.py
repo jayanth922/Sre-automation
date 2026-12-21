@@ -57,6 +57,13 @@ _MAX_SERIES = 3
 _MAX_LABEL_CHARS = 120
 _MAX_ERROR_CHARS = 200
 _METRIC_RANGE_TOOL = "get_metric_range"
+_GOLDEN_SIGNALS_TOOL = "get_golden_signals"
+# The envelope sources these probes write and `probe_payload` reads back.
+RUNBOOK_PROBE_SOURCE = "runbook_query_probe"
+GOLDEN_SIGNALS_PROBE_SOURCE = "golden_signals_probe"
+# A golden-signals answer without its one-line summary (an older server, or
+# an error) is shown raw, up to this many characters.
+_MAX_RAW_GOLDEN_CHARS = 600
 # str -> content blocks -> str -> {"result": [...]} is four unwraps deep.
 _MAX_UNWRAP_DEPTH = 6
 
@@ -164,6 +171,15 @@ def _payload_series(raw: Any) -> Optional[List[Dict[str, Any]]]:
     return series
 
 
+def _epoch(stamp: Any) -> float:
+    """A sample's time in epoch seconds. `get_metric_range` writes RFC3339;
+    Prometheus itself, and older recorded results, write epoch seconds."""
+    try:
+        return float(stamp)
+    except (TypeError, ValueError):
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+
+
 def _points(series: Dict[str, Any]) -> List[Tuple[float, float]]:
     raw_points: Sequence[Any]
     if isinstance(series.get("values"), list):
@@ -177,7 +193,7 @@ def _points(series: Dict[str, Any]) -> List[Tuple[float, float]]:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
         try:
-            timestamp, value = float(item[0]), float(item[1])
+            timestamp, value = _epoch(item[0]), float(item[1])
         except (TypeError, ValueError):
             continue
         # "NaN" and "+Inf" are real Prometheus answers and float() accepts
@@ -241,15 +257,17 @@ def summarize_probe(raw: Any) -> str:
 
 def metrics_probe_caller(
     tools: Optional[Sequence[Any]],
+    *,
+    required: str = _METRIC_RANGE_TOOL,
 ) -> Optional[Callable[[str, Dict[str, Any]], Awaitable[Any]]]:
-    """An async caller over the lane's *already bound* metrics tool.
+    """An async caller over the lane's *already bound* metrics tools.
 
     Reusing the bound tool keeps the probe inside the same tenant scoping,
     argument gate and audit trail as any model-issued call, and opens no
-    second MCP connection.
+    second MCP connection. None when the lane does not hold `required`.
     """
     by_name = {getattr(tool, "name", ""): tool for tool in tools or []}
-    if _METRIC_RANGE_TOOL not in by_name:
+    if required not in by_name:
         return None
 
     async def _call(tool_name: str, args: Dict[str, Any]) -> Any:
@@ -352,13 +370,148 @@ async def probe_runbook_queries(
             "incident is live, so do not re-run these at the alert "
             "timestamp; re-run one only to check a change you have made.",
             wrap_untrusted(
-                "runbook_query_probe", payload, max_len=len(payload) + 1
+                RUNBOOK_PROBE_SOURCE, payload, max_len=len(payload) + 1
             ),
         ]
     )
 
 
-def probe_payload(block: str) -> str:
+def _decoded_tool_answer(raw: Any) -> Any:
+    """A bound tool's answer without its LangChain/MCP wrapping.
+
+    The decoded JSON value, or the stripped text when the answer is not JSON
+    (the metrics server reports a failure as a plain "Error: ..." string).
+    """
+    payload: Any = raw
+    for _ in range(_MAX_UNWRAP_DEPTH):
+        if isinstance(payload, tuple) and payload:
+            payload = payload[0]
+            continue
+        block_text = _content_block_text(payload)
+        if block_text is not None:
+            payload = block_text
+            continue
+        if isinstance(payload, str):
+            text = payload.strip()
+            try:
+                decoded = json.loads(text)
+            except (TypeError, ValueError):
+                return text
+            if isinstance(decoded, str):
+                return decoded.strip()
+            payload = decoded
+            continue
+        break
+    return payload
+
+
+def _golden_signals_reading(raw: Any) -> Tuple[str, bool]:
+    """The tool's one-line summary and the instant it read, or why there is none.
+
+    The full answer repeats every PromQL and label set and runs to a few
+    thousand characters. Its first key is a summary of every reading, built
+    so that a cut answer still carries them all, and that line plus the
+    evaluated instant is what a threshold is read from. The flag says
+    whether the tool answered with readings at all.
+    """
+    answer = _decoded_tool_answer(raw)
+    if isinstance(answer, dict):
+        summary = answer.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            scope = answer.get("query_scope")
+            scope = scope if isinstance(scope, dict) else {}
+            lines = [summary.strip()]
+            evaluated_at = scope.get("evaluated_at")
+            if evaluated_at:
+                source = scope.get("evaluated_at_source") or "source not stated"
+                lines.append(f"evaluated at {evaluated_at} ({source})")
+            warning = scope.get("warning")
+            if isinstance(warning, str) and warning.strip():
+                lines.append(f"warning: {warning.strip()[:_MAX_ERROR_CHARS]}")
+            return "\n".join(lines), True
+        text = json.dumps(answer, separators=(",", ":"), default=str)
+    else:
+        text = str(answer if answer is not None else "").strip()
+    if not text:
+        return "no result returned", False
+    if len(text) > _MAX_RAW_GOLDEN_CHARS:
+        text = text[:_MAX_RAW_GOLDEN_CHARS] + "…"
+    return text, False
+
+
+async def probe_golden_signals(
+    service: Optional[str],
+    *,
+    tool_caller: Optional[Callable[[str, Dict[str, Any]], Awaitable[Any]]],
+    timeout_seconds: float = PROBE_TIMEOUT_SECONDS,
+) -> str:
+    """Read the alerting service's golden signals before the lane's first turn.
+
+    In rehearsal 6 (2026-12-19, incident 0cfa5abd) the metrics lane spent its
+    first round on nine `get_metric_range` calls and never called
+    `get_golden_signals`. The reviewing step then found latency and
+    saturation never measured and paid for a second metrics round to read
+    them. One overview call per lane is a fixed cost, so it is the runtime's
+    to make, not a model's to remember.
+
+    Read at "now", like the runbook probe's window end: the question is
+    whether the service is degraded while the lane is looking. Returns a
+    brief-ready block, or "" when there is no service or no tool to ask.
+    """
+    service = (service or "").strip()
+    if tool_caller is None or not service:
+        return ""
+    call = f'get_golden_signals(service="{service}", time="now")'
+    measured = False
+    try:
+        raw = await asyncio.wait_for(
+            tool_caller(_GOLDEN_SIGNALS_TOOL, {"service": service, "time": "now"}),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Golden-signals probe timed out after %.0fs", timeout_seconds)
+        reading = f"probe timed out after {timeout_seconds:.0f}s"
+    except Exception as exc:  # a probe is never allowed to fail the lane
+        logger.warning("Golden-signals probe failed (%s): %s", type(exc).__name__, exc)
+        reading = f"probe failed: {type(exc).__name__}: {str(exc)[:_MAX_ERROR_CHARS]}"
+    else:
+        reading, measured = _golden_signals_reading(raw)
+    indented = "\n".join(f"  {line}" for line in reading.splitlines())
+    payload = f"{call}\n{indented}"
+    if measured:
+        intro = (
+            "get_golden_signals has already been called for you for the "
+            "alerting service at the current time, so this overview cost "
+            "you no turn: p99 latency, traffic, 5xx errors, and CPU and "
+            "memory against their limits. Do not call it again for this "
+            "service this round unless you need a different instant, such "
+            "as the alert's start; spend your turns on the runbook's queries "
+            "and on the signal that separates the competing explanations. "
+            "Its latency comes from this cluster's one configured latency "
+            "histogram, so for an alert raised on another metric it can read "
+            "healthy while the incident is live, and the runbook's own "
+            'queries outrank it. A reading of "no data" or "NOT MEASURED" '
+            "measured nothing: report that signal as not measured, never as "
+            "normal."
+        )
+    else:
+        intro = (
+            "The runtime called get_golden_signals for the alerting service "
+            "before your first turn and got no readings back (below). You "
+            "may call it once yourself. Until something measures them, "
+            "report latency and saturation as not measured, never as normal."
+        )
+    return "\n".join(
+        [
+            intro,
+            wrap_untrusted(
+                GOLDEN_SIGNALS_PROBE_SOURCE, payload, max_len=len(payload) + 1
+            ),
+        ]
+    )
+
+
+def probe_payload(block: str, source: str = RUNBOOK_PROBE_SOURCE) -> str:
     """The measurement lines back out of a block built above.
 
     The probe runs before the lane's first turn and its numbers are the
@@ -369,10 +522,10 @@ def probe_payload(block: str) -> str:
     turned on. Callers use this to keep it.
 
     The envelope is ours and deterministic, so this reads it rather than
-    guessing: one JSON object on its own line between the two markers.
+    guessing: one JSON object on its own line between the two markers. A
+    lane can carry both probes' blocks, so every envelope is checked and
+    the first one written by `source` is read.
     """
-    import json
-
     if not block:
         return ""
     lines = block.splitlines()
@@ -384,11 +537,9 @@ def probe_payload(block: str) -> str:
         try:
             decoded = json.loads(lines[index + 1])
         except (ValueError, TypeError):
-            return ""
-        if not isinstance(decoded, dict):
-            return ""
-        if decoded.get("source") != "runbook_query_probe":
-            return ""
+            continue
+        if not isinstance(decoded, dict) or decoded.get("source") != source:
+            continue
         content = decoded.get("content")
         return content.strip() if isinstance(content, str) else ""
     return ""

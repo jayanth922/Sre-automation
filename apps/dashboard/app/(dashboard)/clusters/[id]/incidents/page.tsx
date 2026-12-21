@@ -24,7 +24,7 @@ export default function IncidentsPage() {
   const { id } = useParams<{ id: string }>()
   // Live incident lifecycle feed — opens/resolves push here so the list reflects
   // them within ~1s instead of waiting for the fallback poll.
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
@@ -32,7 +32,7 @@ export default function IncidentsPage() {
   const [tab, setTab] = useState<Tab>("open")
   const [q, setQ] = useState("")
   const [sevFilter, setSevFilter] = useState<SevFilter>("all")
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
   const [showTrigger, setShowTrigger] = useState(false)
   const [trigger, setTrigger] = useState<TriggerForm>(EMPTY_TRIGGER)
   const [triggering, setTriggering] = useState(false)
@@ -61,11 +61,11 @@ export default function IncidentsPage() {
 
   // Refetch the instant an incident opens or resolves.
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       load()
     }
-  }, [events.length, load])
+  }, [received, load])
 
   const open = incidents.filter((i) => i.status !== "resolved")
   const resolved = incidents.filter((i) => i.status === "resolved")

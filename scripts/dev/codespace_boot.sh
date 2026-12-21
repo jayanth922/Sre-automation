@@ -86,6 +86,13 @@ for attempt in 1 2; do
     break
   fi
   log "k3s did not stay up on attempt $attempt — see /tmp/k3s.log"
+  # A server on its way out outlives its API by some seconds. Checked too soon
+  # it counts as "already running", and the retry waits for it instead of
+  # starting one.
+  for _ in $(seq 1 30); do
+    k3s_alive || break
+    sleep 1
+  done
 done
 
 if [ "$ready" != true ]; then
@@ -122,16 +129,49 @@ else
   fi
 fi
 
-if [ -d /workspaces/Sre-automation/platform ]; then
-  log "ensuring platform docker-compose stack is up"
+# Bring back the last release deploy_release.sh verified, exactly as pinned:
+# never a build, so a resume cannot run code CI did not build.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+RELEASE="$ROOT/.sentinel-release.env"
+if [ ! -f "$RELEASE" ]; then
+  log "WARNING: no verified release recorded; run scripts/deploy/deploy_release.sh <commit>"
+else
+  log "restarting release $(sed -n 's/^SENTINEL_CODE_SHA=//p' "$RELEASE")"
   # Report the failure instead of swallowing it. The redirect is part of what
   # can fail: run under sudo against a log file the normal user owns and bash
   # aborts the command before compose ever starts, which previously looked
   # like a successful boot with no platform stack behind it.
   COMPOSE_LOG="${COMPOSE_LOG:-/tmp/codespace_boot_compose.log}"
-  if ! (cd /workspaces/Sre-automation/platform && docker compose --env-file ../.env up -d) \
-      >> "$COMPOSE_LOG" 2>&1; then
+  platform=(docker compose -f "$ROOT/infra/local/docker-compose.yaml")
+  if [ -f "$ROOT/.env" ]; then
+    platform+=(--env-file "$ROOT/.env")
+  fi
+  # errexit does not apply inside an `if` condition, hence the && chain.
+  if ! (
+    set -a
+    # shellcheck disable=SC1090  # plain assignments, checked by release.py
+    . "$RELEASE"
+    set +a
+    { docker network inspect sre-shared-network > /dev/null 2>&1 ||
+      docker network create sre-shared-network > /dev/null; } &&
+      docker compose -f "$ROOT/services/edge_mcp_servers/docker-compose.yaml" up -d --no-build &&
+      "${platform[@]}" up -d --no-build
+  ) >> "$COMPOSE_LOG" 2>&1; then
     log "WARNING: docker compose up did not succeed — see $COMPOSE_LOG"
+  else
+    verified=false
+    for _ in $(seq 1 30); do
+      if python3 "$ROOT/scripts/deploy/release.py" verify-running "$RELEASE" >> "$COMPOSE_LOG" 2>&1; then
+        verified=true
+        break
+      fi
+      sleep 2
+    done
+    if [ "$verified" = true ]; then
+      log "release is running as recorded"
+    else
+      log "WARNING: containers do not match the recorded release — see $COMPOSE_LOG"
+    fi
   fi
 fi
 

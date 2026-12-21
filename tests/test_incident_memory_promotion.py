@@ -413,3 +413,73 @@ def test_scope_falls_back_to_the_execution_context(monkeypatch):
     assert len(memory.calls) == 1
     assert memory.calls[0]["organization_id"] == "org-ctx"
     assert memory.calls[0]["cluster_id"] == "cl-ctx"
+
+
+@pytest.mark.parametrize("verified", [True, False])
+@pytest.mark.parametrize("writes", [True, False])
+def test_an_experiment_freezes_runbook_generation_with_the_rest_of_memory(
+    monkeypatch, writes, verified
+):
+    """The generated page lands in the tenant's runbook database, where the next
+    arm's runbook specialist reads it. Skills and incident memory were frozen;
+    this was not, so one arm handed the next its answer. Both kinds are frozen:
+    a postmortem of a failed fix is learned from too."""
+    import sre_agent.runbook_generator as runbook_generator
+
+    written = []
+
+    async def write(*_args, **_kwargs):
+        written.append(True)
+        return "https://notion.test/runbook"
+
+    monkeypatch.setattr(runbook_generator, "write_runbook", write)
+    monkeypatch.setattr(runbook_generator, "write_runbook_generative", write)
+    monkeypatch.setattr(runbook_generator, "input_from_act", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(graph_builder, "current_ablation", lambda: _Ablation(writes))
+
+    payload: dict = {}
+    asyncio.run(
+        graph_builder._publish_run_runbook(
+            {},
+            object(),
+            payload,
+            eligibility={"eligible_for_success": verified, "outcome_class": "failed"},
+            human_approved=True,
+        )
+    )
+
+    assert bool(written) is writes
+    if not writes:
+        assert payload == {"generated_runbook": None}
+    elif verified:
+        assert payload == {"generated_runbook": "https://notion.test/runbook"}
+    else:
+        assert payload == {
+            "generated_runbook": None,
+            "negative_runbook": "https://notion.test/runbook",
+        }
+
+
+def test_a_handoff_to_a_person_writes_no_runbook(monkeypatch):
+    """A negative page would tell the next run not to escalate an outage only
+    the provider can end."""
+    import sre_agent.runbook_generator as runbook_generator
+
+    async def write(*_args, **_kwargs):
+        raise AssertionError("a handoff must not be written up")
+
+    monkeypatch.setattr(runbook_generator, "write_runbook", write)
+    monkeypatch.setattr(runbook_generator, "write_runbook_generative", write)
+    monkeypatch.setattr(graph_builder, "current_ablation", lambda: _Ablation(True))
+
+    payload: dict = {}
+    asyncio.run(
+        graph_builder._publish_run_runbook(
+            {},
+            object(),
+            payload,
+            eligibility={"eligible_for_success": False, "outcome_class": "handed_off"},
+            human_approved=False,
+        )
+    )
+    assert payload == {"generated_runbook": None}

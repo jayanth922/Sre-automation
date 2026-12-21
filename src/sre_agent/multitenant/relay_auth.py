@@ -55,9 +55,12 @@ async def build_relay_headers(
 
     github_token = context.credentials.get("github_token")
     github_repo = context.credentials.get("github_repo")
-    if github_token and github_repo:
-        headers[GITHUB_TOKEN_HEADER] = github_token
+    if github_repo:
+        # The repository goes even without a token: a public one can be read
+        # anonymously, and the server must know not to answer from another.
         headers[GITHUB_REPO_HEADER] = github_repo
+        if github_token:
+            headers[GITHUB_TOKEN_HEADER] = github_token
 
     k8s_api_server = context.credentials.get("k8s_api_server")
     k8s_token = context.credentials.get("k8s_token")

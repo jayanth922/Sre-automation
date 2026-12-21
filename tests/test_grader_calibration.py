@@ -63,6 +63,21 @@ def test_perfect_mixed_labels_produce_kappa_one(tmp_path):
     calibration.require_release_ready(report, minimum_cases=2, minimum_kappa=0.8)
 
 
+@pytest.mark.parametrize("labeler", ["ai-claude-opus-5-5", "AI-judge", " ai-x"])
+def test_a_model_label_never_counts_as_a_human_rater(tmp_path, labeler):
+    path = tmp_path / "labels.jsonl"
+    _write(
+        path,
+        [
+            _label("opaque-1", "rater-a", "PASS", "FAIL"),
+            _label("opaque-1", labeler, "PASS", "FAIL"),
+        ],
+    )
+
+    with pytest.raises(calibration.CalibrationError, match="only human labels count"):
+        calibration.load_human_labels(path)
+
+
 def test_release_gate_rejects_low_agreement(tmp_path):
     path = tmp_path / "labels.jsonl"
     _write(

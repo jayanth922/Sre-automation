@@ -21,8 +21,12 @@ Safety model (defense in depth):
 - Every tool passes through ``guardrails.guardrail_check`` first: action
   allow-list, namespace allow-list, and a scale-to-0 floor. These are operator-
   owned env vars, independent of the LLM.
-- The server should be granted least-privilege RBAC (patch/scale on Deployments
-  in the demo namespace only) — see README.
+- Every write names the state it was approved against (a pod-template-hash, a
+  replica count, a pod UID) and runs only while that state holds: it re-reads,
+  decides, and writes with a compare-and-swap (``preconditions.py``,
+  ``rollout.py``). Otherwise it is refused as state drift.
+- The server should be granted least-privilege RBAC (patch on Deployments in
+  the demo namespace only) — see README.
 
 Returns JSON strings (matching the other edge servers), each including the
 ``kubectl`` equivalent for transparency and audit.
@@ -32,7 +36,6 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -40,6 +43,8 @@ from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from mcp.server.fastmcp import FastMCP
 
+import preconditions
+import rollout
 from guardrails import allowed_namespaces, guardrail_check
 
 logging.basicConfig(
@@ -122,6 +127,72 @@ def _dry_run_kwarg(dry_run: bool) -> dict:
     return {"dry_run": "All"} if dry_run else {}
 
 
+def _dump(payload: dict) -> str:
+    return json.dumps(payload, separators=(",", ":"))
+
+
+# A write that lost a race re-reads and re-decides; after this many losses the
+# deployment is changing faster than a precondition can be checked.
+_WRITE_ATTEMPTS = 3
+
+# A verdict that is neither a write nor drift: the request cannot apply to this
+# deployment at all (no such container, an env var owned by a ConfigMap).
+_UNSATISFIABLE = "UNSATISFIABLE"
+
+
+async def _bound_write(api, name: str, namespace: str, dry_run: bool, base: dict, decide) -> str:
+    """Write to a deployment only while the state it was approved against holds.
+
+    Each attempt re-reads the deployment and its ReplicaSets, and
+    ``decide(deployment, replica_sets)`` returns ``(verdict, why, patch, extra)``.
+    ALREADY_AT_TARGET writes nothing and says so. APPLY sends ``patch``, a JSON
+    patch whose ``test`` makes it a compare-and-swap. Anything else is state
+    drift and is refused. A failed ``test`` (422) or a conflict (409) means the
+    object moved after the read, so the next attempt decides again on the new
+    object. A 422 on an object that did not move was no lost race: the write
+    itself is invalid, and is reported as the error it is.
+    """
+    rejected = None
+    try:
+        for _ in range(_WRITE_ATTEMPTS):
+            deployment, replica_sets = await _read_rollout(api, name, namespace)
+            version = rollout._meta(deployment).get("resourceVersion")
+            if rejected is not None and rejected[0] == version:
+                raise rejected[1]
+            verdict, why, patch, extra = decide(deployment, replica_sets)
+            if verdict == _UNSATISFIABLE:
+                return _refused(base["tool"], namespace, why)
+            if verdict == rollout.ALREADY_AT_TARGET:
+                return _dump({**base, **extra, "status": "ALREADY_AT_TARGET", "applied": False,
+                              "mutated": False, "detail": why})
+            if verdict != rollout.APPLY:
+                return _dump({
+                    **base, **extra, "status": "STATE_DRIFT", "applied": False,
+                    "refusal_code": "state_drift", "drift": verdict, "reason": why,
+                    "current_template_hash": preconditions.current_template_hash(
+                        deployment, replica_sets
+                    ),
+                    "current_replicas": preconditions.desired_replicas(deployment),
+                })
+            try:
+                await asyncio.to_thread(
+                    api.patch_namespaced_deployment, name, namespace, patch,
+                    **_dry_run_kwarg(dry_run),
+                )
+            except ApiException as e:
+                if e.status in (409, 422):
+                    rejected = (version, e)
+                    continue
+                raise
+            return _dump({**base, **extra, "status": "DRY_RUN" if dry_run else "OK",
+                          "applied": not dry_run, "detail": why})
+        return _dump({**base, "status": "ERROR",
+                      "reason": f"the deployment kept changing; gave up after "
+                                f"{_WRITE_ATTEMPTS} attempts without writing"})
+    except ApiException as e:
+        return _dump({**base, "status": "ERROR", "code": e.status, "reason": e.reason})
+
+
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
 mcp = FastMCP("executor-real-mcp-server", host=host, port=port)
@@ -151,9 +222,20 @@ async def executor_health() -> str:
 
 
 @mcp.tool()
-async def restart_deployment(name: str, namespace: str = "demo-app", dry_run: bool = True) -> str:
-    """Restart a deployment (rolling restart). Equivalent to `kubectl rollout restart`."""
-    allowed, reason = guardrail_check("restart", namespace)
+async def restart_deployment(
+    name: str, expected_template_hash: Optional[str] = None,
+    namespace: str = "demo-app", dry_run: bool = True,
+) -> str:
+    """Rolling-restart a deployment, only while it runs ``expected_template_hash``.
+
+    Equivalent to `kubectl rollout restart`, bound to the template the restart
+    was approved against: once the deployment has moved to another template (a
+    deploy, a rollback, another restart), restarting it is no longer the
+    approved action, and it is refused as state drift.
+    """
+    allowed, reason = guardrail_check(
+        "restart", namespace, {"expected_template_hash": expected_template_hash}
+    )
     if not allowed:
         return _refused("restart", namespace, reason)
 
@@ -162,30 +244,36 @@ async def restart_deployment(name: str, namespace: str = "demo-app", dry_run: bo
         return _refused("restart", namespace, "Kubernetes client unavailable")
 
     now = datetime.now(timezone.utc).isoformat()
-    body = {
-        "spec": {"template": {"metadata": {"annotations": {
-            "kubectl.kubernetes.io/restartedAt": now
-        }}}}
+    base = {
+        "tool": "restart", "name": name, "namespace": namespace, "dry_run": dry_run,
+        "expected_template_hash": expected_template_hash, "restartedAt": now,
+        "kubectl_equivalent": f"kubectl rollout restart deployment/{name} -n {namespace}",
     }
-    kubectl = f"kubectl rollout restart deployment/{name} -n {namespace}"
-    try:
-        await asyncio.to_thread(
-            api.patch_namespaced_deployment, name, namespace, body, **_dry_run_kwarg(dry_run)
+
+    def decide(deployment, replica_sets):
+        verdict, why = preconditions.classify_template_write(
+            deployment, replica_sets, expected_template_hash
         )
-        return json.dumps({
-            "tool": "restart", "name": name, "namespace": namespace,
-            "dry_run": dry_run, "applied": not dry_run,
-            "kubectl_equivalent": kubectl, "status": "OK", "restartedAt": now,
-        }, separators=(",", ":"))
-    except ApiException as e:
-        return json.dumps({"tool": "restart", "status": "ERROR", "kubectl_equivalent": kubectl,
-                           "code": e.status, "reason": e.reason}, separators=(",", ":"))
+        return verdict, why, preconditions.restart_patch(deployment, now), {}
+
+    return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
 @mcp.tool()
-async def scale_deployment(name: str, replicas: int, namespace: str = "demo-app", dry_run: bool = True) -> str:
-    """Scale a deployment to `replicas`. Blocked below the min-replicas floor."""
-    allowed, reason = guardrail_check("scale", namespace, {"replicas": replicas})
+async def scale_deployment(
+    name: str, replicas: int, expected_replicas: Optional[int] = None,
+    namespace: str = "demo-app", dry_run: bool = True,
+) -> str:
+    """Scale a deployment from ``expected_replicas`` to ``replicas``.
+
+    Blocked below the min-replicas floor, and bound to the count it was
+    approved to scale from: if an autoscaler or a person has changed it since,
+    the scale is refused as drift instead of overriding them. The patch tests
+    ``/spec/replicas`` itself, as `kubectl scale --current-replicas` does.
+    """
+    allowed, reason = guardrail_check(
+        "scale", namespace, {"replicas": replicas, "expected_replicas": expected_replicas}
+    )
     if not allowed:
         return _refused("scale", namespace, reason)
 
@@ -193,29 +281,38 @@ async def scale_deployment(name: str, replicas: int, namespace: str = "demo-app"
     if not api:
         return _refused("scale", namespace, "Kubernetes client unavailable")
 
-    body = {"spec": {"replicas": int(replicas)}}
-    kubectl = f"kubectl scale deployment/{name} --replicas={int(replicas)} -n {namespace}"
-    try:
-        await asyncio.to_thread(
-            api.patch_namespaced_deployment_scale, name, namespace, body, **_dry_run_kwarg(dry_run)
-        )
-        return json.dumps({
-            "tool": "scale", "name": name, "namespace": namespace, "replicas": int(replicas),
-            "dry_run": dry_run, "applied": not dry_run,
-            "kubectl_equivalent": kubectl, "status": "OK",
-        }, separators=(",", ":"))
-    except ApiException as e:
-        return json.dumps({"tool": "scale", "status": "ERROR", "kubectl_equivalent": kubectl,
-                           "code": e.status, "reason": e.reason}, separators=(",", ":"))
+    replicas = int(replicas)
+    base = {
+        "tool": "scale", "name": name, "namespace": namespace, "dry_run": dry_run,
+        "replicas": replicas, "expected_replicas": expected_replicas,
+        "kubectl_equivalent": (
+            f"kubectl scale deployment/{name} --current-replicas={expected_replicas} "
+            f"--replicas={replicas} -n {namespace}"
+        ),
+    }
+
+    def decide(deployment, _replica_sets):
+        verdict, why = preconditions.classify_scale(deployment, expected_replicas, replicas)
+        return verdict, why, preconditions.scale_patch(expected_replicas, replicas), {}
+
+    return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
 @mcp.tool()
 async def patch_resource_limits(
     name: str, container: str, memory: Optional[str] = None, cpu: Optional[str] = None,
+    expected_template_hash: Optional[str] = None,
     namespace: str = "demo-app", dry_run: bool = True,
 ) -> str:
-    """Patch a container's resource limits (e.g. memory='512Mi', cpu='500m')."""
-    allowed, reason = guardrail_check("patch_resource_limits", namespace)
+    """Patch a container's resource limits (e.g. memory='512Mi', cpu='500m'),
+    only while the deployment runs ``expected_template_hash``.
+
+    Every other resource field is kept, and the limits it replaces are
+    returned as ``prior_limits``: an exact inverse, not just "roll back".
+    """
+    allowed, reason = guardrail_check(
+        "patch_resource_limits", namespace, {"expected_template_hash": expected_template_hash}
+    )
     if not allowed:
         return _refused("patch_resource_limits", namespace, reason)
     if not memory and not cpu:
@@ -230,48 +327,35 @@ async def patch_resource_limits(
         limits["memory"] = memory
     if cpu:
         limits["cpu"] = cpu
-    body = {"spec": {"template": {"spec": {"containers": [
-        {"name": container, "resources": {"limits": limits}}
-    ]}}}}
-    kubectl = (
-        f"kubectl set resources deployment/{name} -c {container} "
-        f"--limits={','.join(f'{k}={v}' for k, v in limits.items())} -n {namespace}"
-    )
-    try:
-        await asyncio.to_thread(
-            api.patch_namespaced_deployment, name, namespace, body, **_dry_run_kwarg(dry_run)
+    base = {
+        "tool": "patch_resource_limits", "name": name, "namespace": namespace,
+        "container": container, "limits": limits, "dry_run": dry_run,
+        "expected_template_hash": expected_template_hash,
+        "kubectl_equivalent": (
+            f"kubectl set resources deployment/{name} -c {container} "
+            f"--limits={','.join(f'{k}={v}' for k, v in limits.items())} -n {namespace}"
+        ),
+    }
+
+    def decide(deployment, replica_sets):
+        index = preconditions.container_index(deployment, container)
+        extra = {}
+        if index is not None:
+            extra = {"prior_limits": preconditions.current_limits(deployment, index)}
+            if preconditions.limits_at_target(deployment, index, limits):
+                return (rollout.ALREADY_AT_TARGET,
+                        f"container '{container}' already has these limits", None, extra)
+        verdict, why = preconditions.classify_template_write(
+            deployment, replica_sets, expected_template_hash
         )
-        return json.dumps({
-            "tool": "patch_resource_limits", "name": name, "namespace": namespace,
-            "container": container, "limits": limits,
-            "dry_run": dry_run, "applied": not dry_run,
-            "kubectl_equivalent": kubectl, "status": "OK",
-        }, separators=(",", ":"))
-    except ApiException as e:
-        return json.dumps({"tool": "patch_resource_limits", "status": "ERROR",
-                           "kubectl_equivalent": kubectl, "code": e.status, "reason": e.reason}, separators=(",", ":"))
+        if verdict != rollout.APPLY:
+            return verdict, why, None, extra
+        if index is None:
+            return (_UNSATISFIABLE,
+                    f"container '{container}' not found in deployment '{name}'", None, extra)
+        return verdict, why, preconditions.limits_patch(deployment, index, limits), extra
 
-
-def _container_spec(deployment, container: str):
-    """Find a named container in a deployment, or None."""
-    for spec in (deployment.spec.template.spec.containers or []):
-        if spec.name == container:
-            return spec
-    return None
-
-
-def _env_as_dict(container_spec) -> dict:
-    """The container's literal env vars, name → value.
-
-    Entries sourced from a ConfigMap or Secret (``valueFrom``) have no literal
-    value; they are reported as null rather than omitted, so a caller can tell
-    "not set" apart from "set, but indirected through a reference we are not
-    reading".
-    """
-    out = {}
-    for var in (getattr(container_spec, "env", None) or []):
-        out[var.name] = var.value if var.value is not None else None
-    return out
+    return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
 @mcp.tool()
@@ -295,41 +379,38 @@ async def get_deployment_config(
 
     kubectl = f"kubectl get deployment/{name} -n {namespace} -o yaml"
     try:
-        dep = await asyncio.to_thread(api.read_namespaced_deployment, name, namespace)
+        response = await asyncio.to_thread(
+            api.read_namespaced_deployment, name, namespace, _preload_content=False
+        )
     except ApiException as e:
         return json.dumps({"tool": "get_deployment_config", "status": "ERROR",
                            "kubectl_equivalent": kubectl, "code": e.status,
                            "reason": e.reason}, separators=(",", ":"))
 
-    containers = []
-    for spec in (dep.spec.template.spec.containers or []):
-        if container and spec.name != container:
-            continue
-        limits, requests = {}, {}
-        if spec.resources:
-            limits = dict(spec.resources.limits or {})
-            requests = dict(spec.resources.requests or {})
-        containers.append({
-            "container": spec.name,
-            "image": spec.image,
-            "env": _env_as_dict(spec),
-            "limits": limits,
-            "requests": requests,
-        })
+    # Raw JSON, as every write reads it: the replica count a scale is bound to
+    # and the env a patch is bound to come from the same representation the
+    # write later tests against.
+    deployment = json.loads(response.data)
+    containers = [
+        preconditions.container_config(spec)
+        for spec in preconditions.containers(deployment)
+        if not container or spec.get("name") == container
+    ]
     if container and not containers:
         return _refused("get_deployment_config", namespace,
                         f"container '{container}' not found in deployment '{name}'")
 
     return json.dumps({
         "tool": "get_deployment_config", "name": name, "namespace": namespace,
-        "replicas": dep.spec.replicas, "containers": containers,
+        "replicas": preconditions.desired_replicas(deployment), "containers": containers,
         "mutated": False, "kubectl_equivalent": kubectl, "status": "OK",
     }, separators=(",", ":"))
 
 
 @mcp.tool()
 async def patch_deployment_env(
-    name: str, container: str, env: dict, namespace: str = "demo-app", dry_run: bool = True,
+    name: str, container: str, env: dict, expected_template_hash: Optional[str] = None,
+    namespace: str = "demo-app", dry_run: bool = True,
 ) -> str:
     """Set environment variables on a deployment's container (runtime config).
 
@@ -343,8 +424,15 @@ async def patch_deployment_env(
     list and upserts into it instead. And it does not touch Secret- or
     ConfigMap-sourced entries (`valueFrom`): those are owned elsewhere, and
     overwriting one with a literal would quietly detach it from its source.
+
+    Like the other template writes, it runs only while the deployment is on
+    ``expected_template_hash``, and returns the exact values it replaced as
+    ``prior_env`` (an absent key is null: restoring means removing it).
     """
-    allowed, reason = guardrail_check("patch_deployment_env", namespace, {"env": env})
+    allowed, reason = guardrail_check(
+        "patch_deployment_env", namespace,
+        {"env": env, "expected_template_hash": expected_template_hash},
+    )
     if not allowed:
         return _refused("patch_deployment_env", namespace, reason)
 
@@ -353,110 +441,183 @@ async def patch_deployment_env(
         return _refused("patch_deployment_env", namespace, "Kubernetes client unavailable")
 
     desired = {str(k): (None if v is None else str(v)) for k, v in env.items()}
-    kubectl = (
-        f"kubectl set env deployment/{name} -c {container} "
-        + " ".join(f"{k}={v}" for k, v in desired.items())
-        + f" -n {namespace}"
-    )
+    base = {
+        "tool": "patch_deployment_env", "name": name, "namespace": namespace,
+        "container": container, "env": desired, "dry_run": dry_run,
+        "expected_template_hash": expected_template_hash,
+        "kubectl_equivalent": (
+            f"kubectl set env deployment/{name} -c {container} "
+            + " ".join(f"{k}={v}" for k, v in desired.items())
+            + f" -n {namespace}"
+        ),
+    }
 
-    try:
-        dep = await asyncio.to_thread(api.read_namespaced_deployment, name, namespace)
-    except ApiException as e:
-        return json.dumps({"tool": "patch_deployment_env", "status": "ERROR",
-                           "kubectl_equivalent": kubectl, "code": e.status,
-                           "reason": e.reason}, separators=(",", ":"))
-
-    spec = _container_spec(dep, container)
-    if spec is None:
-        return _refused("patch_deployment_env", namespace,
-                        f"container '{container}' not found in deployment '{name}'")
-
-    current = list(getattr(spec, "env", None) or [])
-    by_name = {var.name: var for var in current}
-
-    # Refuse rather than silently clobber an indirected value.
-    indirected = [k for k in desired if k in by_name and by_name[k].value is None
-                  and getattr(by_name[k], "value_from", None) is not None]
-    if indirected:
-        return _refused("patch_deployment_env", namespace, (
-            f"env var(s) {sorted(indirected)} are sourced from a ConfigMap/Secret "
-            "(valueFrom); the executor will not overwrite them with a literal"
-        ))
-
-    # Exact prior state for the keys being touched, so the audit trail carries a
-    # real restore and not just "roll the whole deployment back". A key that is
-    # absent today is reported null — restoring means removing it, not setting "".
-    prior_env = {k: (by_name[k].value if k in by_name else None) for k in desired}
-
-    merged = [{"name": v.name, "value": v.value} if getattr(v, "value_from", None) is None
-              else {"name": v.name, "valueFrom": api.api_client.sanitize_for_serialization(v.value_from)}
-              for v in current]
-    index = {entry["name"]: i for i, entry in enumerate(merged)}
-    for key, value in desired.items():
-        if key in index:
-            merged[index[key]] = {"name": key, "value": value}
-        else:
-            merged.append({"name": key, "value": value})
-
-    body = {"spec": {"template": {"spec": {"containers": [
-        {"name": container, "env": merged}
-    ]}}}}
-    try:
-        await asyncio.to_thread(
-            api.patch_namespaced_deployment, name, namespace, body, **_dry_run_kwarg(dry_run)
+    def decide(deployment, replica_sets):
+        index = preconditions.container_index(deployment, container)
+        extra = {}
+        if index is not None:
+            extra = {"prior_env": preconditions.prior_env(deployment, index, desired)}
+            if preconditions.env_at_target(deployment, index, desired):
+                return (rollout.ALREADY_AT_TARGET,
+                        f"container '{container}' already has these values", None, extra)
+        verdict, why = preconditions.classify_template_write(
+            deployment, replica_sets, expected_template_hash
         )
-        return json.dumps({
-            "tool": "patch_deployment_env", "name": name, "namespace": namespace,
-            "container": container, "env": desired, "prior_env": prior_env,
-            "dry_run": dry_run, "applied": not dry_run,
-            "kubectl_equivalent": kubectl, "status": "OK",
-        }, separators=(",", ":"))
-    except ApiException as e:
-        return json.dumps({"tool": "patch_deployment_env", "status": "ERROR",
-                           "kubectl_equivalent": kubectl, "code": e.status,
-                           "reason": e.reason}, separators=(",", ":"))
+        if verdict != rollout.APPLY:
+            return verdict, why, None, extra
+        if index is None:
+            return (_UNSATISFIABLE,
+                    f"container '{container}' not found in deployment '{name}'", None, extra)
+        # Refuse rather than silently clobber an indirected value.
+        indirected = preconditions.indirected_env(deployment, index, desired)
+        if indirected:
+            return (_UNSATISFIABLE,
+                    f"env var(s) {indirected} are sourced from a ConfigMap/Secret "
+                    "(valueFrom); the executor will not overwrite them with a literal",
+                    None, extra)
+        return verdict, why, preconditions.env_patch(deployment, index, desired), extra
+
+    return await _bound_write(api, name, namespace, dry_run, base, decide)
+
+
+async def _read_rollout(api: client.AppsV1Api, name: str, namespace: str):
+    """The Deployment and its ReplicaSets as the apiserver's raw JSON.
+
+    Raw, not the client's models: the rollback writes a ReplicaSet's template
+    back verbatim, and a model round-trip silently drops any field this client
+    version does not know.
+    """
+    dep_resp = await asyncio.to_thread(
+        api.read_namespaced_deployment, name, namespace, _preload_content=False
+    )
+    deployment = json.loads(dep_resp.data)
+    rs_resp = await asyncio.to_thread(
+        api.list_namespaced_replica_set,
+        namespace,
+        label_selector=rollout.selector_string(deployment),
+        _preload_content=False,
+    )
+    return deployment, json.loads(rs_resp.data).get("items") or []
 
 
 @mcp.tool()
-async def rollback_deployment(name: str, namespace: str = "demo-app", dry_run: bool = True) -> str:
-    """Roll a deployment back to its previous revision (`kubectl rollout undo`).
+async def get_rollout_state(name: str, namespace: str = "demo-app") -> str:
+    """Read a deployment's revision history: each ReplicaSet's template hash,
+    revision, images, and which one the deployment currently runs.
 
-    Dry-run returns the intended command without executing, since `rollout undo`
-    server-side dry-run support is version-dependent.
+    Read-only — the evidence a rollback is bound to. A rollback names its
+    target by pod-template-hash (revision numbers renumber on every rollback)
+    and the template it expects to replace; both come from this read.
     """
-    allowed, reason = guardrail_check("rollback", namespace)
+    allowed, reason = guardrail_check("get_rollout_state", namespace)
+    if not allowed:
+        return _refused("get_rollout_state", namespace, reason)
+
+    api = _apps_api()
+    if not api:
+        return _refused("get_rollout_state", namespace, "Kubernetes client unavailable")
+
+    kubectl = f"kubectl rollout history deployment/{name} -n {namespace}"
+    try:
+        deployment, replica_sets = await _read_rollout(api, name, namespace)
+    except ApiException as e:
+        return json.dumps({"tool": "get_rollout_state", "status": "ERROR",
+                           "kubectl_equivalent": kubectl, "code": e.status,
+                           "reason": e.reason}, separators=(",", ":"))
+
+    return json.dumps({
+        "tool": "get_rollout_state", "name": name, "namespace": namespace,
+        **rollout.rollout_state(deployment, replica_sets),
+        "mutated": False, "kubectl_equivalent": kubectl, "status": "OK",
+    }, separators=(",", ":"))
+
+
+@mcp.tool()
+async def rollback_deployment(
+    name: str,
+    to_template_hash: str,
+    expected_template_hash: str,
+    namespace: str = "demo-app",
+    dry_run: bool = True,
+) -> str:
+    """Roll a deployment back to the ReplicaSet with ``to_template_hash``,
+    only if it is still on ``expected_template_hash``.
+
+    Re-reads the deployment first. Already on the target: nothing is written
+    and the result says so. On the expected template: the target's template is
+    written back with a compare-and-swap on resourceVersion. Anything else is
+    refused as state drift — the deployment is not in the state the rollback
+    was approved against. Dry-run validates the write server-side
+    (``dryRun=All``) without persisting it.
+    """
+    allowed, reason = guardrail_check(
+        "rollback",
+        namespace,
+        {"to_template_hash": to_template_hash, "expected_template_hash": expected_template_hash},
+    )
     if not allowed:
         return _refused("rollback", namespace, reason)
 
-    kubectl = f"kubectl rollout undo deployment/{name} -n {namespace}"
-    if dry_run:
-        return json.dumps({
-            "tool": "rollback", "name": name, "namespace": namespace,
-            "dry_run": True, "applied": False,
-            "kubectl_equivalent": kubectl,
-            "status": "DRY_RUN", "detail": "Would run the command; not executed.",
-        }, separators=(",", ":"))
+    api = _apps_api()
+    if not api:
+        return _refused("rollback", namespace, "Kubernetes client unavailable")
 
-    try:
-        proc = await asyncio.to_thread(
-            subprocess.run,
-            ["kubectl", "rollout", "undo", f"deployment/{name}", "-n", namespace],
-            capture_output=True, text=True, timeout=60,
+    kubectl = rollout.rollback_command(name, namespace, to_template_hash, expected_template_hash)
+    base = {
+        "tool": "rollback", "name": name, "namespace": namespace, "dry_run": dry_run,
+        "to_template_hash": to_template_hash,
+        "expected_template_hash": expected_template_hash,
+        "kubectl_equivalent": kubectl,
+    }
+
+    def decide(deployment, replica_sets):
+        verdict, why = rollout.classify_rollback(
+            deployment, replica_sets, to_template_hash, expected_template_hash
         )
-        return json.dumps({
-            "tool": "rollback", "name": name, "namespace": namespace,
-            "dry_run": False, "applied": proc.returncode == 0,
-            "kubectl_equivalent": kubectl,
-            "status": "OK" if proc.returncode == 0 else "ERROR",
-            "stdout": proc.stdout.strip(), "stderr": proc.stderr.strip(),
-        }, separators=(",", ":"))
-    except Exception as e:
-        return json.dumps({"tool": "rollback", "status": "ERROR",
-                           "kubectl_equivalent": kubectl, "error": str(e)}, separators=(",", ":"))
+        if verdict != rollout.APPLY:
+            return verdict, why, None, {}
+        target = rollout.find_replica_set(deployment, replica_sets, to_template_hash)
+        return (verdict, why, rollout.rollback_patch(deployment, target),
+                {"from_template_hash": expected_template_hash})
+
+    return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
 @mcp.tool()
-async def recreate_pod(name: str, namespace: str = "demo-app", dry_run: bool = True) -> str:
+async def get_pod_state(name: str, namespace: str = "demo-app") -> str:
+    """Read one pod's identity: UID, phase, node, owning controller, readiness.
+
+    Read-only — the evidence a pod recreation is bound to. A pod name is not an
+    identity (a StatefulSet reuses names across incarnations); its UID is.
+    """
+    allowed, reason = guardrail_check("get_pod_state", namespace)
+    if not allowed:
+        return _refused("get_pod_state", namespace, reason)
+
+    api = _core_api()
+    if not api:
+        return _refused("get_pod_state", namespace, "Kubernetes client unavailable")
+
+    kubectl = f"kubectl get pod/{name} -n {namespace} -o yaml"
+    try:
+        response = await asyncio.to_thread(
+            api.read_namespaced_pod, name, namespace, _preload_content=False
+        )
+    except ApiException as e:
+        return _dump({"tool": "get_pod_state", "status": "ERROR", "kubectl_equivalent": kubectl,
+                      "code": e.status, "reason": e.reason})
+    return _dump({
+        "tool": "get_pod_state", "name": name, "namespace": namespace,
+        **preconditions.pod_state(json.loads(response.data)),
+        "mutated": False, "kubectl_equivalent": kubectl, "status": "OK",
+    })
+
+
+@mcp.tool()
+async def recreate_pod(
+    name: str, expected_uid: Optional[str] = None,
+    namespace: str = "demo-app", dry_run: bool = True,
+) -> str:
     """Delete a single pod so its controller (ReplicaSet/StatefulSet) recreates it.
 
     Narrower than ``restart`` (which rolling-restarts an entire deployment): use
@@ -465,8 +626,14 @@ async def recreate_pod(name: str, namespace: str = "demo-app", dry_run: bool = T
     siblings. Equivalent to `kubectl delete pod`. Reversible in the same sense
     as a restart: the controller recreates the pod immediately, it does not
     reduce capacity.
+
+    Bound to the pod incarnation it was approved against: ``expected_uid`` goes
+    to the apiserver as the delete's own precondition, so it deletes that pod or
+    nothing. A pod already gone (404), or a newer incarnation under the same
+    name (409), means the approved pod no longer exists: nothing is deleted,
+    and the result says so.
     """
-    allowed, reason = guardrail_check("recreate_pod", namespace)
+    allowed, reason = guardrail_check("recreate_pod", namespace, {"expected_uid": expected_uid})
     if not allowed:
         return _refused("recreate_pod", namespace, reason)
 
@@ -474,19 +641,22 @@ async def recreate_pod(name: str, namespace: str = "demo-app", dry_run: bool = T
     if not api:
         return _refused("recreate_pod", namespace, "Kubernetes client unavailable")
 
-    kubectl = f"kubectl delete pod/{name} -n {namespace}"
+    base = {
+        "tool": "recreate_pod", "name": name, "namespace": namespace, "dry_run": dry_run,
+        "expected_uid": expected_uid, "kubectl_equivalent": f"kubectl delete pod/{name} -n {namespace}",
+    }
     try:
         await asyncio.to_thread(
-            api.delete_namespaced_pod, name, namespace, **_dry_run_kwarg(dry_run)
+            api.delete_namespaced_pod, name, namespace,
+            body={"preconditions": {"uid": expected_uid}}, **_dry_run_kwarg(dry_run),
         )
-        return json.dumps({
-            "tool": "recreate_pod", "name": name, "namespace": namespace,
-            "dry_run": dry_run, "applied": not dry_run,
-            "kubectl_equivalent": kubectl, "status": "OK",
-        }, separators=(",", ":"))
     except ApiException as e:
-        return json.dumps({"tool": "recreate_pod", "status": "ERROR", "kubectl_equivalent": kubectl,
-                           "code": e.status, "reason": e.reason}, separators=(",", ":"))
+        if e.status in (404, 409):
+            return _dump({**base, "status": "ALREADY_AT_TARGET", "applied": False,
+                          "mutated": False,
+                          "detail": "the approved pod incarnation is already gone; nothing deleted"})
+        return _dump({**base, "status": "ERROR", "code": e.status, "reason": e.reason})
+    return _dump({**base, "status": "DRY_RUN" if dry_run else "OK", "applied": not dry_run})
 
 
 if __name__ == "__main__":

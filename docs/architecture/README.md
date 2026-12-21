@@ -21,12 +21,12 @@ field or endpoint. Code, tests, and generated OpenAPI remain authoritative.
 ## Regeneration
 
 ```bash
-cd apps/dashboard
-npm ci
-npm run generate-diagrams
+bash scripts/docs/generate-diagrams.sh
 ```
 
-The `generate-diagrams` script covers every committed Mermaid source. Commit
+The `generate-diagrams` script renders every committed Mermaid source through
+a pinned Mermaid CLI fetched by `npx` (it needs Node and downloads a headless
+Chromium on first use). Commit
 source and SVG changes together. The documentation truthfulness test verifies
 that no orphaned source or generated image is left behind.
 

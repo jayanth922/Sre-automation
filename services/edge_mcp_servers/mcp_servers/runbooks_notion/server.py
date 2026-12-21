@@ -358,6 +358,28 @@ async def _resolve_page_id(identifier: str, api_key: str, database_id: str) -> O
     return None
 
 
+class RunbookSourceUnavailable(RuntimeError):
+    """The runbook database could not be read.
+
+    Not the same answer as "no runbook matched", and must not look like it.
+    Returning an empty hit list here once told an operator to go and write a
+    runbook that already existed, when the cluster simply had no Notion
+    credentials (2026-12-19 rehearsal, incident 8a52ef17).
+    """
+
+
+def _unavailable_response(tool_name: str, query: str, exc: Exception) -> str:
+    payload = {
+        "query": query,
+        "tool": tool_name,
+        "count": 0,
+        "results": [],
+        "error": f"Runbook source unavailable: {exc}",
+        "source_unavailable": True,
+    }
+    return json.dumps(payload, separators=(",", ":"))
+
+
 async def _search_runbooks_impl(
     query: str = "",
     incident_type: str = "",
@@ -371,14 +393,16 @@ async def _search_runbooks_impl(
     api_key, database_id = _active_notion_creds()
     if not api_key or not database_id:
         logger.warning("No Notion credentials available for this request (relayed or static)")
-        return []
+        raise RunbookSourceUnavailable(
+            "no Notion credentials are configured for this cluster (relayed or static)"
+        )
 
     composed_query = _compose_query(query, incident_type, keyword, severity, service, runbook_id, alert_name)
     try:
         pages = await _query_database(api_key, database_id)
     except Exception as exc:
         logger.warning("Notion database query failed: %s", exc)
-        return []
+        raise RunbookSourceUnavailable(f"the Notion database query failed: {exc}") from exc
 
     tokens = _tokenize(composed_query)
     scored: List[Tuple[float, Dict[str, Any]]] = []
@@ -421,18 +445,29 @@ async def search_runbooks(
     runbook_id: str = "",
     alert_name: str = "",
 ) -> str:
-    """Search the cluster's Notion runbook database by title, properties, and content."""
+    """Search the cluster's Notion runbook database by title, properties, and content.
+
+    Pass `alert_name` (the firing alert's exact name) or `runbook_id`, or else
+    both `service` and `incident_type`. During an investigation a free-text
+    `query` on its own is refused as too broad.
+
+    A response with `source_unavailable: true` means the database could not be
+    read at all. That is not evidence that no runbook exists.
+    """
     composed_query = _compose_query(query, incident_type, keyword, severity, service, runbook_id, alert_name)
     logger.info("Searching Notion runbooks: %s", composed_query)
-    results = await _search_runbooks_impl(
-        query=query,
-        incident_type=incident_type,
-        keyword=keyword,
-        severity=severity,
-        service=service,
-        runbook_id=runbook_id,
-        alert_name=alert_name,
-    )
+    try:
+        results = await _search_runbooks_impl(
+            query=query,
+            incident_type=incident_type,
+            keyword=keyword,
+            severity=severity,
+            service=service,
+            runbook_id=runbook_id,
+            alert_name=alert_name,
+        )
+    except RunbookSourceUnavailable as exc:
+        return _unavailable_response("search_runbooks", composed_query, exc)
     return _pack_response("search_runbooks", composed_query, results)
 
 
@@ -462,7 +497,10 @@ async def get_runbook_content(page_id: str) -> str:
 async def get_incident_playbook(incident_type: str) -> str:
     """Return the most relevant runbook for a given incident type."""
     logger.info("Getting incident playbook: %s", incident_type)
-    results = await _search_runbooks_impl(query=incident_type, incident_type=incident_type)
+    try:
+        results = await _search_runbooks_impl(query=incident_type, incident_type=incident_type)
+    except RunbookSourceUnavailable as exc:
+        return _unavailable_response("get_incident_playbook", incident_type, exc)
     if not results:
         return json.dumps(
             {"incident_type": incident_type, "message": "No playbook found for this incident type", "results": []},
@@ -498,7 +536,10 @@ async def get_troubleshooting_guide(
     """Return the most relevant troubleshooting section or full runbook for a query."""
     composed_query = _compose_query(query, incident_type, keyword, service)
     logger.info("Getting troubleshooting guide: %s", composed_query)
-    top = await _top_result_content(query, incident_type, service, keyword)
+    try:
+        top = await _top_result_content(query, incident_type, service, keyword)
+    except RunbookSourceUnavailable as exc:
+        return _unavailable_response("get_troubleshooting_guide", composed_query, exc)
     if not top:
         return json.dumps({"query": composed_query, "message": "No troubleshooting guide found", "results": []}, separators=(",", ":"))
     rb, content = top
@@ -526,7 +567,10 @@ async def get_escalation_procedures(
     """Return escalation guidance extracted from the best matching runbook."""
     composed_query = _compose_query(query, incident_type, keyword, service)
     logger.info("Getting escalation procedures: %s", composed_query)
-    top = await _top_result_content(query, incident_type, service, keyword)
+    try:
+        top = await _top_result_content(query, incident_type, service, keyword)
+    except RunbookSourceUnavailable as exc:
+        return _unavailable_response("get_escalation_procedures", composed_query, exc)
     if not top:
         return json.dumps({"query": composed_query, "message": "No escalation procedures found", "results": []}, separators=(",", ":"))
     rb, content = top
@@ -555,7 +599,10 @@ async def get_common_resolutions(
     """Return likely common resolutions from the best matching runbook."""
     composed_query = _compose_query(query, incident_type, keyword, service)
     logger.info("Getting common resolutions: %s", composed_query)
-    top = await _top_result_content(query, incident_type, service, keyword)
+    try:
+        top = await _top_result_content(query, incident_type, service, keyword)
+    except RunbookSourceUnavailable as exc:
+        return _unavailable_response("get_common_resolutions", composed_query, exc)
     if not top:
         return json.dumps({"query": composed_query, "message": "No common resolutions found", "results": []}, separators=(",", ":"))
     rb, content = top

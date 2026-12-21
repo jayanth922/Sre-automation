@@ -32,6 +32,10 @@ Ports:
 Stop the control plane with `bash infra/local/stop.sh` or both stacks with
 `bash scripts/dev/stop.sh`.
 
+These helpers build `sentinel/*:local` images from the working tree, for
+development. A live environment runs CI-built images pinned by verified digest
+instead: see [Releases](../../docs/operations/releases.md).
+
 The stack boots without a model key. Anthropic is the supported provider;
 configure a key globally or for a cluster before starting an investigation.
 There is no seeded user or demo cluster.

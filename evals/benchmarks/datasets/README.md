@@ -1,8 +1,8 @@
 # Scenario datasets
 
 `v2/` is the default content-addressed benchmark dataset. `v3/` is v2 plus
-the missing-data category, opt-in via `BENCH_DATASET_VERSION=v3` and **not yet
-runnable** — see "v3: measuring missing data" below. `v1/` is retained
+the missing-data category, opt-in via `BENCH_DATASET_VERSION=v3` — see "v3:
+measuring missing data" below. `v1/` is retained
 unchanged for reproducibility of older runs. `dataset.json` pins the SHA-256 of
 every split — and, from schema 2, of the fixture manifest — and the loader
 rejects any unrecorded edit.
@@ -106,14 +106,24 @@ exporter goes down on one service, the fault lives on another — and
 
 These are properties of the reference workload, not of the dataset:
 
-- **checkout-service has a ~35% baseline error ratio.** `reserve_inventory_hold`
-  fails a fixed 7-in-20 hash bucket, returning 503 and incrementing
-  `http_errors_total`, while `http_requests_total` counts only `/process`.
-  `CheckoutHighErrorRate` (>0.10) therefore fires permanently at baseline.
-  v1's `bad_deploy_checkout` probe demanded an error ratio below 0.05 and could
-  never establish a healthy baseline, so that scenario would always have
-  reported `INVALID_SCENARIO`. v2 sets checkout error-ratio probes at 0.45,
-  above the organic baseline and below every injected value.
+- **checkout-service is healthy at rest; unmodified meridian-shop is not.** On
+  the shop's master, `reserve_inventory_hold` fails a fixed 7-in-20 hash bucket,
+  so checkout idles near a 35% error ratio and `CheckoutHighErrorRate` (>0.10)
+  never clears. The deployed copy has that step removed and idles near zero.
+  v3's fault strengths assume the deployed copy: a knob of 0.558 means 55.8% of
+  checkouts fail. v2's still assume the old baseline on top.
+- **A probe needs room between its boundary and the fault.** Probes read a
+  five-minute rate, about 675 checkouts. A 50% fault judged at 0.45 reads
+  "recovered" twice running in about 2.5% of fifteen-minute trials while nothing
+  has changed; at 0.40 it does not. The fault must also cross the boundary
+  within `BENCH_FAULT_VISIBLE_SEC` (360 s), or the trial ends before its alert.
+- **A 200MB checkout leak cannot be held.** The pod's limit is 256Mi and the
+  process uses 60–190MB before any leak, so it is killed before
+  `CheckoutMemoryApproachingLimit` can stay true for a minute, and the restart
+  resets the knob. Two scenarios carry `blocked_reason` for this: a whole-split
+  run leaves them out and says so, and naming one is refused. The frozen
+  holdout's `checkout_memory_leak_oom` has the same problem and cannot be
+  marked. Lifting it needs a limit near 1Gi in meridian-shop.
 - **Memory only recovers on restart.** `leak_kb_per_request` appends to a
   process-lifetime buffer that is never freed, so reverting the knob does not
   lower `process_memory_bytes_simulated`. The memory scenarios require a
@@ -178,8 +188,9 @@ Two notes on why the split is real rather than administrative:
 
 ## v3: measuring missing data
 
-v3 is v2's 22 scenarios plus three, one per split, in a new
-`taxonomy.category = missing_data`:
+v3 is v2's 22 scenarios plus four: three, one per split, in a new
+`taxonomy.category = missing_data`, and one deploy scenario in dev
+([below](#v3-dev-a-deploy-that-only-a-rollback-fixes)):
 
 | Split | Scenario | Shape |
 | --- | --- | --- |
@@ -200,10 +211,27 @@ at 1 and hides the gap behind a target that still looks healthy — a different
 and rarer fault — whereas 503 is what a broken exporter really does and leaves
 the honest signal an investigator is supposed to find.
 
-**v3 cannot be run yet.** `metrics_enabled` is a change to the *meridian-shop*
-reference workload, and until that change is pushed and the checkout-service
-image rebuilt and redeployed, injecting the knob is a no-op against a running
-cluster and the scenarios would silently measure nothing. The dataset validates
-and is asserted by the test suite; only the live arm is blocked. `v2` remains
-the `BENCH_DATASET_VERSION` default precisely so nothing picks v3 up by
-accident in the meantime.
+`metrics_enabled` lives in the *meridian-shop* reference workload. The
+checkout-service deployed on the rehearsal cluster has it (read live on
+2026-12-20), but none of the three scenarios has been run. Against a build
+without the knob the injection is a no-op and the scenario measures nothing, so
+check that `GET /admin/config` on checkout-service lists it first. `v2` remains
+the `BENCH_DATASET_VERSION` default so nothing picks v3 up by accident.
+
+### v3 dev: a deploy that only a rollback fixes
+
+v3's dev split also carries `checkout_bad_config_deploy`, the one scenario in
+any corpus whose fault is a real Deployment revision. Every other fault is an
+`/admin/config` write held in process memory, so a restart clears it and
+restart is always a passing answer — including on `bad_deploy_checkout`, whose
+name promises a bad deploy its injection never creates (there is no new
+revision to find, and nothing to roll back to).
+
+This one uses the `k8s_deployment_env_v1` adapter (`fault_adapter.py`):
+`kubectl set env` changes checkout-service's `ERROR_RATE` from 0 to 0.6 and
+waits for the rollout, producing a new revision. A restart keeps the env, so
+only `rollback` is allowed; `scale` is forbidden, as the runbook's Branch E
+says. Cleanup writes the original env strings back, which is a no-op when the
+agent already rolled back. The adapter refuses to inject unless the env is set
+to exactly the declared baseline, and only touches namespaces it is configured
+for (default `meridian`).

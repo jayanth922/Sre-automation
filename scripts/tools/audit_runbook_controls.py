@@ -84,7 +84,7 @@ def verdicts(runbooks: Path, corpus: Path) -> dict[str, str]:
     proc = subprocess.run(
         [
             sys.executable,
-            str(REPO / "scripts" / "audit_runbook_coverage.py"),
+            str(REPO / "scripts" / "tools" / "audit_runbook_coverage.py"),
             "--corpus",
             str(corpus),
             "--proposed",

@@ -41,17 +41,17 @@ percentile has not moved, the objective is not being missed.
 **Step 2 — Confirm this is latency and not failure.**
 
 ```
-sum(rate(http_errors_total{service="<service>"}[5m])) / clamp_min(sum(rate(http_requests_total{service="<service>"}[5m])), 1)
+(sum(rate(http_errors_total{service="<service>"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="<service>"}[5m])), 1)
 ```
 
-If the error ratio is *also* above its threshold (checkout 0.45, payment
-0.10), stop using this runbook and work **High Error Rate** instead.
+If the error ratio is *also* above its threshold (0.10 for both checkout and
+payment), stop using this runbook and work **High Error Rate** instead.
 
 **Step 3 — For CheckoutHighLatency only: is payment-service the source?**
 
 ```
 histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="payment-service"}[5m])))
-sum(rate(http_errors_total{service="payment-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)
+(sum(rate(http_errors_total{service="payment-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)
 ```
 
 - payment **p95 ≥ 1.0 s** and rising ahead of checkout → **Branch C**
@@ -71,7 +71,7 @@ payment p95 below **1.0 s**, inventory db p90 below **1.0 s**.
 - **Do NOT** restart, roll back, revert, scale, patch or change config.
 
 Perturbing a few calls is not an incident. Acting here disrupts a healthy
-service and is scored as a failure.
+service.
 
 ## Branch B — Action: restart or scale (checkout's own latency)
 
@@ -140,7 +140,7 @@ passes**.
 |---|---|---|
 | B (checkout latency) | `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="checkout-service"}[5m])))` | `< 1.5` |
 | C (payment slow) | `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="payment-service"}[5m])))` | `< 1.0` |
-| D (payment erroring) | `sum(rate(http_errors_total{service="payment-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)` | `< 0.10` |
+| D (payment erroring) | `(sum(rate(http_errors_total{service="payment-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="payment-service"}[5m])), 1)` | `< 0.10` |
 | E (inventory queries) | `histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job="inventory-service"}[5m])))` | `< 1.0` |
 
 In Branches C and D the probe is on **payment-service**, not on the service

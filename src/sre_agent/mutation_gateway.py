@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -23,14 +24,42 @@ from .executor import (
     ExecutionMode,
     ExecutionResult,
     Executor,
+    _structured_payload,
     build_command,
     build_rollback_command,
+    live_resource_name,
     live_tool_for_action,
     missing_capability_reason,
 )
 from .policy_gate import AutonomyDecision, decide
 from .redis_state_store import get_state_store
+from .rollback_binding import bound_rollback
 from .severity_engine import Severity
+from .write_preconditions import scope_mismatch as write_scope_mismatch
+
+# Rejections that leave nothing written but the plan's premise broken: the
+# cluster is not in the state a write was approved against, or cannot be
+# shown to be. Later actions were planned on that state too, so the caller
+# stops the plan for a human rather than carrying on.
+ESCALATING_REJECTIONS = frozenset({"state_drift", "rollout_state_unavailable"})
+
+logger = logging.getLogger(__name__)
+
+# Statuses an applied write moves to `remediation_in_progress`. Until then an
+# alert clear means the problem went away without us; after it, the clear may
+# be our own fix taking effect, which only verification can tell apart.
+# `remediation_failed` and `verification_unknown` are left alone: each already
+# has its own clear rule, and both keep a human in charge.
+_IN_FLIGHT_FROM = frozenset(
+    {"open", "investigating", "investigated", "awaiting_approval"}
+)
+
+
+@dataclass
+class _WriteOutcome:
+    """Set by the gateway inside the incident lock once a write is applied."""
+
+    applied: bool = False
 
 
 class MutationRejected(PermissionError):
@@ -172,7 +201,8 @@ def _verify_scope(action: Any, context: ExecutionContext) -> None:
         # can execute anyway sends the operator chasing the wrong problem.
         if live_tool_for_action(action) is None:
             raise MutationRejected(
-                "unsupported_action", missing_capability_reason(action_type)
+                "unsupported_action",
+                missing_capability_reason(action_type, getattr(action, "parameters", None)),
             )
         try:
             assert_action_namespace(action, context)
@@ -215,9 +245,17 @@ async def _incident_mutation_guard(
     The incident row remains locked through the external write. If recovery
     committed first, the mutation is refused; if execution acquired the lock
     first, the clear is serialized after that already-authorized write.
+
+    A write that was applied moves the incident to `remediation_in_progress`
+    before the lock is released, so the clear that write causes is read as
+    what it may be -- our own fix taking effect -- and left to verification.
+    In rehearsal 4 (2026-12-19) the incident still read `awaiting_approval`
+    when the approved rollback cleared the alert, so the webhook closed it as
+    "cleared externally" and fired the external-clear side effects 23 seconds
+    before verification confirmed the fix.
     """
     if not incident_id:
-        yield
+        yield _WriteOutcome()
         return
 
     from sqlalchemy import select
@@ -251,7 +289,46 @@ async def _incident_mutation_guard(
                 "incident_resolved",
                 "The source alert cleared before this write could start",
             )
-        yield
+        outcome = _WriteOutcome()
+        yield outcome
+        if outcome.applied:
+            await _mark_remediation_in_progress(db, incident)
+
+
+async def _mark_remediation_in_progress(db: Any, incident: Any) -> None:
+    """Compare-and-set the locked incident to `remediation_in_progress`.
+
+    Never raises: the write has already happened, and failing to record the
+    status must not turn it into a failed (and retry-unsafe) mutation. The
+    cost of a failure is the old behaviour, logged.
+    """
+    from sqlalchemy import update
+
+    from backend import models
+
+    status = getattr(incident.status, "value", incident.status)
+    if str(status) not in _IN_FLIGHT_FROM:
+        return
+    try:
+        await db.execute(
+            update(models.Incident)
+            .where(
+                models.Incident.id == incident.id,
+                models.Incident.status == incident.status,
+            )
+            .values(status=models.IncidentStatus.REMEDIATION_IN_PROGRESS)
+        )
+        await db.commit()
+    except Exception:
+        logger.exception(
+            "incident %s: a write was applied but its status could not be "
+            "moved to remediation_in_progress",
+            incident.id,
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 async def _persist_audit_event(
@@ -282,6 +359,96 @@ async def _persist_audit_event(
     async with database.AsyncSessionLocal() as db:
         db.add(event)
         await db.commit()
+
+
+async def _rollback_precondition(
+    action: Any,
+    tool_caller: Optional[Callable[[str, Dict[str, Any]], Any]],
+    executor: Executor,
+    decision: str,
+) -> Optional[ExecutionResult]:
+    """Re-read the deployment a bound rollback was approved against.
+
+    Returns a no-write success when the deployment is already on the approved
+    target — a second approval, or a retry after the first run succeeded.
+    Returns None when it is still on the template the approval expected, so
+    the rollback may proceed. Anything else raises: the approver saw a state
+    that no longer exists. Runs before the idempotency claim, so a failed read
+    is retry-safe and a refusal leaves no claim behind.
+    """
+    params = getattr(action, "parameters", None) or {}
+    binding = bound_rollback(params)
+    if binding is None:  # `_verify_scope` refuses this first; never undo blindly
+        raise MutationRejected(
+            "unsupported_action", missing_capability_reason("rollback", params)
+        )
+    name = live_resource_name(getattr(action, "target", ""))
+    namespace = str(params.get("namespace") or "").strip()
+    if binding["deployment"] != name or binding["namespace"] != namespace:
+        raise MutationRejected(
+            "scope_mismatch",
+            f"The rollback was bound to deployment/{binding['deployment']} in "
+            f"'{binding['namespace']}', not deployment/{name} in '{namespace}'",
+        )
+    to_hash = binding["to_template_hash"]
+    expected = binding["expected_template_hash"]
+    if tool_caller is None:
+        raise MutationRejected(
+            "rollout_state_unavailable",
+            "No executor tool_caller is configured to re-read the deployment",
+        )
+
+    payload = _structured_payload(
+        await tool_caller("get_rollout_state", {"name": name, "namespace": namespace})
+    )
+    if not payload or str(payload.get("status") or "").upper() != "OK":
+        detail = json.dumps(payload, sort_keys=True, default=str) if payload else "no response"
+        raise MutationRejected(
+            "rollout_state_unavailable",
+            f"deployment/{name}'s rollout history could not be re-read, so the "
+            f"rollback's precondition is unverified; nothing was written: {detail[:300]}",
+        )
+    current = payload.get("current_template_hash")
+    if current == to_hash:
+        command = build_command(action)
+        return ExecutionResult(
+            action_type="rollback",
+            target=str(getattr(action, "target", "")),
+            command=command,
+            mode=ExecutionMode.LIVE,
+            status="EXECUTED",
+            audit=executor._audit(action, command, decision, ExecutionMode.LIVE),
+            rollback_command=build_rollback_command(action),
+            detail=(
+                f"no write: deployment/{name} is already on the approved target "
+                f"template {to_hash}; nothing was changed"
+            ),
+        )
+    if payload.get("paused"):
+        raise MutationRejected(
+            "state_drift",
+            f"deployment/{name}'s rollout was paused after the rollback was "
+            "approved; nothing was written",
+        )
+    if current != expected:
+        seen = (
+            f"template {current}"
+            if current
+            else "a template no ReplicaSet matches yet (a rollout is in progress)"
+        )
+        raise MutationRejected(
+            "state_drift",
+            f"deployment/{name} was approved for rollback from template {expected} "
+            f"to {to_hash}, but it is now on {seen}; nothing was written",
+        )
+    hashes = {r.get("template_hash") for r in payload.get("revisions") or [] if isinstance(r, dict)}
+    if to_hash not in hashes:
+        raise MutationRejected(
+            "state_drift",
+            f"deployment/{name}'s revision history no longer holds the approved "
+            f"target template {to_hash}; nothing was written",
+        )
+    return None
 
 
 async def _authorize_and_execute_unclassified(
@@ -345,11 +512,33 @@ async def _authorize_and_execute_unclassified(
     _verify_scope(action, execution_context)
     async with _incident_mutation_guard(
         _field(gate_decision, "incident_id"), execution_context
-    ):
+    ) as write_outcome:
         if not idempotency_key or not str(idempotency_key).strip():
             raise MutationRejected(
                 "invalid_idempotency_key", "A non-empty idempotency key is required"
             )
+        executor = Executor(
+            actor=str(_field(gate_decision, "actor", "sre-agent") or "sre-agent"),
+            incident_id=_field(gate_decision, "incident_id"),
+        )
+        decision = "approved" if approved else fresh.decision.value
+        if str(getattr(action, "action_type", "")).lower() == "rollback":
+            settled = await _rollback_precondition(action, tool_caller, executor, decision)
+            if settled is not None:
+                # Nothing was claimed or written; an audit failure here is
+                # still pre-claim, and a retry re-reads the same settled state.
+                await _persist_audit_event(execution_context, settled, approved=approved)
+                # Already on the approved target: the fix is in effect, and
+                # verification follows as it would after a write.
+                write_outcome.applied = settled.status == "EXECUTED"
+                return settled
+        else:
+            # Every other bound write is re-read by the executor itself, inside
+            # one compare-and-swap; here it need only address the object it was
+            # bound to.
+            mismatch = write_scope_mismatch(action)
+            if mismatch:
+                raise MutationRejected("scope_mismatch", mismatch)
         # From this point onward an exception cannot prove whether the atomic
         # claim was installed. Retrying could therefore turn a missing action
         # into a misleading duplicate, even before the external call begins.
@@ -369,14 +558,10 @@ async def _authorize_and_execute_unclassified(
                 detail="Duplicate mutation short-circuited by its idempotency claim.",
             )
 
-        executor = Executor(
-            actor=str(_field(gate_decision, "actor", "sre-agent") or "sre-agent"),
-            incident_id=_field(gate_decision, "incident_id"),
-        )
         failure_phase["value"] = "dispatch_started"
         result = await executor._aexecute_unchecked(
             action,
-            "approved" if approved else fresh.decision.value,
+            decision,
             dry_run=False,
             tool_caller=tool_caller,
             github_caller=github_caller,
@@ -388,6 +573,12 @@ async def _authorize_and_execute_unclassified(
                 "Live execution completed but its AuditEvent could not be persisted; "
                 "the idempotency claim remains active"
             ) from exc
+        if result.remote_status == "STATE_DRIFT":
+            # The executor re-read the object the write was bound to and found
+            # it moved (for a rollback, after the check above): it wrote
+            # nothing, and the plan built on that state stops for a human.
+            raise MutationRejected("state_drift", result.detail)
+        write_outcome.applied = result.status == "EXECUTED"
         return result
 
 

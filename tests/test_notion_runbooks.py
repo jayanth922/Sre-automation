@@ -403,3 +403,55 @@ def test_the_publisher_round_trip_gate_rejects_what_the_encoding_would_change():
     # file the audit scored, which is the thing this gate exists to catch.
     assert not publisher._round_trips("# Title\n\n* a star bullet")
     assert not publisher._round_trips("# Title\n\n```\nunclosed")
+
+
+# ── An unreadable source is not an empty one ────────────────────────────────
+
+
+_SEARCH_TOOLS = (
+    ("search_runbooks", {"alert_name": "CheckoutHighErrorRate"}),
+    ("get_incident_playbook", {"incident_type": "high_error_rate"}),
+    ("get_troubleshooting_guide", {"query": "checkout errors"}),
+    ("get_escalation_procedures", {"query": "checkout errors"}),
+    ("get_common_resolutions", {"query": "checkout errors"}),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, args", _SEARCH_TOOLS)
+async def test_without_credentials_every_search_says_the_source_is_unavailable(monkeypatch, tool, args):
+    """2026-12-19: with no Notion credentials the search answered count 0, and
+    the planner told the operator to write a runbook that already existed."""
+    server = _load_mcp_server()
+    monkeypatch.setattr(server, "_active_notion_creds", lambda: (None, None))
+    payload = json.loads(await getattr(server, tool)(**args))
+    assert payload["source_unavailable"] is True
+    assert payload["results"] == []
+    assert payload["error"].startswith("Runbook source unavailable: no Notion credentials")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_database_query_is_reported_not_emptied(monkeypatch):
+    server = _load_mcp_server()
+    monkeypatch.setattr(server, "_active_notion_creds", lambda: ("key", "db"))
+
+    async def broken(api_key, database_id):
+        raise httpx.ConnectError("notion unreachable")
+
+    monkeypatch.setattr(server, "_query_database", broken)
+    payload = json.loads(await server.search_runbooks(alert_name="CheckoutHighErrorRate"))
+    assert payload["source_unavailable"] is True
+    assert "notion unreachable" in payload["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_readable_source_with_no_match_is_still_an_empty_result(monkeypatch):
+    server = _load_mcp_server()
+    monkeypatch.setattr(server, "_active_notion_creds", lambda: ("key", "db"))
+
+    async def empty(api_key, database_id):
+        return []
+
+    monkeypatch.setattr(server, "_query_database", empty)
+    payload = json.loads(await server.search_runbooks(alert_name="CheckoutHighErrorRate"))
+    assert payload["count"] == 0 and "error" not in payload and "source_unavailable" not in payload

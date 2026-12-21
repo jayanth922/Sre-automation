@@ -15,6 +15,7 @@ from langgraph.types import interrupt
 from .ablation import current_ablation
 from .agent_nodes import (
     _TRUNCATION_FINISH_REASONS,
+    _bounded_agent_result,
     _finish_reason,
     create_github_agent,
     create_kubernetes_agent,
@@ -22,8 +23,11 @@ from .agent_nodes import (
     create_metrics_agent,
     create_runbooks_agent,
     create_single_agent,
+    retain_earlier_round,
 )
 from .agent_state import (
+    AFFECTED_SERVICE_RULE,
+    FAULT_MODE_CHOICE_RULE,
     FAULT_MODES,
     AgentState,
     ReflectorAnalysis,
@@ -31,6 +35,7 @@ from .agent_state import (
     RemediationPlan,
 )
 from .constants import SREConstants
+from .folded_alerts import read_folded_alerts, render_folded_alerts
 from .runbook_authority import (
     applicable_runbooks,
     authorize_plan,
@@ -38,6 +43,8 @@ from .runbook_authority import (
     retrieve_runbooks,
     runbook_gap_message,
     runbook_only_remediation,
+    RunbookSourceUnavailable,
+    source_unavailable_verdict,
 )
 from .llm_utils import create_llm_with_error_handling
 from .policy_engine import (
@@ -122,6 +129,45 @@ async def _severity_telemetry_node(
         return {}
     metadata["severity_telemetry"] = telemetry
     return {"metadata": metadata}
+
+
+async def _rollback_binding_node(
+    state: AgentState,
+    execution_context: Any = None,
+) -> Dict[str, Any]:
+    """Bind each planned write to the cluster state its approver will see.
+
+    Between `severity_telemetry` and `approval_prepare`, so the approval
+    request — and the approval hash — carry what each write was read against:
+    a rollback's target template and the one it replaces, not "the previous
+    revision" whenever it finally runs (`rollback_binding`); a restart's or a
+    config patch's current template, a scale's starting replica count, a pod's
+    UID (`write_preconditions`). The bindings live in the plan, so act_gate's
+    rebuild of the report reads the same ones. A write that cannot be bound is
+    blocked in the report, with the reason.
+    """
+    from .rollback_binding import _replace, bind_rollbacks
+    from .write_preconditions import bind_preconditions
+
+    async def bind(tool_caller: Any = None) -> Dict[str, Any]:
+        update = await bind_rollbacks(state, execution_context, tool_caller=tool_caller)
+        staged = _replace(state, **update) if update else state
+        more = await bind_preconditions(staged, execution_context, tool_caller=tool_caller)
+        return {**update, **more}
+
+    try:
+        return await bind()
+    except Exception as exc:
+        # Never fall through with the planner's own parameters: a binding the
+        # model wrote is not evidence. Unbind every write instead.
+        logger.exception("Write binding failed; every bound write stays unbound")
+        # Python unbinds `exc` when the except block ends; keep the message.
+        reason = str(exc)
+
+        async def _unavailable(tool_name: str, args: Dict[str, Any]) -> Any:
+            raise RuntimeError(f"write binding failed: {reason}")
+
+        return await bind(tool_caller=_unavailable)
 
 
 async def _prepare_approval_node(
@@ -407,6 +453,80 @@ def _sandbox_params_ready(
 # verified_learning._SUCCESS_STATUSES minus REVERT_REQUESTED, which describes a
 # fix being undone rather than applied.
 _EXECUTED_STATUSES = {"EXECUTED", "OK", "SUCCESS"}
+
+
+async def _publish_run_runbook(
+    state: Any,
+    report: Any,
+    report_payload: Dict[str, Any],
+    *,
+    eligibility: Optional[Dict[str, Any]],
+    human_approved: bool,
+    skill_id: Any = None,
+    execution_context: Any = None,
+) -> None:
+    """Write this run up as a draft runbook, and note where in the report.
+
+    Only a verified recovery becomes a successful exemplar. A blocked, dry-run,
+    failed or unknown outcome may leave a negative postmortem marked as such,
+    never a successful runbook. A handoff to a person leaves neither.
+    """
+    if not current_ablation().writes_learned_memory:
+        # A runbook is learned memory too: it is indexed for recall, and the
+        # page itself sits in the tenant's runbook database, where the next
+        # arm's runbook specialist would read this arm's answer.
+        logger.info("🧪 Ablation: learned-memory writes frozen — no runbook generated")
+        report_payload["generated_runbook"] = None
+        return
+
+    from .runbook_generator import input_from_act, write_runbook, write_runbook_generative
+
+    if eligibility is None:
+        from .verified_learning import assess_learning_eligibility
+
+        eligibility = assess_learning_eligibility(
+            act_report=report_payload,
+            verification_outcome=report_payload.get("verification"),
+            live_results=report_payload.get("live_results"),
+            executed=report_payload.get("executed"),
+            human_approved=human_approved,
+        ).to_dict()
+    if eligibility.get("outcome_class") == "handed_off":
+        logger.info("📝 ACT: incident handed to a person — no runbook written")
+        report_payload["generated_runbook"] = None
+        return
+    rb_input = input_from_act(
+        state, report, skill_id=skill_id, live_results=report_payload.get("live_results")
+    )
+    if eligibility.get("eligible_for_success"):
+        rb_input.verification_status = "RESOLVED"
+        try:
+            from .model_router import TaskType, route_llm
+
+            rb_llm = route_llm(
+                TaskType.NARRATION,
+                provider=getattr(execution_context, "llm_provider", None),
+                use_fallback=False,
+                router_enabled=getattr(execution_context, "llm_router_enabled", None),
+            )
+            published = await write_runbook_generative(rb_input, rb_llm, execution_context)
+        except Exception:
+            published = await write_runbook(rb_input, execution_context)
+        report_payload["generated_runbook"] = published
+        if published:
+            logger.info(f"📝 ACT: generated verified runbook -> {published}")
+        return
+
+    rb_input.verification_status = str(eligibility.get("outcome_class") or "incomplete")
+    published = await write_runbook(rb_input, execution_context)
+    report_payload["generated_runbook"] = None
+    report_payload["negative_runbook"] = published
+    if published:
+        logger.info(
+            "📝 ACT: wrote negative runbook -> %s (%s)",
+            published,
+            eligibility.get("outcome_class"),
+        )
 
 
 def _promote_incident_memory(
@@ -1018,53 +1138,16 @@ async def _act_gate_node(
             logger.warning(f"Incident memory promotion failed (non-fatal): {mem_err}")
             report_payload["stored_incident_memory"] = False
 
-        # Generative runbook: only promote verified recoveries as successful
-        # exemplars. Blocked/dry-run/failed/unknown outcomes may write a negative
-        # postmortem marked as such, never a successful runbook.
         try:
-            from .runbook_generator import input_from_act, write_runbook, write_runbook_generative
-            from .verified_learning import assess_learning_eligibility
-
-            if eligibility is None:
-                eligibility = assess_learning_eligibility(
-                    act_report=report_payload,
-                    verification_outcome=report_payload.get("verification"),
-                    live_results=report_payload.get("live_results"),
-                    executed=report_payload.get("executed"),
-                    human_approved=human_approved,
-                ).to_dict()
-            skill_id = (learning.get("recorded_skill") or {}).get("skill_id")
-            rb_input = input_from_act(state, report, skill_id=skill_id)
-            if eligibility.get("eligible_for_success"):
-                rb_input.verification_status = "RESOLVED"
-                try:
-                    from .model_router import TaskType, route_llm
-
-                    rb_llm = route_llm(
-                        TaskType.NARRATION,
-                        provider=getattr(execution_context, "llm_provider", None),
-                        use_fallback=False,
-                        router_enabled=getattr(execution_context, "llm_router_enabled", None),
-                    )
-                    published = await write_runbook_generative(rb_input, rb_llm, execution_context)
-                except Exception:
-                    published = await write_runbook(rb_input, execution_context)
-                report_payload["generated_runbook"] = published
-                if published:
-                    logger.info(f"📝 ACT: generated verified runbook -> {published}")
-            else:
-                rb_input.verification_status = str(
-                    eligibility.get("outcome_class") or "incomplete"
-                )
-                published = await write_runbook(rb_input, execution_context)
-                report_payload["generated_runbook"] = None
-                report_payload["negative_runbook"] = published
-                if published:
-                    logger.info(
-                        "📝 ACT: wrote negative runbook -> %s (%s)",
-                        published,
-                        eligibility.get("outcome_class"),
-                    )
+            await _publish_run_runbook(
+                state,
+                report,
+                report_payload,
+                eligibility=eligibility,
+                human_approved=human_approved,
+                skill_id=(learning.get("recorded_skill") or {}).get("skill_id"),
+                execution_context=execution_context,
+            )
         except Exception as rb_err:
             logger.warning(f"Runbook generation failed (non-fatal): {rb_err}")
 
@@ -1343,19 +1426,77 @@ def _validated_deeper_agents(recommended_agents: Any) -> List[str]:
     return selected
 
 
+def _agents_without_working_tools(metadata: Any) -> set[str]:
+    """Specialists whose every tool call failed the last time they ran.
+
+    A failed call has already been retried, so asking again minutes later buys
+    the same errors at a specialist's full price. One that got any answer at
+    all, or that never called a tool, is still worth another look.
+    """
+    budgets = (metadata or {}).get("specialist_turn_budgets") or {}
+    return {
+        name
+        for name, budget in budgets.items()
+        if isinstance(budget, dict) and budget.get("all_tools_failed")
+    }
+
+
 def _deeper_investigation_decision(
     analysis: ReflectorAnalysis,
     current_count: int,
     max_depth: int,
+    without_tools: Any = (),
 ) -> tuple[str, List[str]]:
-    selected = _validated_deeper_agents(analysis.recommended_agents)
+    """Another round only for a named unknown that could change the decision.
+
+    Rehearsal 7 (2026-12-20) had the right hypothesis at 0.82 confidence and
+    still paid six minutes of time-to-mitigate for a second round chasing an
+    exact onset second, an exact line count and values no tool could read.
+    The model's flag alone does not open a round: it must also name the
+    decisive unknowns the round is for, which the round's brief then carries.
+    """
+    selected = [
+        name
+        for name in _validated_deeper_agents(analysis.recommended_agents)
+        if name not in without_tools
+    ]
+    decisive = [
+        str(item).strip()
+        for item in (getattr(analysis, "decisive_unknowns", None) or [])
+        if str(item).strip()
+    ]
     if (
         analysis.requires_deeper_investigation
+        and decisive
         and selected
         and current_count < max(0, max_depth)
     ):
         return "investigation_swarm", selected
     return "planner", []
+
+
+_DEEPER_LANES = ("kubernetes_agent", "metrics_agent", "logs_agent", "github_agent")
+
+
+def _reflector_lane_tools() -> str:
+    """Each lane the reflector may send back, with the tools it is bound to.
+
+    Read from agent_config.yaml, the list that binds the lanes, so the
+    reflector judges "can a lane read this" against what the lane can call
+    rather than against the lane's name.
+    """
+    from .agent_nodes import _load_agent_config
+
+    try:
+        agents = (_load_agent_config() or {}).get("agents") or {}
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("ReflectorNode: lane tool inventory unavailable: %s", exc)
+        return "    (tool inventory unavailable)"
+    lines = []
+    for lane in _DEEPER_LANES:
+        tools = [str(tool) for tool in (agents.get(lane) or {}).get("tools") or []]
+        lines.append(f"    - {lane}: {', '.join(tools) if tools else '(no tools)'}")
+    return "\n".join(lines)
 
 
 def _route_reflector(state: AgentState) -> str:
@@ -1443,9 +1584,18 @@ def _make_investigation_swarm_node(
             investigation_query = current_query or "Investigate the unresolved system issue."
 
         analysis = state.get("reflector_analysis")
-        unknowns = getattr(analysis, "unknowns", None) or []
+        # The round exists for the decisive unknowns; handing every lane the
+        # full list sent rehearsal 7's logs lane after an exact line count
+        # until its 120s limit cut it off mid-call.
+        decisive = getattr(analysis, "decisive_unknowns", None) or []
+        unknowns = decisive or getattr(analysis, "unknowns", None) or []
         if unknowns:
-            investigation_query += "\nRemaining unknowns:\n- " + "\n- ".join(
+            heading = (
+                "Unknowns this round must resolve (answer these, nothing else):"
+                if decisive
+                else "Remaining unknowns:"
+            )
+            investigation_query += f"\n{heading}\n- " + "\n- ".join(
                 str(item) for item in unknowns
             )
 
@@ -1461,6 +1611,11 @@ def _make_investigation_swarm_node(
             name: list(items)
             for name, items in (state.get("thought_traces", {}) or {}).items()
         }
+        # Each specialist returns these merged into the state it was handed, so
+        # threading them through the loop keeps what this round measured, what
+        # failed in it and where its evidence is stored.
+        agent_tool_failures = dict(state.get("agent_tool_failures", {}) or {})
+        agents_invoked = list(state.get("agents_invoked", []) or [])
 
         for agent_name in selected:
             logger.info("🤖 %s: Starting deeper investigation", agent_name)
@@ -1481,20 +1636,54 @@ def _make_investigation_swarm_node(
                     f"As the {agent_name}, investigate: {investigation_query}"
                 ),
                 "thought_traces": traces,
+                # A specialist returns the whole map it was handed plus its
+                # own entry. Left at the round's starting copy, each one put
+                # every other lane back to its first-round report, so only
+                # the last lane's second round ever survived -- paid for and
+                # thrown away in both 2026-12 rehearsals.
+                "agent_results": agent_results,
+                # Its own first report, or it spends this round's few turns
+                # measuring the same things again.
+                "earlier_round_report": agent_results.get(agent_name),
+                "agent_tool_failures": agent_tool_failures,
+                "agents_invoked": agents_invoked,
+                "metadata": metadata,
             }
             try:
                 result = await agent_instances[agent_name](agent_state)
             except Exception as exc:
                 logger.error("❌ %s deeper investigation failed: %s", agent_name, exc)
-                agent_results[agent_name] = f"Error: {exc}"
+                agent_results[agent_name] = retain_earlier_round(
+                    agent_results.get(agent_name), f"Error: {exc}", complete=False
+                )
+                agent_tool_failures[agent_name] = [
+                    {"tool": "agent_execution", "error": str(exc)}
+                ]
                 all_traces.update(traces)
                 continue
             if isinstance(result, dict):
-                agent_results.update(result.get("agent_results", {}))
+                latest = (result.get("agent_results") or {}).get(agent_name)
+                budget = (
+                    (result.get("metadata") or {}).get("specialist_turn_budgets") or {}
+                ).get(agent_name) or {}
+                agent_results[agent_name] = retain_earlier_round(
+                    agent_results.get(agent_name),
+                    latest,
+                    complete=not (
+                        str(latest or "").startswith("Error:")
+                        or budget.get("cut_short")
+                        or budget.get("all_tools_failed")
+                    ),
+                )
                 all_traces.update(result.get("thought_traces", traces))
+                agent_tool_failures.update(result.get("agent_tool_failures") or {})
+                agents_invoked = list(result.get("agents_invoked") or agents_invoked)
+                metadata = {**metadata, **(result.get("metadata") or {})}
 
         return {
             "agent_results": agent_results,
+            "agent_tool_failures": agent_tool_failures,
+            "agents_invoked": agents_invoked,
             "ooda_phase": "ORIENT",
             "next": "reflector",
             "thought_traces": all_traces,
@@ -1510,6 +1699,10 @@ def _make_investigation_swarm_node(
 
     return investigation_swarm_node
 
+
+# Every runbook this repo ships, whole, with room to spare. The search can also
+# return pages the operator wrote for other alerts, so it does need a limit.
+_RUNBOOK_SEARCH_MAX_CHARS = 24_000
 
 _MISSING_EVIDENCE_DIRECTIVE = (
     "Your previous analysis returned an empty `evidence` list. Produce the "
@@ -1555,6 +1748,17 @@ async def _ask_reflector(structured_llm: Any, messages: List[Any]) -> tuple:
     return parsed, truncated
 
 
+def _lane_evidence(source: str, findings: Any) -> str:
+    """One specialist's report as untrusted evidence, at its own bound.
+
+    `_bounded_agent_result` keeps both ends of an oversized report and says
+    what it left out; the wrapper's default cap keeps only the beginning.
+    """
+    from .prompt_guard import wrap_untrusted
+
+    return wrap_untrusted(source, _bounded_agent_result(findings), max_len=None)
+
+
 async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     """
     ReflectorNode: Reviews findings from evidence agents, identifies discrepancies,
@@ -1595,39 +1799,29 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # difference with nothing to do with the architecture under measurement.
     single_findings = agent_results.get("single_agent")
 
-    # Detect tool failures (ToolError responses). Judged per specialist, so a
-    # cluster read that failed does not also discard the metrics that worked.
-    tool_failures = []
-    if logs_findings and "TOOL UNAVAILABLE" in str(logs_findings):
-        tool_failures.append("Logs")
-        logs_findings = None  # Treat as no data
-    if kubernetes_findings and "TOOL UNAVAILABLE" in str(kubernetes_findings):
-        tool_failures.append("Infrastructure")
-        kubernetes_findings = None
-    if metrics_findings and "TOOL UNAVAILABLE" in str(metrics_findings):
-        tool_failures.append("Metrics")
-        metrics_findings = None
-    if code_findings and "TOOL UNAVAILABLE" in str(code_findings):
-        tool_failures.append("GitHub/Code")
-        code_findings = None
-    if runbooks_findings and "TOOL UNAVAILABLE" in str(runbooks_findings):
-        tool_failures.append("Runbooks")
-        runbooks_findings = None
-    infra_findings = "\n\n".join(
-        f"[{source}]\n{body}"
-        for source, body in (
-            ("kubernetes_agent", kubernetes_findings),
-            ("metrics_agent", metrics_findings),
+    # A lane whose every tool call failed, read from the recorded failures and
+    # not from its prose. Its report still goes in: it says what was tried, and
+    # it may carry the runtime's own probe numbers.
+    without_tools = _agents_without_working_tools(state.get("metadata"))
+    tool_failures = [
+        label
+        for agent_name, label in (
+            ("logs_agent", "Logs"),
+            ("kubernetes_agent", "Infrastructure"),
+            ("metrics_agent", "Metrics"),
+            ("github_agent", "GitHub/Code"),
+            ("runbooks_agent", "Runbooks"),
+            ("single_agent", "All (single investigator)"),
         )
-        if body
-    )
+        if agent_name in without_tools
+    ]
 
     # Build tool status message for prompt
     tool_status = ""
     if tool_failures:
         tool_status = f"""
     ⚠️ TOOL UNAVAILABILITY NOTICE:
-    The following tools failed after retries and are unavailable: {', '.join(tool_failures)}
+    Every tool call these specialists made failed, so they read nothing: {', '.join(tool_failures)}
     
     CRITICAL INSTRUCTION:
     1. Acknowledge the missing data (e.g., "Unable to access GitHub").
@@ -1660,22 +1854,49 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
 
     alert_block = wrap_untrusted("alert", alert_context.model_dump_json()) if alert_context else "No alert context"
-    infra_block = wrap_untrusted("infra_metrics", infra_findings) if infra_findings else "No infrastructure findings available"
-    code_block = wrap_untrusted("github", code_findings) if code_findings else "No code change findings available"
-    logs_block = wrap_untrusted("logs", logs_findings) if logs_findings else "No logs findings available"
+    folded_alerts_block = render_folded_alerts(
+        await read_folded_alerts(
+            state.get("incident_id") or (state.get("metadata") or {}).get("incident_id")
+        )
+    )
+
+    # One block per lane, each at the size its report is already bounded to.
+    # Kubernetes and Prometheus used to share one block under the wrapper's
+    # default cap: on 2026-12-19 the Kubernetes report alone filled it, so the
+    # reflector twice called the payment-provider reading "never reported"
+    # while the Prometheus report that held it sat in state.
+    infra_block = "\n\n".join(
+        _lane_evidence(source, body)
+        for source, body in (
+            ("kubernetes_agent", kubernetes_findings),
+            ("metrics_agent", metrics_findings),
+        )
+        if body
+    ) or "No infrastructure findings available"
+    code_block = (
+        _lane_evidence("github_agent", code_findings)
+        if code_findings
+        else "No code change findings available"
+    )
+    logs_block = (
+        _lane_evidence("logs_agent", logs_findings)
+        if logs_findings
+        else "No logs findings available"
+    )
     runbooks_block = (
-        wrap_untrusted("runbooks", runbooks_findings)
+        _lane_evidence("runbooks_agent", runbooks_findings)
         if runbooks_findings
         else "No runbook findings available"
     )
     single_block = (
         "\n    Combined Investigation Findings (single investigator):\n"
-        f"    {wrap_untrusted('single_investigator', single_findings)}\n"
+        f"    {_lane_evidence('single_agent', single_findings)}\n"
         if single_findings
         else ""
     )
 
     fault_mode_vocabulary = ", ".join(FAULT_MODES)
+    lane_tools = _reflector_lane_tools()
 
     # Reflection prompt
     reflection_prompt = f"""
@@ -1685,6 +1906,8 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     {tool_status}
     Alert Context:
     {alert_block}
+
+    {folded_alerts_block}
 
     Infrastructure Findings:
     {infra_block}
@@ -1703,6 +1926,8 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     2. Formulate a primary hypothesis with the exact affected_service and a
        fault_mode taken verbatim from this closed vocabulary:
        {fault_mode_vocabulary}
+       {FAULT_MODE_CHOICE_RULE}.
+       {AFFECTED_SERVICE_RULE}.
        Leave either null when the evidence is insufficient; never invent a
        fault_mode outside that list
     3. Provide an ordered causal_chain AND a non-empty evidence list -- a
@@ -1710,22 +1935,58 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
        must name its source and exact query/resource/log/commit locator, and
        carry observed_at (ISO-8601) whenever the finding it came from is
        timestamped; never invent a locator or a timestamp. Where a finding
-       above carries a "Runbook query probe" block, that is the runtime's own
-       execution record rather than a model's report: its query strings and
+       above carries a "Runbook query probe" or "Golden signals probe" block,
+       that is the runtime's own execution record rather than a model's
+       report: its query strings and
        observation times are exact, so cite them verbatim -- quoting them is
        not inventing a locator, and omitting the reference because the prose
        around it is imprecise loses the only exact source in the incident
     4. List material unknowns and assess confidence level (0.0-1.0)
-    5. Determine if deeper investigation is needed
-    6. Recommend only the evidence agents that should investigate further,
-       using these exact names: kubernetes_agent, metrics_agent, logs_agent,
+    5. Decide whether another investigation round is worth its cost. It costs
+       minutes of time-to-mitigate while the alert keeps firing, so it runs
+       only for decisive_unknowns: unknowns whose answer could change which
+       remediation is chosen, its target, or whether it is safe to run, AND
+       that a tool of one of the lanes listed below can read. Copy each such
+       unknown into decisive_unknowns and set requires_deeper_investigation
+       true. An unknown that would not change the decision (an exact onset
+       second, an exact count, a cross-check of readings that already agree)
+       or that no listed tool can read stays under unknowns only, for the
+       plan and the human approver to weigh. With no decisive unknown, set
+       requires_deeper_investigation false.
+    6. Recommend only the lanes whose tools read a decisive unknown, using
+       these exact names: kubernetes_agent, metrics_agent, logs_agent,
        github_agent
+
+    Lanes and the only tools each can call:
+{lane_tools}
 
     Consider Golden Signals:
     - Latency: Is response time degraded?
     - Traffic: Is request volume abnormal?
     - Errors: Are error rates elevated?
     - Saturation: Are resources (CPU, memory, disk) saturated?
+
+    Four claims these diagnoses kept getting wrong. Each needs its reading:
+    - Onset. A log result marked partial_result holds only the newest lines,
+      so its oldest line is not when anything began. Take an onset from
+      first_match_in_window (and its note) of a call whose query or pattern
+      selects the errors, or from a metric range; if neither was read, the
+      onset is an unknown.
+    - Exclusions. Ruling a cause out ("no CPU or memory pressure", "dependency
+      healthy") needs a reading that shows it. A query with no_data, a
+      saturation block with measured=false, or a signal nobody queried
+      measured nothing: put it under unknowns, never in the chain or the
+      evidence as normal.
+    - The alert's threshold. The alert context's alert_rule is the condition
+      that fired the alert, and its description gives the value when it
+      fired. A runbook threshold says when to act or when a fix worked; never
+      write that crossing it fired the alert, unless alert_rule says so.
+    - Who is sending the traffic. When errors grow only because requests grew,
+      the cause is the sender, and "a client" does not say whom to hand it to.
+      The client address on an access-log line names the last hop: match it to
+      a pod_ip (kubernetes_agent). If that pod is a gateway or proxy it only
+      forwards; read its own access log (logs_agent) for the hop before it.
+      Until a reading names the sender, it is a decisive unknown.
 
     Return your analysis in JSON format matching ReflectorAnalysis schema.
     """
@@ -1753,7 +2014,12 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
         if llm_provider == "anthropic":
             from .model_router import cached_system_message
 
-            reflector_system_message = cached_system_message(reflector_system_prompt)
+            # Cached only while another round can follow and re-send it.
+            reflector_system_message = cached_system_message(
+                reflector_system_prompt,
+                resent=int(state.get("investigation_count", 0) or 0)
+                < investigation_limits().reinvestigation_rounds,
+            )
         else:
             reflector_system_message = SystemMessage(content=reflector_system_prompt)
         analysis, truncated = await _ask_reflector(
@@ -1835,11 +2101,18 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
         current_investigation_count = int(
             state.get("investigation_count", 0) or 0
         )
+        without_tools = _agents_without_working_tools(state.get("metadata"))
         next_node, deeper_agents = _deeper_investigation_decision(
             analysis,
             current_investigation_count,
             max_depth,
+            without_tools,
         )
+        if without_tools and analysis.requires_deeper_investigation:
+            logger.info(
+                "ReflectorNode: not re-asking %s; every tool call they made failed",
+                ", ".join(sorted(without_tools)),
+            )
         if next_node == "investigation_swarm":
             logger.info(
                 "🔄 ReflectorNode: Routing to %s for deeper investigation",
@@ -1925,7 +2198,7 @@ def planner_namespace_scope(cluster_namespace: Any) -> str:
     )
 
 
-def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any, wrap) -> str:
+def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any) -> str:
     """Specialist findings with no synthesis layered over them.
 
     Used only when no reflector analysis exists. The blocks are wrapped as
@@ -1933,16 +2206,15 @@ def _unsynthesised_evidence(agent_results: Any, investigation_findings: Any, wra
     ORIENT stage removes reasoning, never the prompt-injection boundary.
     """
     results = agent_results if isinstance(agent_results, dict) else {}
-    blocks = [
-        f"#### {name}\n{body}" for name, body in sorted(results.items()) if body
-    ]
+    blocks = [_lane_evidence(name, body) for name, body in sorted(results.items()) if body]
     if not blocks and investigation_findings:
-        blocks.append(str(investigation_findings))
+        blocks.append(_lane_evidence("investigation_findings", investigation_findings))
     if not blocks:
         return ""
     return (
         "### UNSYNTHESISED SPECIALIST FINDINGS (no reflector analysis ran)\n"
-        f"{wrap('specialist_findings', chr(10).join(blocks))}\n"
+        + "\n".join(blocks)
+        + "\n"
     )
 
 
@@ -2025,7 +2297,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             reasoning="No analysis available",
         )
         raw_findings = _unsynthesised_evidence(
-            agent_results, state.get("investigation_findings"), wrap_untrusted
+            agent_results, state.get("investigation_findings")
         )
 
     # ---------------------------------------------------------
@@ -2049,23 +2321,35 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
     alert_runbooks: List[Any] = []
     if runbook_only:
         alert_name = alert_context.alert_name if alert_context else ""
-        alert_service = (
-            (alert_context.labels or {}).get("service", "") if alert_context else ""
-        )
+        alert_labels = (alert_context.labels or {}) if alert_context else {}
+        alert_service = alert_labels.get("service") or alert_labels.get("app") or ""
         content_tool = next(
             (t for t in tools if "get_runbook_content" in getattr(t, "name", "")), None
         )
-        try:
-            retrieved = await retrieve_runbooks(
-                search_tool, content_tool, alert_name, alert_service
+        retrieval_error: Optional[Exception] = None
+        if search_tool is None or content_tool is None:
+            retrieval_error = RunbookSourceUnavailable(
+                "the runbook tools are not available to this investigation"
             )
-        except Exception as e:
-            logger.warning(f"⚠️ Runbook retrieval failed: {e}")
             retrieved = []
+        else:
+            try:
+                retrieved = await retrieve_runbooks(
+                    search_tool, content_tool, alert_name, alert_service
+                )
+            except Exception as e:
+                logger.warning(f"⚠️ Runbook retrieval failed: {e}")
+                retrieval_error = e
+                retrieved = []
         alert_runbooks = [rb for rb, _ in retrieved]
         applicable = {rb.title for rb in applicable_runbooks(alert_runbooks, alert_name)}
         if not applicable:
-            verdict = no_runbook_verdict(alert_runbooks, alert_name or "this alert")
+            # A failed read is not an empty corpus: say which one happened.
+            verdict = (
+                source_unavailable_verdict(alert_name or "this alert", retrieval_error)
+                if retrieval_error is not None
+                else no_runbook_verdict(alert_runbooks, alert_name or "this alert")
+            )
             logger.info(f"📘 PlannerNode: {verdict.reason} Escalating without a plan.")
             return _runbook_gap_result(
                 state,
@@ -2078,7 +2362,12 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         runbook_content = "### RUNBOOKS FOR THIS ALERT (the only permitted fixes)\n"
         for rb, markdown in retrieved:
             if rb.title in applicable:
-                body = wrap_untrusted("mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}")
+                # Whole: the planner may only propose what a branch prescribes,
+                # and the last branch is as binding as the first. Under the
+                # default cap checkout's rollback branch arrived as a heading.
+                body = wrap_untrusted(
+                    "mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}", max_len=None
+                )
                 runbook_content += f"{body}\n\n"
         logger.info(f"✅ PlannerNode: {len(applicable)} runbook(s) address {alert_name}")
 
@@ -2096,7 +2385,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             if search_result and "no runbook found" not in search_result_str.lower():
                 runbook_content = (
                     "### RELEVANT RUNBOOK EVIDENCE\n"
-                    f"{wrap_untrusted('mcp:search_runbooks', search_result_str)}\n\n"
+                    f"{wrap_untrusted('mcp:search_runbooks', search_result_str, max_len=_RUNBOOK_SEARCH_MAX_CHARS)}\n\n"
                 )
                 runbook_reference = "Start from Runbook"
                 logger.info("✅ PlannerNode: Found relevant runbook!")
@@ -2251,6 +2540,9 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         reflector_analysis.model_dump()
         if hasattr(reflector_analysis, "model_dump")
         else reflector_analysis,
+        # Bounded by the reflector's own output ceiling. The default cap kept
+        # under half of it, in alphabetical key order.
+        max_len=None,
     )
     alert_evidence = (
         wrap_untrusted_json(
@@ -2449,12 +2741,9 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             "You are an expert SRE planner. Create safe, actionable "
             f"remediation plans.\n\n{UNTRUSTED_EVIDENCE_POLICY}"
         )
-        if llm_provider == "anthropic":
-            from .model_router import cached_system_message
-
-            planner_system_message = cached_system_message(planner_system_prompt)
-        else:
-            planner_system_message = SystemMessage(content=planner_system_prompt)
+        # One call per incident: a cache breakpoint would be written and never
+        # read (see `cached_system_message`).
+        planner_system_message = SystemMessage(content=planner_system_prompt)
         plan = await structured_llm.ainvoke(
             [
                 planner_system_message,
@@ -2470,7 +2759,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
 
         if runbook_only:
             verdict = authorize_plan(
-                plan.actions, alert_runbooks, alert_context.alert_name
+                plan.actions, alert_runbooks, alert_context.alert_name, alert_service
             )
             if not verdict.authorized:
                 logger.warning(f"📘 PlannerNode: plan rejected — {verdict.reason}")
@@ -2762,9 +3051,16 @@ def build_multi_agent_graph(
         async def context_severity_telemetry(state: AgentState) -> Dict[str, Any]:
             return await _severity_telemetry_node(state, execution_context)
 
+        async def context_rollback_binding(state: AgentState) -> Dict[str, Any]:
+            return await _rollback_binding_node(state, execution_context)
+
         workflow.add_node(
             "severity_telemetry",
             _observed("severity_telemetry", context_severity_telemetry),
+        )
+        workflow.add_node(
+            "rollback_binding",
+            _observed("rollback_binding", context_rollback_binding),
         )
         workflow.add_node(
             "approval_prepare",
@@ -2784,7 +3080,8 @@ def build_multi_agent_graph(
             workflow.add_edge("investigation_swarm", "reflector")
         workflow.add_edge("planner", "aggregate")
         workflow.add_edge("aggregate", "severity_telemetry")
-        workflow.add_edge("severity_telemetry", "approval_prepare")
+        workflow.add_edge("severity_telemetry", "rollback_binding")
+        workflow.add_edge("rollback_binding", "approval_prepare")
         workflow.add_edge("approval_prepare", "approval_gate")
         workflow.add_edge("approval_gate", "act_gate")
         workflow.add_edge("act_gate", END)

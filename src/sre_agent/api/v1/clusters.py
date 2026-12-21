@@ -1,5 +1,6 @@
 import logging
-from typing import List, Any
+import re
+from typing import List, Any, Union
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,6 +18,33 @@ router = APIRouter(
     dependencies=[Depends(get_current_user_and_org)],
 )
 
+_NOTION_ID = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
+
+
+def _require_notion_shapes(
+    body: Union[schemas.ClusterCreate, schemas.ClusterUpdate],
+) -> None:
+    """Refuse Notion settings that cannot be what they claim to be.
+
+    A browser can autofill the login password into the token field, and the
+    next connection check would send it to Notion as a bearer token. Blank
+    still passes: that is how a setting is cleared. The message never repeats
+    the value, which may be someone's password.
+    """
+    token = body.notion_api_key or ""
+    if token and not token.startswith(("ntn_", "secret_")):
+        raise HTTPException(
+            status_code=422,
+            detail="That is not a Notion token: it should start with ntn_ (or secret_ for an older one). Nothing was saved.",
+        )
+    database_id = body.notion_database_id or ""
+    if database_id and not _NOTION_ID.fullmatch(database_id.replace("-", "")):
+        raise HTTPException(
+            status_code=422,
+            detail="That is not a Notion database ID: it should be 32 letters and digits, from the database's link. Nothing was saved.",
+        )
+
+
 @router.post("", response_model=dict)
 async def create_cluster(
     cluster: schemas.ClusterCreate,
@@ -24,6 +52,7 @@ async def create_cluster(
     db: AsyncSession = Depends(database.get_db)
 ):
     """Create a new cluster and return the connection token."""
+    _require_notion_shapes(cluster)
     new_cluster, token = await crud.create_cluster(db, cluster, org_id=user.org_id)
     return {
         "id": str(new_cluster.id),
@@ -49,6 +78,7 @@ async def update_cluster_endpoint(
 ):
     """Update a cluster's endpoints and observability config. Admin only."""
     await require_admin(user)
+    _require_notion_shapes(update)
     cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")

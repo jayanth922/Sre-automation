@@ -20,7 +20,7 @@ doesn't. Three things must hold:
 - A section whose heading contains "Action" names the executor tool call the
   action resolves to, e.g. ``restart_deployment(name="payment-service",
   namespace="meridian")``. The tool is resolved with the executor's own
-  ``live_tool_for_action``, so an env-var prescription never licenses a
+  ``executor_tool_for_action``, so an env-var prescription never licenses a
   memory-limit patch. Calls are matched in plain text because Notion's
   markdown export drops the inline-code backticks the source runbooks use, and
   a call on a negated line ("do not ``scale_deployment(...)``") prescribes
@@ -43,7 +43,9 @@ from dataclasses import dataclass, field
 from typing import Any, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 # The code-change actions dispatch through github_exec rather than the
-# executor's infra map; everything else resolves through live_tool_for_action.
+# executor's infra map; everything else resolves through
+# executor_tool_for_action — the fix an action names, not whether it can run
+# yet (a rollback is prescribed before it is bound to a revision).
 _CODE_CHANGE_TOOLS = {
     "revert_commit": "create_revert_pr",
     "revert_pr": "create_revert_pr",
@@ -92,9 +94,16 @@ class RunbookBranch:
     heading: str
     prescriptions: Tuple[Prescription, ...]
 
-    def covers(self, tool: str, target: str) -> bool:
+    def covers(self, tool: str, target: str, service: str = "") -> bool:
+        """``<service>`` in a runbook is the alerted service, so once that is
+        known a placeholder step covers it and no other deployment."""
         return any(
-            p.tool == tool and p.target in (WILDCARD, target) for p in self.prescriptions
+            p.tool == tool
+            and (
+                p.target == target
+                or (p.target == WILDCARD and (not service or target == service))
+            )
+            for p in self.prescriptions
         )
 
 
@@ -118,6 +127,10 @@ class RunbookVerdict:
     branch: Optional[str] = None
     unprescribed: Tuple[str, ...] = field(default_factory=tuple)
     reason: str = ""
+    # The runbooks could not be read at all, so nothing is known about
+    # whether one covers this alert. Kept apart from "none covers it" because
+    # the operator's next step differs: fix the source, not write a runbook.
+    source_unavailable: bool = False
 
     @property
     def reference(self) -> Optional[str]:
@@ -141,9 +154,9 @@ def action_tool(action: Any) -> Optional[str]:
     action_type = str(getattr(action, "action_type", "")).lower()
     if action_type in _CODE_CHANGE_TOOLS:
         return _CODE_CHANGE_TOOLS[action_type]
-    from .executor import live_tool_for_action
+    from .executor import executor_tool_for_action
 
-    return live_tool_for_action(action)
+    return executor_tool_for_action(action)
 
 
 def is_draft(title: str, markdown: str) -> bool:
@@ -227,15 +240,40 @@ def no_runbook_verdict(runbooks: Sequence[Runbook], alert_name: str) -> RunbookV
     return RunbookVerdict(authorized=False, reason=reason)
 
 
+class RunbookSourceUnavailable(RuntimeError):
+    """The runbook source could not be searched, so no runbook can be judged."""
+
+
+def source_unavailable_verdict(alert_name: str, error: Any) -> RunbookVerdict:
+    detail = str(error or "").strip() or "unknown error"
+    if detail.lower().startswith("runbook source unavailable:"):
+        detail = detail.split(":", 1)[1].strip()
+    return RunbookVerdict(
+        authorized=False,
+        reason=f"The runbooks for {alert_name} could not be checked: {detail}.",
+        source_unavailable=True,
+    )
+
+
 def authorize_plan(
-    actions: Sequence[Any], runbooks: Sequence[Runbook], alert_name: str
+    actions: Sequence[Any],
+    runbooks: Sequence[Runbook],
+    alert_name: str,
+    service: str = "",
 ) -> RunbookVerdict:
-    """Is every mutating action prescribed by one branch of one runbook for this alert?"""
+    """Is every mutating action prescribed by one branch of one runbook for this alert?
+
+    Each action is judged on the deployment it would run on (`write_target`),
+    not on the planner's wording.
+    """
+    from .executor import write_target
+
+    service = _normalize_target(service)
     applicable = applicable_runbooks(runbooks, alert_name)
     mutating = [
         (
             action_tool(a),
-            _normalize_target(getattr(a, "target", "")),
+            write_target(getattr(a, "target", ""), service),
             f"{str(getattr(a, 'action_type', '')).lower()} {getattr(a, 'target', '')}",
         )
         for a in actions
@@ -256,7 +294,7 @@ def authorize_plan(
         )
     for rb in applicable:
         for branch in rb.branches:
-            if all(tool and branch.covers(tool, target) for tool, target, _ in mutating):
+            if all(tool and branch.covers(tool, target, service) for tool, target, _ in mutating):
                 return RunbookVerdict(
                     authorized=True, runbook=rb.title, url=rb.url, branch=branch.heading,
                     reason=f"Every action is prescribed by '{rb.title}' → '{branch.heading}'.",
@@ -265,7 +303,7 @@ def authorize_plan(
         label
         for tool, target, label in mutating
         if not tool
-        or not any(b.covers(tool, target) for rb in applicable for b in rb.branches)
+        or not any(b.covers(tool, target, service) for rb in applicable for b in rb.branches)
     )
     titles = ", ".join(rb.title for rb in applicable)
     if unprescribed:
@@ -280,6 +318,14 @@ def authorize_plan(
 
 def runbook_gap_message(verdict: RunbookVerdict) -> str:
     """What the operator is told when the runbooks do not cover the fix."""
+    if verdict.source_unavailable:
+        return (
+            f"{verdict.reason} Automated remediation is not possible: Sentinel only "
+            "carries out fixes a runbook prescribes, and it could not read the "
+            "runbooks. The diagnosis has been escalated for a human to resolve. "
+            "This says nothing about whether a runbook exists: restore the "
+            "cluster's runbook source (its Notion credentials and database) first."
+        )
     return (
         f"{verdict.reason} Automated remediation is not possible: Sentinel only "
         "carries out fixes a runbook prescribes. The diagnosis has been escalated "
@@ -333,6 +379,10 @@ async def retrieve_runbooks(
     if service:
         args["service"] = service
     found = _tool_json(await _call(search_tool, args))
+    if isinstance(found, dict) and (found.get("source_unavailable") or found.get("error")):
+        # An error is not an empty result: reading it as "no runbook" told an
+        # operator to write a runbook that already existed.
+        raise RunbookSourceUnavailable(str(found.get("error") or "runbook source unavailable"))
     hits = found.get("results", []) if isinstance(found, dict) else []
     runbooks: List[Tuple[Runbook, str]] = []
     for hit in hits[:limit]:

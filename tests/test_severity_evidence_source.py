@@ -293,3 +293,26 @@ def test_boolean_and_scope_metrics_survive_the_round_trip():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_service_label_records_affected_services_once():
+    """Rehearsal 4 (2026-12-19): one severity decision carried two
+    `affected_services` links, "missing" and then 1 from the service label,
+    because the missing-value pass ran before the label was read."""
+    signals = extract_incident_signals(
+        _state([], labels={"service": "checkout-service"})
+    )
+
+    links = [link for link in signals.evidence if link.field == "affected_services"]
+    assert signals.affected_services == 1
+    assert [(link.value, link.source, link.unknown) for link in links] == [
+        (1, "alert_label:service=checkout-service", False)
+    ]
+
+
+def test_without_a_service_label_affected_services_stays_unknown_once():
+    signals = extract_incident_signals(_state([]))
+
+    links = [link for link in signals.evidence if link.field == "affected_services"]
+    assert signals.affected_services is None
+    assert [(link.source, link.unknown) for link in links] == [("missing", True)]

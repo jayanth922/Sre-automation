@@ -12,12 +12,12 @@ export default function AuditPage() {
   const { id } = useParams<{ id: string }>()
   // Audit rows are written as the agent acts, so an incident lifecycle event is a
   // reliable cue that new entries exist — refetch on it.
-  const { events: liveEvents, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
     try {
@@ -39,11 +39,11 @@ export default function AuditPage() {
   }, [load])
 
   useEffect(() => {
-    if (liveEvents.length && liveEvents.length !== lastLen.current) {
-      lastLen.current = liveEvents.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       load()
     }
-  }, [liveEvents.length, load])
+  }, [received, load])
 
   const freshness = useFreshness(updatedAt)
 

@@ -83,7 +83,8 @@ async def get_cluster_analytics(
 
     total = stats_row.total or 0
     resolved = stats_row.resolved or 0
-    avg_secs = stats_row.avg_resolve_seconds or 0
+    # AVG() arrives as a Decimal, which the API would send as a string.
+    avg_secs = float(stats_row.avg_resolve_seconds or 0)
     mttr_minutes = round(avg_secs / 60, 1)
     resolution_rate = round(resolved / total * 100, 1) if total > 0 else 0.0
 

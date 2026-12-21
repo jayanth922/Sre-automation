@@ -165,25 +165,38 @@ def test_settings_carry_no_dead_provider_fields():
     assert not fields & {"groq_api_key", "google_api_key", "nvidia_api_key"}
 
 
-def test_anthropic_model_defaults_stay_on_the_router_ladder():
-    """An off-ladder anchor silently disables per-tier escalation."""
-    from sre_agent.model_router import _ANTHROPIC_LADDER
+def test_anthropic_model_defaults_are_catalogued_routable_models():
+    """A shipped default the catalog can't place on a line stops anchoring.
 
-    ladder = set(_ANTHROPIC_LADDER)
+    Whether each one is still served is the lifecycle canary's job
+    (tests/test_model_catalog.py); this checks the router can route from it.
+    """
+    from sre_agent import model_catalog
+
+    for path, model in shipped_anthropic_models():
+        assert model_catalog.lookup(model) is not None, (
+            f"{path.relative_to(ROOT)} ships {model!r}, which model_catalog does "
+            "not know; add it there from Anthropic's models page"
+        )
+        assert model_catalog.line_of(model) in model_catalog.ROUTED_MODELS, (
+            f"{path.relative_to(ROOT)} ships {model!r}, off the routed lines"
+        )
+
+
+def shipped_anthropic_models():
+    """(file, model) for every default model a deployment ships with."""
     shipped = {
         ROOT / "infra" / "k8s" / "config.yaml": r'ANTHROPIC_MODEL:\s*"([^"]+)"',
+        ROOT / "infra" / "local" / "defaults.env": r"^ANTHROPIC_MODEL=(\S+)$",
         ROOT / ".env.example": r'ANTHROPIC_MODEL="([^"]+)"',
         CHART / "values.yaml": r'anthropicModel:\s*"([^"]+)"',
     }
+    found = []
     for path, pattern in shipped.items():
-        found = re.findall(pattern, path.read_text(encoding="utf-8"))
-        assert found, f"{path.relative_to(ROOT)} no longer pins an Anthropic model"
-        for model in found:
-            assert model in ladder, (
-                f"{path.relative_to(ROOT)} anchors {model!r}, which is off the "
-                f"router ladder {sorted(ladder)} — per-tier escalation would "
-                "silently fall back to fixed defaults"
-            )
+        models = re.findall(pattern, path.read_text(encoding="utf-8"), re.MULTILINE)
+        assert models, f"{path.relative_to(ROOT)} no longer pins an Anthropic model"
+        found.extend((path, model) for model in models)
+    return found
 
 
 def test_no_provider_file_is_skipped_by_accident():

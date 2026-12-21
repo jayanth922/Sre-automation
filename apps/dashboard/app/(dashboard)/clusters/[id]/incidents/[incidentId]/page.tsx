@@ -5,7 +5,6 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
-import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, useFreshness } from "@/components/console/ui"
 import {
@@ -50,14 +49,6 @@ interface GraphStatus {
     action_hash: string
     expires_at: string
   } | null
-}
-
-// The POST answers with the issue key alone, so the panel refetches the GET,
-// which assembles the browse URL from the cluster's Jira base.
-interface Ticket {
-  jira_configured: boolean
-  jira_issue_key: string | null
-  jira_issue_url: string | null
 }
 
 const LIVE_STATUS_TONE: Record<string, string> = {
@@ -262,18 +253,14 @@ function SandboxVerifyCard({ codeFix }: { codeFix: Record<string, unknown> }) {
 
 export default function IncidentConsolePage() {
   const { id, incidentId } = useParams<{ id: string; incidentId: string }>()
-  const cluster = useCluster()
-  const { events: liveEvents, connected } = useLiveStream(incidentId)
+  const { received, connected } = useLiveStream(incidentId)
   const [tx, setTx] = useState<Transcript | null>(null)
   const [status, setStatus] = useState<GraphStatus | null>(null)
   const [agent, setAgent] = useState<AgentMetrics | null>(null)
   const [loading, setLoading] = useState(true)
   const [gates, setGates] = useState<GateApproval[]>([])
-  const [ticket, setTicket] = useState<Ticket | null>(null)
-  const [ticketBusy, setTicketBusy] = useState(false)
-  const [ticketErr, setTicketErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState(0)
-  const lastLive = useRef(0)
+  const lastSeen = useRef(received)
   const [audit, setAudit] = useState<AuditRow[] | null>(null)
   const [auditBusy, setAuditBusy] = useState(false)
   const [auditErr, setAuditErr] = useState<string | null>(null)
@@ -317,15 +304,6 @@ export default function IncidentConsolePage() {
     }
   }, [incidentId])
 
-  const loadTicket = useCallback(async () => {
-    try {
-      const { data } = await api.get<Ticket>(`/clusters/${id}/incidents/${incidentId}/ticket`)
-      setTicket(data)
-    } catch {
-      /* the panel stays hidden unless this cluster has Jira configured */
-    }
-  }, [id, incidentId])
-
   // On demand, not on mount. This is the one response on the page whose size
   // scales with how long the agent ran - full tool arguments and results - and
   // an operator wants it only when the timeline above left a question open.
@@ -343,46 +321,36 @@ export default function IncidentConsolePage() {
     }
   }
 
-  const createTicket = async () => {
-    setTicketBusy(true)
-    setTicketErr(null)
-    try {
-      await api.post(`/clusters/${id}/incidents/${incidentId}/ticket`, {
-        severity: tx?.incident.severity,
-      })
-      await loadTicket()
-    } catch (e) {
-      const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
-      setTicketErr(typeof d === "string" ? d : "Could not create the ticket.")
-    } finally {
-      setTicketBusy(false)
-    }
-  }
-
   useEffect(() => {
     loadTranscript()
     loadStatus()
     loadAgent()
     loadGates()
-    loadTicket()
+  }, [loadTranscript, loadStatus, loadAgent, loadGates])
+
+  // Graph state and gates can change without a stream frame (an interrupt
+  // waiting on a person), so they are polled while the incident is live. A
+  // resolved incident has nothing left to wait on; a reopen arrives as a frame.
+  const resolved = tx?.incident.status === "resolved"
+  useEffect(() => {
+    if (resolved) return
     const t = setInterval(() => {
       loadStatus()
       loadGates()
     }, 8000)
     return () => clearInterval(t)
-  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
+  }, [resolved, loadStatus, loadGates])
 
   // A new WebSocket frame for this incident → refetch canonical transcript.
   useEffect(() => {
-    if (liveEvents.length && liveEvents.length !== lastLive.current) {
-      lastLive.current = liveEvents.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       loadTranscript()
       loadStatus()
       loadAgent()
       loadGates()
-      loadTicket()
     }
-  }, [liveEvents.length, loadTranscript, loadStatus, loadAgent, loadGates, loadTicket])
+  }, [received, loadTranscript, loadStatus, loadAgent, loadGates])
 
   const freshness = useFreshness(updatedAt)
 
@@ -405,9 +373,8 @@ export default function IncidentConsolePage() {
   // The incident endpoints are org-scoped, not cluster-scoped:
   // `get_owned_incident` joins on `Cluster.org_id`, so this page will happily
   // load a sibling cluster's incident and render it under this cluster's
-  // breadcrumb, navigation and rail. Only the ticket call has a cluster in its
-  // path, so it fails alone and everything around it still looks right. The
-  // URL asserts which cluster this is; if the incident disagrees, the URL is
+  // breadcrumb, navigation and rail. No call on the page has a cluster in its
+  // path, so nothing fails and everything still looks right. The URL asserts which cluster this is; if the incident disagrees, the URL is
   // wrong and the page should say so rather than quietly present the wrong
   // cluster's investigation as this one's.
   if (tx.incident.cluster_id !== id) {
@@ -488,17 +455,6 @@ export default function IncidentConsolePage() {
             <span className="sx-mono" style={{ fontSize: 12, color: "var(--ink2)" }}>
               opened {timeAgo(inc.created_at)} · {inc.resolved_at ? `resolved in ${elapsed(inc.created_at, inc.resolved_at)}` : `${elapsed(inc.created_at)} elapsed`}
             </span>
-            {inc.jira_issue_key && (
-              <a
-                href={`${cluster?.jira_url ? cluster.jira_url.replace(/\/+$/, "") : ""}/browse/${inc.jira_issue_key}`}
-                target="_blank"
-                rel="noreferrer"
-                className="sx-badge"
-                style={{ textDecoration: "none" }}
-              >
-                {inc.jira_issue_key} ↗
-              </a>
-            )}
           </div>
 
           {inc.description && (
@@ -720,53 +676,6 @@ export default function IncidentConsolePage() {
               )}
               {awaitingApproval && (
                 <div className="sx-dry">{`Reply "approve fix" in the incident's Slack thread to run it.`}</div>
-              )}
-            </div>
-          )}
-
-          {ticket?.jira_configured && (
-            <div className="sx-remedy">
-              <div className="h">◆ Jira</div>
-              {ticket.jira_issue_key ? (
-                <div className="sx-kv">
-                  <span className="k">Issue</span>
-                  <span className="v">
-                    {ticket.jira_issue_url ? (
-                      <a
-                        href={ticket.jira_issue_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ color: "var(--ink)" }}
-                      >
-                        {ticket.jira_issue_key}
-                      </a>
-                    ) : (
-                      ticket.jira_issue_key
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <div className="sx-action" style={{ marginBottom: 10 }}>
-                    <div className="at">
-                      <span className="sx-badge sel">unlinked</span> No Jira issue for this incident
-                    </div>
-                    <div className="ad">
-                      Sentinel opens one automatically for incidents raised after Jira was
-                      configured. This one predates that, or the automatic open failed.
-                    </div>
-                  </div>
-                  <div className="sx-btnrow">
-                    <button className="sx-btn" onClick={createTicket} disabled={ticketBusy}>
-                      {ticketBusy ? "Creating…" : "Create ticket"}
-                    </button>
-                  </div>
-                </>
-              )}
-              {ticketErr && (
-                <div className="sx-dry" style={{ textAlign: "left", color: "var(--crit)" }}>
-                  {ticketErr}
-                </div>
               )}
             </div>
           )}

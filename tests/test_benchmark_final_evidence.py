@@ -98,3 +98,55 @@ def test_a_root_that_never_finishes_is_bounded(monkeypatch, tmp_path):
 
     assert api.metric_polls == 1
     assert trace["completeness_reasons"] == ["root_span_not_finalized"]
+
+
+# --- Rehearsal 7: the trial's cost beside the spend ledger ------------------
+
+
+class _MetricsWithLedger:
+    async def get(self, url, headers=None):
+        return _Response(
+            {
+                "trace_completeness": {
+                    "root_trace_id": "r1",
+                    "complete": True,
+                    "completeness_reasons": [],
+                    "cost_usd": 1.666,
+                    "unfinished_model_calls": 1,
+                },
+                "spend_ledger": {"available": True, "incident_spent_usd": 1.875674, "incident_calls": 52},
+            }
+        )
+
+
+def test_the_ledger_is_read_with_the_trace(monkeypatch, tmp_path):
+    runner = _runner(monkeypatch, tmp_path)
+    trace = asyncio.run(
+        runner._fetch_trace_completeness(
+            _MetricsWithLedger(), _Jwt(), "inc-1", SimpleNamespace(base_url="http://api")
+        )
+    )
+    assert trace["spend_ledger"]["incident_spent_usd"] == 1.875674
+    assert trace["cost_usd"] == 1.666
+
+
+def test_a_cut_off_call_marks_the_trial_cost_a_lower_bound(monkeypatch, tmp_path):
+    runner = _runner(monkeypatch, tmp_path)
+    note, category = runner._cost_note(
+        {
+            "cost_usd": 1.666,
+            "unfinished_model_calls": 1,
+            "spend_ledger": {"incident_spent_usd": 1.875674, "incident_calls": 52},
+        }
+    )
+    assert category == "cost_lower_bound"
+    assert note == (
+        "cost: trace $1.6660 (lower bound: 1 model call(s) cut off in flight); "
+        "spend ledger $1.8757 over 52 call(s)"
+    )
+
+    note, category = runner._cost_note({"cost_usd": 1.551351, "unfinished_model_calls": 0})
+    assert category is None
+    assert note == "cost: trace $1.5514; spend ledger unread"
+    assert runner._cost_note(None) == (None, None)
+    assert runner._cost_note({}) == (None, None)

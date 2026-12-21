@@ -48,11 +48,26 @@ MYPY_TARGETS=(
   src/backend/models.py
   src/sre_agent/incident_status.py
   src/sre_agent/execution_context.py
+  # What a model call is allowed to cost, and what it did cost.
+  src/sre_agent/model_catalog.py
+  src/sre_agent/model_prices.py
+  src/sre_agent/model_accounting.py
+  src/sre_agent/spend_guard.py
+  # What pages the operator about Sentinel itself.
+  src/sre_agent/slo_alerting.py
+  src/sre_agent/self_slis.py
+  # What decides which images run.
+  scripts/deploy/release.py
 )
 "${MYPY[@]}" \
   --follow-imports=skip \
   --ignore-missing-imports \
   "${MYPY_TARGETS[@]}"
+
+echo "==> SLO rules, promtool tests and dashboard match self_slis.py"
+# Hand edits to the generated files are lost on the next regeneration, and a
+# changed SLO that was never regenerated pages on the old thresholds.
+PYTHONPATH=src "${PYTHON[@]}" -m sre_agent.slo_alerting --check
 
 echo "==> python -m compileall"
 "${PYTHON[@]}" -m compileall -q src evals

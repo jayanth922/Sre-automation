@@ -17,8 +17,6 @@ export interface AuthUser {
 
 interface AuthContextValue {
   user: AuthUser | null
-  token: string | null
-  ready: boolean
   login: (token: string) => void
   logout: () => void
 }
@@ -111,7 +109,6 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [ready, setReady] = useState(false)
 
   useEffect(() => {
     onAuthFail = () => {
@@ -123,11 +120,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     // Bootstrap: the access token is in memory only, so on every load we try to
     // mint one from the refresh cookie. Failure just means "not logged in".
-    refreshAccessToken()
-      .then((t) => {
-        if (t) setUser(decodeJwt(t))
-      })
-      .finally(() => setReady(true))
+    void refreshAccessToken().then((t) => {
+      if (t) setUser(decodeJwt(t))
+    })
   }, [router])
 
   const login = useCallback(
@@ -150,10 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     router.push("/login")
   }, [router])
 
-  const value = useMemo<AuthContextValue>(
-    () => ({ user, token: accessToken, ready, login, logout }),
-    [user, ready, login, logout],
-  )
+  const value = useMemo<AuthContextValue>(() => ({ user, login, logout }), [user, login, logout])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

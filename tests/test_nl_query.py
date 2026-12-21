@@ -80,6 +80,16 @@ def test_build_error_rate_promql():
     assert "http_requests_total" in q
 
 
+def test_error_rate_of_a_service_that_never_failed_is_zero_not_empty():
+    # The fresh pod a rollback starts has no error series at all.
+    q = nl.build_promql(nl.QueryIntent("error_rate", "checkout-service", "5m"))
+    errors, requests = q.split(" / ")
+    assert errors.endswith("or vector(0))")
+    # No traffic, or no scrape, must stay empty rather than read as healthy.
+    assert "vector(0)" not in requests and requests.endswith("> 0)")
+    assert nl.validate_promql(q)[0]
+
+
 def test_build_latency_promql():
     q = nl.build_promql(nl.QueryIntent("latency", "inventory-service", "5m", 0.95))
     assert q.startswith("histogram_quantile(0.95,")

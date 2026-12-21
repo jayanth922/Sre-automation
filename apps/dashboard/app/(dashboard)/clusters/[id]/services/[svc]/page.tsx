@@ -11,13 +11,13 @@ import { type ServiceHealth, type Incident, sev, statusBadge, timeAgo, elapsed, 
 
 export default function ServiceDetailPage() {
   const { id, svc } = useParams<{ id: string; svc: string }>()
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [service, setService] = useState<ServiceHealth | null>(null)
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState(0)
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
     const [s, inc] = await Promise.allSettled([
@@ -45,12 +45,12 @@ export default function ServiceDetailPage() {
   }, [load])
 
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       const refresh = setTimeout(() => void load(), 0)
       return () => clearTimeout(refresh)
     }
-  }, [events.length, load])
+  }, [received, load])
 
   const freshness = useFreshness(updatedAt)
 
@@ -134,14 +134,6 @@ export default function ServiceDetailPage() {
                   <span className="v">
                     <span className={`sx-badge ${service.status}`}>{service.status === "ok" ? "Healthy" : service.status === "warn" ? "Degraded" : "Critical"}</span>
                   </span>
-                </div>
-                <div className="sx-kv">
-                  <span className="k">CPU</span>
-                  <span className="v">{service.cpu_pct === null ? "—" : `${service.cpu_pct}%`}</span>
-                </div>
-                <div className="sx-kv">
-                  <span className="k">Memory</span>
-                  <span className="v">{service.mem_pct === null ? "—" : `${service.mem_pct}%`}</span>
                 </div>
               </div>
             </div>

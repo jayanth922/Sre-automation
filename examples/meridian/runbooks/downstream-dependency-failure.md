@@ -29,7 +29,7 @@ min(payment_provider_up{service="payment-service"})
 **Step 2 — Confirm Meridian itself has not regressed.**
 
 ```
-sum(rate(http_errors_total{service="checkout-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
+(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
 ```
 
 Checkout errors during a provider outage carry the reason
@@ -75,9 +75,8 @@ min(payment_provider_up{service="payment-service"})
 Passes when **>= 1**, confirmed on **2 consecutive passes**.
 
 Verify against the **dependency**, not against the checkout error ratio.
-Checkout recovers as a consequence, and it will still be carrying its normal
-0.35 baseline error ratio afterwards — that baseline is inventory holds and is
-not a residual failure.
+Checkout recovers as a consequence, up to five minutes later, because its
+error ratio is a five-minute rate.
 
 ## Background
 
@@ -88,8 +87,5 @@ not a residual failure.
   a provider outage can page as `CheckoutHighErrorRate` rather than
   `PaymentProviderDown`. The High Error Rate runbook routes that case back
   here at its Step 3.
-- checkout-service carries a standing **0.35** error ratio from inventory
-  holds. Do not read it as evidence of a checkout regression, and do not wait
-  for zero.
 - The default namespace on the executor tools is `demo-app`, which does not
   exist here. Always pass `namespace="meridian"` explicitly.

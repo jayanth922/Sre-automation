@@ -24,6 +24,12 @@ namespace="<exact namespace>", limit=100,
 start_time="ALERT_START-5min", end_time="ALERT_TIME+5min") is the bounded
 shortcut for application error logs.
 
+When requests fail because of what the client sent (4xx responses, unknown
+ids), or failures rise with request volume, report who sent them: the client
+addresses on the access-log lines, with how many lines each has. An address
+that belongs to a gateway or proxy is a hop, not the sender; its own access
+log, queried by that service's name, shows the hop before it.
+
 Every LogQL query must include the affected `app`, `service`, `job`, `pod`,
 `container`, `deployment`, or `instance` selector. The runtime rejects missing
 time bounds, windows wider than 30 minutes, and target-free selectors. Do not
@@ -55,10 +61,16 @@ Use semantic keywords based on alert type:
 - NEVER create log entries with specific timestamps unless they came directly from tool output
 - NEVER invent exact error messages, database connection strings, or stack traces
 - If tools return "No data available", prominently state: "LOG DATA UNAVAILABLE"
+- A result marked `partial_result` holds only the newest lines: its oldest line
+  is NOT the first error. Report "First error at" from `first_match_in_window`
+  and repeat its `first_match_note`; if that field is missing or null, the
+  onset is unknown. It is the first line matching that call's own query and
+  pattern, so it dates an error only when those select the error: after a bare
+  `{...}` selector it is the first line of any kind
 
 ## TOOL UNAVAILABILITY HANDLING
 
-If you receive a ToolError response (contains "TOOL UNAVAILABLE"):
+If a tool result says the tool is unavailable:
 - Do NOT retry the same tool
 - Report: "Logs tool unavailable - proceeding without log data"
 - Provide analysis based on other available data

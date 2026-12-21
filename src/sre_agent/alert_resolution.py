@@ -7,7 +7,9 @@ Sentinel remediation succeeded and never masks a failed remediation
 (`REMEDIATION_FAILED` stays failed with a timeline note). Nor is a clear caused
 by the workload crashing: an OOMKilled or crashed container drops the very
 signal the alert watches while the fault is still there, so the incident stays
-open with a note instead of closing as resolved.
+open with a note instead of closing as resolved. Nor is a clear that lands
+while a Sentinel write is being verified: that may be our own fix taking
+effect, so verification, not the clear, decides the outcome.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ _ACTIVE_VALUES = frozenset(
     }
 )
 _FAILED = "remediation_failed"
+_IN_PROGRESS = "remediation_in_progress"
 _RESOLVED = "resolved"
 
 
@@ -50,6 +53,7 @@ class ResolvedAlertDecision:
     masked_failed_remediation: bool
     reason: str
     cleared_by_workload_crash: bool = False
+    awaiting_verification: bool = False
 
 
 def is_active_incident_status(status: Any) -> bool:
@@ -71,6 +75,12 @@ def reconcile_resolved_alert(
       a checkout memory leak "resolved" 56 seconds after the pod was
       OOMKilled: the restart reset the leaking gauge, the alert cleared, and
       the incident closed while the leak was still running.
+    - ``remediation_in_progress`` → keep it; do **not** set resolved. A
+      Sentinel write has been applied and is being verified, so the clear may
+      be that write working. Calling it external closed rehearsal 4's incident
+      (2026-12-19) and announced that no further write would run while our
+      approved rollback was being verified. If the run dies, the stranded-
+      remediation sweep moves the incident to ``verification_unknown``.
     - Any other active status → resolved (the source-alert lifecycle ended).
     """
     value = _status_value(current_status)
@@ -103,6 +113,17 @@ def reconcile_resolved_alert(
             masked_failed_remediation=False,
             reason="alert_cleared_by_workload_crash",
             cleared_by_workload_crash=True,
+        )
+
+    if value == _IN_PROGRESS:
+        return ResolvedAlertDecision(
+            matched=True,
+            previous_status=value,
+            new_status=value,
+            mark_resolved=False,
+            masked_failed_remediation=False,
+            reason="alert_cleared_during_remediation",
+            awaiting_verification=True,
         )
 
     return ResolvedAlertDecision(

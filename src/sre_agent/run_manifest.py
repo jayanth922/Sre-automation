@@ -196,6 +196,41 @@ def _model_routes(provider: str) -> list[dict[str, Any]]:
     return routes
 
 
+def _route_prices(routes: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """What each routed model is priced at, and by which table.
+
+    A run's cost is tokens times these rates, and the table moves: a LiteLLM
+    upgrade or a live table can reprice the same tokens. Two runs' costs are
+    comparable only at the same rates, so the rates travel with the run.
+    """
+    from sre_agent.model_accounting import manifest_prices
+
+    return {
+        str(route["model_id"]): manifest_prices(str(route["model_id"]))
+        for route in routes
+        if route.get("model_id")
+    }
+
+
+_IMAGE_ENV = re.compile(r"^SENTINEL_[A-Z0-9_]+_IMAGE$")
+_PINNED_IMAGE = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def _release_images() -> dict[str, str]:
+    """The image references the deployment's release pinned, by variable.
+
+    ``scripts/deploy/deploy_release.sh`` exports one ``SENTINEL_*_IMAGE`` per
+    Sentinel image -- the API that runs the graph and the edge servers its
+    tools call -- each a CI-built digest, and compose passes them to the API.
+    Empty outside a release, where the code SHA alone identifies the build.
+    """
+    return {
+        name: value.strip()
+        for name, value in sorted(os.environ.items())
+        if _IMAGE_ENV.fullmatch(name) and value.strip()
+    }
+
+
 def _tool_schema(tool: Any) -> dict[str, Any]:
     name = str(
         getattr(tool, "name", None) or getattr(tool, "__name__", type(tool).__name__)
@@ -258,6 +293,7 @@ def build_run_manifest(
     ).lower()
     sanitized_input = sanitize_for_manifest(input_payload)
     model_routes = _model_routes(provider)
+    images = _release_images()
 
     data: dict[str, Any] = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -278,6 +314,7 @@ def build_run_manifest(
         "provenance": {
             "code_sha": resolved_code_sha,
             "working_tree_dirty": working_tree_dirty,
+            "images": images,
             "graph": {
                 "version": os.getenv("SENTINEL_GRAPH_VERSION", GRAPH_SCHEMA_VERSION),
                 "sha256": graph_sha,
@@ -294,6 +331,7 @@ def build_run_manifest(
         "models": {
             "requested_cluster_model": getattr(execution_context, "llm_model", None),
             "routes": model_routes,
+            "prices": _route_prices(model_routes),
             "fallback_chain": [provider]
             + [item for item in ("anthropic",) if item != provider],
         },
@@ -341,6 +379,10 @@ def build_run_manifest(
         reasons.append("missing provenance.code_sha")
     if working_tree_dirty:
         reasons.append("provenance working tree has uncommitted changes")
+    # A tag names whatever was last pushed to it; only a digest names a build.
+    for name, reference in images.items():
+        if not _PINNED_IMAGE.search(reference):
+            reasons.append(f"provenance image {name} is not pinned by digest")
     if not graph_sha:
         reasons.append("missing provenance.graph.sha256")
     if not prompt_set:

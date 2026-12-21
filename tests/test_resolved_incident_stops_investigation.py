@@ -179,18 +179,12 @@ async def test_every_resolve_path_stops_the_investigation_first(monkeypatch):
     async def fake_publish(*_a, **_kw):
         order.append("publish")
 
-    async def fake_jira(*_a, **_kw):
-        order.append("jira")
-
     monkeypatch.setattr(job_store, "cancel_incident_investigations", fake_cancel)
     monkeypatch.setattr(
         "sre_agent.war_room_service.close_war_room", fake_close, raising=False
     )
     monkeypatch.setattr(
         "sre_agent.live_events.publish_lifecycle_event", fake_publish, raising=False
-    )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue", fake_jira, raising=False
     )
 
     class _Incident:
@@ -202,7 +196,7 @@ async def test_every_resolve_path_stops_the_investigation_first(monkeypatch):
         _Incident(), str(uuid.uuid4()), str(uuid.uuid4())
     )
 
-    assert order == ["cancel", "war_room", "publish", "jira"]
+    assert order == ["cancel", "war_room", "publish"]
 
 
 @pytest.mark.asyncio
@@ -252,9 +246,6 @@ async def test_the_thread_is_told_only_when_work_was_actually_stopped(
     monkeypatch.setattr(
         "sre_agent.live_events.publish_lifecycle_event", noop, raising=False
     )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue", noop, raising=False
-    )
 
     class _Incident:
         id = uuid.uuid4()
@@ -274,6 +265,63 @@ async def test_the_thread_is_told_only_when_work_was_actually_stopped(
         assert "No approval will be requested" in posts[0]
     else:
         assert posts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_thread", [True, False])
+async def test_an_undelivered_stop_notice_is_an_error_only_when_a_thread_exists(
+    monkeypatch, caplog, has_thread
+):
+    """A cascade sibling closed before its war room opened has no thread and
+    no reader; its undelivered notice is not a lost one. A thread that exists
+    and was not told is, and must stay loud."""
+    import logging
+
+    from backend import database
+    from sre_agent import approval_flow, job_store
+
+    class _NullSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    async def fake_cancel(_db, _incident_id, **_kw):
+        return [uuid.uuid4()]
+
+    async def undelivered(_incident_id, _text):
+        return False
+
+    async def noop(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", _NullSession)
+    monkeypatch.setattr(job_store, "cancel_incident_investigations", fake_cancel)
+    monkeypatch.setattr(
+        "sre_agent.war_room_service.post_to_incident_thread", undelivered, raising=False
+    )
+    monkeypatch.setattr("sre_agent.war_room_service.close_war_room", noop, raising=False)
+    monkeypatch.setattr("sre_agent.live_events.publish_lifecycle_event", noop, raising=False)
+
+    class _Incident:
+        id = uuid.uuid4()
+        title = "PaymentServiceUnhandledErrors"
+        summary = "cleared"
+        slack_channel = "C123" if has_thread else None
+        slack_thread_ts = "1734750000.000100" if has_thread else None
+
+    with caplog.at_level(logging.INFO, logger=approval_flow.logger.name):
+        await approval_flow.fire_resolution_side_effects(
+            _Incident(), str(uuid.uuid4()), str(uuid.uuid4())
+        )
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    if has_thread:
+        assert any("NO Slack notice" in r.getMessage() for r in errors)
+    else:
+        assert errors == []
+        assert "no Slack thread to notify" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -315,9 +363,6 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
     async def fake_publish(*_a, **_kw):
         order.append("publish")
 
-    async def fake_jira(*_a, **_kw):
-        order.append("jira")
-
     monkeypatch.setattr(job_store, "cancel_incident_investigations", must_not_cancel)
     monkeypatch.setattr(
         approval_flow, "retire_pending_remediation_approvals", fake_retire
@@ -338,11 +383,6 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
         fake_publish,
         raising=False,
     )
-    monkeypatch.setattr(
-        "sre_agent.integrations.jira.transition_jira_issue",
-        fake_jira,
-        raising=False,
-    )
 
     class _ExternalIncident:
         id = uuid.uuid4()
@@ -353,7 +393,7 @@ async def test_external_clear_keeps_investigation_but_withdraws_remediation(
         _ExternalIncident(), str(uuid.uuid4()), str(uuid.uuid4())
     )
 
-    assert order == ["retire", "signal", "post", "war_room", "publish", "jira"]
+    assert order == ["retire", "signal", "post", "war_room", "publish"]
     assert len(posts) == 1
     assert "investigation will finish" in posts[0]
     assert "approvals were withdrawn" in posts[0]
@@ -415,6 +455,70 @@ async def test_alertmanager_resolution_uses_the_external_clear_contract(monkeypa
 
     assert result["matched"] is True
     assert calls == ["status", "commit", "external_clear", "timeline"]
+
+
+@pytest.mark.asyncio
+async def test_a_clear_while_our_write_is_verified_is_evidence_not_a_close(
+    monkeypatch,
+):
+    """Rehearsal 4 (2026-12-19): the approved rollback cleared the alert, and
+    the webhook closed the incident as an external clear and ran the
+    external-clear side effects, 23 seconds before verification confirmed the
+    fix. Once a write is applied the incident reads in-progress, and a
+    clear then changes no status and fires no external-clear side effect."""
+    from backend import crud
+    from sre_agent import approval_flow
+    from sre_agent.api.v1 import alerts
+
+    incident = _Incident(models.IncidentStatus.REMEDIATION_IN_PROGRESS)
+    cluster = type(
+        "_Cluster", (), {"id": uuid.uuid4(), "org_id": uuid.uuid4()}
+    )()
+    events: list[dict] = []
+
+    async def find_incident(*_a, **_kw):
+        return incident
+
+    async def must_not_run(*_a, **_kw):
+        raise AssertionError("a clear during verification is not external")
+
+    async def timeline(_db, _incident_id, **kwargs):
+        events.append(kwargs)
+
+    class _Db:
+        async def execute(self, _stmt):
+            raise AssertionError("a clear during verification writes no status")
+
+        async def commit(self):
+            raise AssertionError("nothing to commit")
+
+    monkeypatch.setattr(crud, "find_active_incident_by_title", find_incident)
+    monkeypatch.setattr(crud, "create_incident_timeline_event", timeline)
+    monkeypatch.setattr(
+        approval_flow, "fire_external_alert_clear_side_effects", must_not_run
+    )
+
+    result = await alerts._reconcile_resolved_alert(
+        _Db(),
+        cluster,
+        {
+            "alertname": "CheckoutHighErrorRate",
+            "service": "checkout-service",
+            "labels": {"alertname": "CheckoutHighErrorRate"},
+        },
+    )
+
+    assert result["matched"] is True
+    assert result["mark_resolved"] is False
+    assert result["awaiting_verification"] is True
+    assert result["new_status"] == "remediation_in_progress"
+    assert incident.status == models.IncidentStatus.REMEDIATION_IN_PROGRESS
+    (event,) = events
+    assert event["event_type"] == "alert_resolved"
+    assert "cleared externally" not in event["content"]
+    assert "verification decides" in event["content"]
+    assert event["payload"]["awaiting_verification"] is True
+    assert event["payload"]["mark_resolved"] is False
 
 
 @pytest.mark.asyncio
@@ -831,7 +935,6 @@ def _resolution_harness(monkeypatch, *, cancelled_jobs=0):
     for target in (
         "sre_agent.war_room_service.close_war_room",
         "sre_agent.live_events.publish_lifecycle_event",
-        "sre_agent.integrations.jira.transition_jira_issue",
     ):
         monkeypatch.setattr(target, noop, raising=False)
     return events
@@ -898,6 +1001,96 @@ async def test_an_acknowledged_fix_is_not_recorded_as_a_manual_close(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_closing_a_verified_fix_by_hand_does_not_deny_the_verification(monkeypatch):
+    from sre_agent import approval_flow
+
+    events = _resolution_harness(monkeypatch)
+
+    await approval_flow.fire_resolution_side_effects(
+        _ResolvedIncident(),
+        str(uuid.uuid4()),
+        str(uuid.uuid4()),
+        actor="oncall@meridian.test",
+        fix_verified=True,
+    )
+
+    event = events[0]
+    assert event["title"] == "Marked resolved by a human"
+    assert "did not verify" not in event["content"]
+    assert "already verified its fix" in event["content"]
+    assert event["payload"]["resolution"] == "mark_resolved"
+    assert event["payload"]["fix_verified"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, verified, resolution",
+    [
+        ("PENDING_ACKNOWLEDGMENT", True, "mark_resolved"),
+        ("INVESTIGATED", False, "mark_resolved"),
+        ("PENDING_ACKNOWLEDGMENT", True, "harness_teardown"),
+    ],
+)
+async def test_a_hand_close_reads_whether_the_fix_was_verified_before_closing(
+    monkeypatch, status, verified, resolution
+):
+    from types import SimpleNamespace
+
+    from backend import database, models
+    from sre_agent import approval_flow
+
+    incident = SimpleNamespace(
+        id=uuid.uuid4(),
+        cluster_id=uuid.uuid4(),
+        status=getattr(models.IncidentStatus, status),
+    )
+    cluster = SimpleNamespace(org_id=uuid.uuid4())
+    passed = {}
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def get(self, model, _key, **_kw):
+            return incident if model is models.Incident else cluster
+
+        async def execute(self, _statement):
+            # The close lands on the same row the status was read from.
+            incident.status = models.IncidentStatus.RESOLVED
+            return SimpleNamespace(rowcount=1)
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+        async def refresh(self, _row):
+            return None
+
+    async def side_effects(*_args, **kwargs):
+        passed.update(kwargs)
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", _Session)
+    monkeypatch.setattr(approval_flow, "fire_resolution_side_effects", side_effects)
+
+    closed = await approval_flow.mark_incident_resolved_by_human(
+        incident_id=str(incident.id),
+        organization_id=str(cluster.org_id),
+        cluster_id=str(incident.cluster_id),
+        actor="oncall@meridian.test",
+        resolution=resolution,
+    )
+
+    assert closed is incident
+    assert passed["fix_verified"] is verified
+    assert passed["resolution"] == resolution
+
+
+@pytest.mark.asyncio
 async def test_an_anonymous_resolve_still_records_that_a_human_did_it(monkeypatch):
     """The actor is optional: an older caller, or a Slack identity that could
     not be resolved to an account. "A human did this" is still the fact the
@@ -912,3 +1105,47 @@ async def test_an_anonymous_resolve_still_records_that_a_human_did_it(monkeypatc
 
     assert events[0]["content"].startswith("A human closed this incident.")
     assert events[0]["payload"]["actor"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verified", [True, False])
+async def test_a_harness_teardown_close_is_never_recorded_as_human(monkeypatch, verified):
+    """Rehearsal 5 (2026-12-19, 2bcb326e): the bench closed its trial's incident
+    through mark-resolved under its operator login, and the timeline said
+    "Marked resolved by a human ... operator@example.com closed this incident"."""
+    from sre_agent import approval_flow
+
+    events = _resolution_harness(monkeypatch)
+
+    await approval_flow.fire_resolution_side_effects(
+        _ResolvedIncident(),
+        str(uuid.uuid4()),
+        str(uuid.uuid4()),
+        actor="operator@example.com",
+        resolution=approval_flow.HARNESS_TEARDOWN_RESOLUTION,
+        fix_verified=verified,
+    )
+
+    event = events[0]
+    assert event["title"] == "Closed by the benchmark harness"
+    assert "human" not in event["title"].lower()
+    assert event["speaker_role"] == "system"
+    assert "No human checked it." in event["content"]
+    assert "operator@example.com" in event["content"]
+    assert ("already verified its fix" in event["content"]) is verified
+    assert event["payload"]["resolution"] == "harness_teardown"
+    assert event["payload"]["fix_verified"] is verified
+
+
+def test_mark_resolved_defaults_to_a_human_and_accepts_only_known_closers():
+    from pydantic import ValidationError
+
+    from backend import schemas
+
+    assert schemas.MarkResolvedRequest().closed_by == "human"
+    assert (
+        schemas.MarkResolvedRequest(closed_by="harness_teardown").closed_by
+        == "harness_teardown"
+    )
+    with pytest.raises(ValidationError):
+        schemas.MarkResolvedRequest(closed_by="agent")

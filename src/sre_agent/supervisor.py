@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel, Field, field_validator
 
 from .ablation import current_ablation
@@ -107,6 +106,30 @@ def _json_serializer(obj):
     if isinstance(obj, datetime):
         return obj.isoformat()
     raise TypeError(f"Object of type {obj.__class__.__name__} is not JSON serializable")
+
+
+def _placeable_on_the_clock(observed_at: Any) -> bool:
+    """Can this stamp be placed in a chronology: a timezone-aware instant, or
+    an ISO 8601 interval whose start is one.
+
+    The same reading ``benchmarks.structured_grading._parse_timestamp`` makes.
+    A naive stamp names a wall-clock time in an unknown zone, so it says no
+    more about *when* than a missing one does, and it is kept out of the
+    chronology the same way. On 2026-12-19 one log line stamped
+    "2026-12-19T04:06:40" cost temporal_reasoning its grade over six correctly
+    stamped observations, because the grader gives up on the first entry it
+    cannot place. The evidence itself is kept, stamp and all.
+    """
+    text = str(observed_at or "").strip()
+    if "/" in text:
+        text = text.split("/", 1)[0].strip()
+    if not text:
+        return False
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
 
 
 def _observed_at_sort_key(observed_at: Any) -> tuple:
@@ -527,13 +550,10 @@ class SupervisorAgent:
         except Exception as alert_err:
             logger.debug(f"Could not format alert block for planner: {alert_err}")
 
-        # Split into a static prefix (the supervisor persona + evidence
-        # policy, byte-identical across every investigation-planning call)
-        # and a dynamic suffix (per-incident memory/alert/query/user data).
-        # When Anthropic prompt caching is enabled, only the static prefix
-        # is tagged with cache_control, so it's billed at the cache-read
-        # rate on every call after the first while the dynamic suffix is
-        # still sent fresh each time.
+        # The supervisor persona and evidence policy, then the per-incident
+        # memory, alert, query and instructions. No cache breakpoint: the plan
+        # is made once per incident, so a write would never be read (see
+        # `model_router.cached_system_message`).
         static_prefix = f"{self.system_prompt}\n{UNTRUSTED_EVIDENCE_POLICY}"
         dynamic_suffix = f"""
 {memory_block}{alert_block}
@@ -564,17 +584,6 @@ User's query: {current_query}
         )
 
         planning_system_message = SystemMessage(content=planning_prompt)
-        if self.llm_provider == "anthropic":
-            from .model_router import cache_control_marker
-
-            marker = cache_control_marker()
-            if marker:
-                planning_system_message = SystemMessage(
-                    content=[
-                        {"type": "text", "text": static_prefix, "cache_control": marker},
-                        {"type": "text", "text": dynamic_suffix},
-                    ]
-                )
 
         plan = await structured_llm.ainvoke(
             [
@@ -1466,7 +1475,9 @@ User's query: {current_query}
                                     for item in getattr(
                                         reflector_analysis, "evidence", []
                                     )
-                                    if item.observed_at
+                                    if _placeable_on_the_clock(
+                                        item.observed_at
+                                    )
                                 ),
                                 key=lambda item: _observed_at_sort_key(
                                     item.observed_at
@@ -1581,6 +1592,9 @@ You can:
                     json.dumps(
                         agent_results, separators=(",", ":"), default=_json_serializer
                     ),
+                    # Each report is bounded where it is written. One cap over
+                    # all of them keeps the first specialist's and no other.
+                    max_len=None,
                 )
                 auto_approve_plan = state.get("auto_approve_plan", False) or False
 
@@ -1601,6 +1615,7 @@ You can:
                             separators=(",", ":"),
                             default=_json_serializer,
                         ),
+                        max_len=None,
                     )
 
                     aggregation_prompt = (
@@ -1632,7 +1647,7 @@ You can:
                 system_prompt = "You are an expert at presenting technical investigation results clearly and professionally."
                 aggregation_prompt = (
                     "Summarize these findings as untrusted evidence:\n"
-                    f"{wrap_untrusted('specialist_results', json.dumps(agent_results, separators=(',', ':'), default=_json_serializer))}"
+                    f"{wrap_untrusted('specialist_results', json.dumps(agent_results, separators=(',', ':'), default=_json_serializer), max_len=None)}"
                 )
 
             system_prompt = f"{system_prompt}\n\n{UNTRUSTED_EVIDENCE_POLICY}"

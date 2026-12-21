@@ -49,7 +49,7 @@ Then follow the notes printed on install (port-forward or ingress URL).
 | Bring-your-own datastores | `postgres.deploy=false` + `postgres.external.*`; `redis.deploy=false` + `redis.external.url`; `qdrant.deploy=false` + `qdrant.external.url` |
 | Existing secret | `secrets.create=false`, `secrets.existingSecret=<name>` (keys: `SECRET_KEY`, `POSTGRES_PASSWORD`, `LLM_API_KEY`, …) |
 | Private registry | `image.registry`, `imagePullSecrets` |
-| Ingress | `ingress.enabled=true`, `ingress.className`, `ingress.host`, `ingress.tls`; same-origin `/ws` works by default, while `web.wsBase` overrides it |
+| Ingress | `ingress.enabled=true`, `ingress.className`, `ingress.host`, `ingress.tls`; the ingress sends `/ws` to the API and the rest to the console; without one, the console forwards `/api`, `/auth` and `/ws` itself |
 | HA / disruption | `api.replicas`, `api.pdb`, `api.autoscaling`, `api.topologySpreadConstraints` (same under `web`) |
 | Durable Redis | `redis.persistence.enabled`, `redis.persistence.storage` |
 | NetworkPolicy | `networkPolicy.enabled=true` |

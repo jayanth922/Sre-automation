@@ -207,7 +207,7 @@ def _lane(monkeypatch, fake_astream, *, name, agent_type):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -270,7 +270,7 @@ def truncated_metrics_lane(monkeypatch):
             " ".join(str(getattr(m, "content", "")) for m in payload["messages"])
         )
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="", response_metadata={"finish_reason": "length"}
@@ -338,7 +338,7 @@ def test_an_untruncated_silent_lane_keeps_the_original_directive(monkeypatch):
         seen["directives"].append(
             " ".join(str(getattr(m, "content", "")) for m in payload["messages"])
         )
-        yield {"agent": {"messages": [AIMessage(content="I will begin shortly.")]}}
+        yield {"model": {"messages": [AIMessage(content="I will begin shortly.")]}}
 
     node = _lane(
         monkeypatch, fake_astream, name="Kubernetes Agent", agent_type="kubernetes"
@@ -363,7 +363,7 @@ def silent_logs_lane(monkeypatch):
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -398,23 +398,20 @@ def test_a_lane_that_never_wrote_a_finding_still_reports_what_its_tools_returned
     assert "stopped without writing a finding" in report
 
 
-def test_salvage_is_capped_below_the_cut_it_will_meet_downstream():
-    """The whole point of the constraint: salvage cannot grow the payload.
-
-    _partial_evidence_digest alone is bounded at 600 chars x 12 results, or
-    about 7.2KB -- right for the cut-short paths, where it replaces an entire
-    lane report, and far too much here, where it is added to one. Salvage
-    therefore carries its own ceiling, under the 1800 chars
-    narrative._truncate leaves of a finding entering the next lane's brief.
-    """
+def test_salvage_shares_its_room_instead_of_dropping_the_later_results():
+    """Salvage is bounded, and the bound costs each result some length rather
+    than costing the last ones their place: a lane measures the decisive thing
+    last as often as first. At the old 1500 characters, filled in order, only
+    the first two or three results of a lane were ever reported."""
     salvage = _salvaged_evidence(
-        [_tool_message(f"tool_{i}", "y" * 4000) for i in range(40)],
+        [_tool_message(f"tool_{i}", f"value={i} " + "y" * 4000) for i in range(40)],
         _probe_block(),
     )
 
     assert len(salvage) <= _SALVAGE_MAX_CHARS + 200
-    assert len(salvage) < len(_truncate(salvage)) + 200
-    assert "further line(s) omitted here" in salvage
+    for i in range(28, 40):
+        assert f"value={i} " in salvage
+    assert "28 older ones omitted here" in salvage
     # The decisive number is never the part that gets cut.
     assert "peak 2.023" in salvage
 
@@ -456,7 +453,7 @@ def test_a_recursion_capped_lane_reports_its_logs_exactly_once(monkeypatch):
 def test_a_lane_that_did_write_a_finding_is_left_alone(monkeypatch):
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -469,7 +466,7 @@ def test_a_lane_that_did_write_a_finding_is_left_alone(monkeypatch):
         }
         yield {"tools": {"messages": [_tool_message("query_logs", "raw log text")]}}
         yield {
-            "agent": {
+            "model": {
                 "messages": [AIMessage(content="The pool is exhausted at 412 waiters.")]
             }
         }
@@ -501,7 +498,7 @@ def test_a_lane_that_spoke_and_stopped_early_still_carries_the_probe(monkeypatch
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [AIMessage(content="I'll work the runbook in order.")]
             }
         }
@@ -527,7 +524,7 @@ def test_a_lane_with_nothing_measured_gains_nothing(monkeypatch):
     """No probe ran, so there is no runtime measurement to carry."""
 
     async def fake_astream(payload, config=None):
-        yield {"agent": {"messages": [AIMessage(content="Nothing measurable here.")]}}
+        yield {"model": {"messages": [AIMessage(content="Nothing measurable here.")]}}
 
     report = _only_report(_run(_metrics_lane(monkeypatch, fake_astream, probe="")))
 
@@ -553,7 +550,7 @@ def _tool_round_then(final_finish_reason):
 
     async def fake_astream(payload, config=None):
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="",
@@ -576,7 +573,7 @@ def _tool_round_then(final_finish_reason):
             }
         }
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="## Findings\nPods are running; the deploy",
@@ -629,3 +626,38 @@ def test_a_report_that_finished_is_left_alone(monkeypatch):
 
     assert _TRUNCATED_REPORT_NOTE not in report
     assert not budget["cut_short"]
+
+
+def test_a_cut_result_says_it_was_cut_and_is_not_absence():
+    """Rehearsal 5 (2026-12-19, 2bcb326e): the cut-short metrics lane reported
+    get_golden_signals in ~600 characters ending "…[truncated]" inside its
+    traffic reading. The measured saturation sat after the cut, and the
+    summary said no CPU or memory usage "was queried"."""
+    digest = agent_nodes._partial_evidence_digest(
+        [_tool_message("get_golden_signals", '{"latency":' + "x" * 3000 + ',"saturation":1}')]
+    )
+
+    assert digest.rstrip().endswith(agent_nodes._DIGEST_CUT_MARKER.strip())
+    assert agent_nodes._DIGEST_CUT_NOTE in digest
+    assert '"saturation":1' not in digest
+
+
+def test_an_uncut_result_carries_no_cut_note():
+    digest = agent_nodes._partial_evidence_digest(
+        [_tool_message("query_logs", "db_pool_exhausted x412")]
+    )
+
+    assert agent_nodes._DIGEST_CUT_NOTE not in digest
+    assert agent_nodes._DIGEST_CUT_MARKER not in digest
+
+
+def test_the_cut_note_does_not_push_salvage_past_its_bound():
+    salvage = _salvaged_evidence(
+        [_tool_message(f"tool_{i}", f"value={i} " + "y" * 4000) for i in range(12)],
+        _probe_block(),
+    )
+
+    assert agent_nodes._DIGEST_CUT_NOTE in salvage
+    assert len(salvage) <= _SALVAGE_MAX_CHARS + 200
+    for i in range(12):
+        assert f"value={i} " in salvage

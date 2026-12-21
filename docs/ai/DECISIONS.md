@@ -2106,3 +2106,693 @@ candidate sets are identical and the semantic path would collapse into a no-op
 — deleting the feature rather than calibrating it. Its purpose is to reach a
 skill whose wording matches when the failure-class keywords miss, and that
 requires cosine to admit something `match_score` rejects.
+
+## A deploy fault is a real rollout, and the bench quiesces its own aftermath
+
+**Decision.** `checkout_bad_config_deploy` (v3 dev) injects through a new
+adapter, `k8s_deployment_env_v1`: `kubectl set env` rolls out a new
+checkout-service revision with `ERROR_RATE=0.6`, and only `rollback` is
+allowed. After every campaign, `sre_bench._quiesce_campaign` resolves the
+incidents the campaign opened and cancels their live jobs until Prometheus
+shows no pending or firing alerts, bounded by `BENCH_QUIESCE_SEC` (420).
+
+**Reason.** Every `/admin/config` fault lives in process memory, so a restart
+clears it and no scenario could tell rollback from restart, or need a deploy
+to be found at all. The 2026-10-17 rehearsal also showed that cascade incidents
+keep spending after a trial exits ($1.00 of $2.44), and the earlier decision
+"External alert recovery closes remediation authority, not investigation"
+deliberately leaves those investigations running.
+
+**Consequences.** The adapter refuses to inject unless the env reads exactly
+the declared baseline, restores the original strings (a no-op after the
+agent's rollback, verified live 2026-10-18 with no new revision), and only
+touches allowed namespaces. A restart before the rollback makes `rollout undo`
+return to the faulty revision; that is the agent's failure and the trial
+should fail. A campaign now takes up to 7 minutes longer to exit. The
+scenario lives in v3 dev rather than its own dataset because the loader
+requires all three splits.
+
+**Rejected alternative.** Cancelling investigations when Alertmanager clears an
+alert. It would reverse the earlier decision for a benchmark-only problem; the
+bench owns its aftermath instead.
+
+## The bench posts a scenario's alert only once its probe reads failing
+
+**Decision.** After injecting, a trial polls the scenario's recovery probe and
+posts the alert at the first failing reading (`_await_fault_visible`,
+`BENCH_FAULT_VISIBLE_SEC`=360), with that reading's time as `startsAt`. The
+trial clock still starts at injection. Negative controls, unarmed probes and
+unhealthy baselines post at injection as before. A fault that never reads
+failing within the budget fails the stimulus and no alert is posted.
+
+**Reason.** The 2026-10-18 Act 1 rehearsal posted at injection. The agent's
+Step 1 probe, a five-minute rate, read 0.146 against 0.45 with only 90 seconds
+of fault in its window, and the runbook's Branch A correctly closed the
+incident with no action (UNRESOLVED, $1.19). Prometheus fired the real alert
+about four minutes later. No real rule can fire on a sub-threshold reading,
+so the early post tested a situation production never produces. The `startsAt`
+also preceded the rollout it was caused by, which inverted the causal order.
+
+**Consequences.** Trials take 3–4 minutes longer before the incident opens.
+Past campaigns posted at injection, so their sub-threshold closures are not
+comparable with runs after this change.
+
+**Rejected alternative.** Telling the runbook to re-measure when the onset is
+under five minutes old. It changes the agent's procedure to compensate for a
+harness artifact, and production alerts already arrive after their window
+fills.
+
+## A human-approved trial is its own mode, and waits for the human
+
+**Decision.** `BENCH_AWAIT_HUMAN_APPROVAL=1` stops `awaiting_approval` from
+counting as terminal, so the trial polls through a Slack decision up to the
+incident timeout. Such trials carry the `human_approval_mode` category and a
+distinct confidence fingerprint. Default off; the demo command sets it.
+
+**Reason.** Act 1 rehearsal 2 (2026-10-18, $1.37) reached a correct Branch E
+rollback proposal, then the bench treated `awaiting_approval` as the end of
+the trial, restored the fault after 30 seconds and closed the incident before
+anyone could approve. Treating it as terminal is right for unattended runs,
+which measure whether the agent stops to ask.
+
+**Consequences.** Unaided, harness-approved and human-approved runs are three
+arms that must not be pooled. A human-mode trial nobody answers runs the full
+incident timeout. Approving a request after teardown is unsafe: `rollout undo`
+from the restored revision returns to the faulty one.
+
+**Rejected alternative.** Making `BENCH_AUTO_APPROVE` the demo mode. It would
+skip the Slack approval the demo exists to show.
+
+## Production quality before more paid rehearsals (2026-10-19)
+
+**Decision.** The project's bar is a small-scale system a senior SRE would let
+act on a live cluster. Work proceeds in this order: (1) safe actions, meaning
+explicit, precondition-checked, idempotent remediation with the approval bound
+to the plan and the observed state; (2) spend and noise limits; (3) a $0
+full-path dry run in CI; (4) Act 1 rehearsal 3; (5) burn-rate paging and the
+agent's own SLOs; (6) CI-built images; (7) judge calibration and replay evals
+as a CI gate.
+
+**Reason.** The decision core (one mutation gateway, an unappealable policy
+gate, runbook-only fixes, probe-verified recovery) already meets that bar. The
+gaps are around it. The executor runs a relative `rollout undo` and ignores
+the planned revision, so what the approver sees is not what runs. No spend cap
+exists. Both paid rehearsals failed on harness bugs a free full-path run would
+have caught.
+
+**Consequences.** Rehearsal 3 waits for steps 1–3 and then exercises the
+rollback code that stays. Remediation contracts change: a rollback carries its
+target and the state it expects to replace, and execution refuses on drift.
+Every paid run after step 3 confirms the system instead of finding bugs in it.
+
+**Rejected alternative.** Running rehearsal 3 now ($1.50–2.00). It would
+validate the `rollout undo` path that step 1 replaces.
+
+## Rollbacks are bound to template hashes and preconditioned (2026-10-19)
+
+**Decision.** A rollback names the ReplicaSet it restores and the one it
+expects to replace, both by pod-template-hash. A deterministic graph node
+(`rollback_binding.py`, after `severity_telemetry`) reads the executor's
+`get_rollout_state` and writes them into `parameters.rollback_binding`,
+replacing anything the planner wrote. The approval hash covers the binding,
+and the request shows both templates and the exact command
+(`sentinel rollback … --to-template=X --expect-template=Y`). At execution the
+gateway re-reads before the idempotency claim. On the target, it returns
+EXECUTED with a "no write" detail. On the expected template, it lets the edge
+roll back: the edge re-reads and patches the template with a resourceVersion
+precondition. Anything else, including a restart since approval, is refused as
+`state_drift`: the action is marked for manual review and the plan stops. The
+target is the newest revision whose fingerprint differs from the current
+software's and whose ReplicaSet predates the oldest one running it.
+
+**Reason.** `rollout undo` is relative to the last write. A retry, a second
+approval or an earlier restart each moved "previous", and the approver never
+saw the revision that ran. Revision numbers cannot pick the target either: a
+rollback renumbers the template it restores, so "highest other revision"
+rolls forward onto the fault. Creation times are never renumbered.
+
+**Consequences.** An unbound rollback (unreadable history, an earlier template
+write in the same plan, a paused rollout, undated ReplicaSets) is BLOCKED
+with its reason. It is never offered for approval. An executor edge image
+without `get_rollout_state` blocks every rollback until it is rebuilt. That
+image no longer ships kubectl. The edge needs `list` on replicasets. A
+restart counts as drift, which is strict on purpose. The direct
+(non-Temporal) act path now stops on manual review too. Runbook authority
+matches on tool identity (`executor_tool_for_action`), not live capability,
+so an unbound rollback is reported as blocked rather than as a runbook gap.
+
+**Rejected alternatives.** A new `NO_OP` execution status, which every status
+consumer would need to learn. Binding by revision number, which is
+renumbered. Comparing fingerprints at execution, which would let a rollback
+run over a restart nobody approved.
+
+## Spend is reserved at its worst case before every model call (2026-10-19)
+
+**Decision.** `SpendGuardCallback` (`spend_guard.py`) is attached by
+`model_accounting.instrument_llm` ahead of every other handler, so every
+routed model call passes it. Before the request it reserves the call's worst
+case: input priced at the dearest rate it can bill at (a 1h cache write), plus
+`max_tokens` of output. The reservation goes against two Redis ledgers, the
+incident's (`SPEND_CAP_INCIDENT_USD`, default $3) and the UTC day's
+(`SPEND_CAP_DAILY_USD`, default $20). If either would cross its cap, the call
+is refused unsent. After the call, the reservation settles to the cost the
+accounting record computes (`call_cost`). The reservation is kept when usage
+is missing, or after a timeout, connection error or cancel. A refusal is
+terminal: it is recorded by run so a node's broad `except` cannot hide it,
+the runner stops between graph steps, the job is FAILED with no retry, and
+the thread gets the spend (`escalation_text`). An unreadable ledger refuses
+every call and pauses the worker (fail closed). The kill switch is a Redis
+key set by `python -m sre_agent.spend_guard halt|resume`: halted, every model
+call is refused and the worker claims nothing, while the API keeps receiving
+and queueing alerts. Alongside the guard, a same-service alert now folds into
+a *parked* incident that has a Slack thread, with a notice that nothing will
+investigate it and that `mark resolved` buys a fresh incident.
+
+**Reason.** This answers the objections in "Bound model turns structurally".
+A worst-case reservation is knowable before the call, and the call cannot
+cost more than it. Missing usage keeps the worst case rather than making the
+cap unavailable. And the refusal is terminal, so it can never become a paid
+retry. Both Act 1 rehearsals opened a second paid investigation off a cascade
+alert after the trial, and only stopping the API halted it. Declining to fold
+into parked incidents was why each sibling alert bought its own investigation.
+
+**Consequences.** Model calls need Redis. The worst case over-reserves
+(about 2x input), so a cap stops an incident early rather than late. The
+ledger is increment-then-verify (MULTI/EXEC, compensate on refusal): a race
+can refuse two calls that would together have fit, and can never admit past
+a cap. Calls without an incident id count only against the day. Caps and the
+halt are deployment-wide; per-org caps wait for a second tenant. Turn bounds
+still apply and remain the first limit an investigation normally meets.
+Reversed: "a parked sibling is never folded into".
+
+**Rejected alternatives.** A post-call USD check, which can only notice the
+call that crossed. A Lua script, which buys nothing over the compensating
+transaction here. An HTTP kill switch, which would need a cross-tenant admin
+role the API does not have. Fail-open metering when Redis is down, which is
+the runaway the rails exist to stop.
+
+## The console is one origin, configured at run time (2026-10-19)
+
+**Decision.** The browser never learns where the API lives. `apps/dashboard/proxy.ts`
+forwards `/api`, `/auth` and `/ws` to `API_URL`, which is read on every
+request, so moving the API takes a restart, not a rebuild. No `NEXT_PUBLIC_*`
+value names an API or WebSocket origin. The image runs Next's standalone
+server (`node server.js`, non-root, `HOSTNAME=0.0.0.0`), and `npm start`
+runs the same server. The Helm ingress may still send `/ws` straight to the
+API; both routes reach the same endpoint. The live stream holds one shared
+socket per path. On a connect without a cursor, the server marks its backfill
+`replay: true`, and the console's `received` count covers only live frames,
+which is what triggers refetches and toasts.
+
+**Reason.** `NEXT_PUBLIC_*` is frozen into the bundle at build time, so the
+chart's `wsBase` and the manifests' `NEXT_PUBLIC_WS_BASE` silently did
+nothing on a deployed image. The image itself ran `next dev`, carrying the
+build host's macOS `node_modules`. On every connect the backfill re-fired
+toasts for historical incidents and set off a refetch on every page. The
+length-based trigger froze once the window reached 200 events.
+
+**Consequences.**
+- The console must reach `API_URL` at run time: `http://sentinel-api:8080`
+  in Kubernetes, and set explicitly for local runs.
+- `experimental.proxyTimeout` (180 s) bounds proxied HTTP only; WebSocket
+  streams are not timed by it.
+- Kubernetes sets `HOSTNAME` to the pod name, so manifests must override it.
+- `scripts/ci/check_helm_ws.sh` fails if a build-time origin returns.
+- A local API port-forward is no longer needed or documented.
+
+**Rejected alternatives.**
+- A per-environment `NEXT_PUBLIC_API_URL`, which needs one image per deploy
+  target.
+- A runtime `window.__CONFIG__` script, which adds a moving part that
+  same-origin makes unnecessary.
+- A second browser origin for the API, which brings CORS and SameSite cookie
+  rules into the refresh flow.
+
+## Models come from a dated catalog; the router moves between lines (2026-12-18)
+
+**Decision.** `model_catalog.py` is a pinned snapshot of Anthropic's
+deprecations and models pages (`CATALOG_AS_OF`). Every model that can be
+called is checked against it in three places: the router's decision
+(`_finalize`), the LiteLLM transport (`build_litellm_llm`), and the Anthropic
+transport (`_create_anthropic_llm`).
+- **Retired models.** A retired id is replaced by Anthropic's recommended
+  successor, with a warning, and the decision's reason records the swap.
+- **Temperature.** Claude 4.7 and later get no temperature.
+- **Tokenizer.** The spend guard scales its `cl100k_base` count by the
+  model's tokenizer ratio (1.35 from 4.7 on).
+- **Routing.** Tiers move one *line* (haiku < sonnet < opus) from the
+  cluster's anchor to that line's pinned model (`ROUTED_MODELS`: Haiku 4.5,
+  Sonnet 5, Opus 5). Escalation stops at Opus.
+- **Cluster model.** The anchor is bound per run, like the API key, and
+  with routing off every call uses it.
+- **CI.** Tests fail when the snapshot is more than 30 days old, when a
+  shipped or pinned model is within 30 days of retirement, or when a
+  served model is priced by neither the pinned LiteLLM table nor the dated
+  overlay (see the next entry).
+
+**Reason.** The ladder ranked versions, so `claude-sonnet-4-5` was the FAST
+rung under a Sonnet 5 anchor and kept that place after it retired on
+2026-11-30. On the default LiteLLM backend the router sent `temperature` to
+every model except Opus 5 and Sonnet 5, which a hard-coded table pinned to
+1.0. Any 5.5 model would have answered with a 400. The spend guard's "never
+costs more than its reservation" was false for every current model: its count
+was about 35% short. A specialist on a static cluster ignored the cluster's
+model.
+
+**Consequences.**
+- Moving a line to a newer model is an eval decision, made by editing
+  `ROUTED_MODELS`. A newer model's existence is not enough.
+- Haiku 4.5's "not sooner than" date (2026-10-15) has passed, so FAST is the
+  first line to evaluate; Haiku 5.5 costs a tenth as much.
+- Reservations for current models are 35% larger, so the $3 incident cap is
+  reached sooner.
+- Someone must refresh the catalog monthly.
+- An unknown Claude id is treated as the newest generation: no temperature,
+  1.35x tokens.
+
+**Rejected alternatives.**
+- A live `/v1/models` lookup on the routing path, which makes routing and CI
+  depend on the network.
+- Moving the routed lines to the 5.5 models in the same change, which changes
+  what the agent concludes without an eval.
+- Keeping a version ladder with the retired rung deleted, which only defers
+  the same failure to the next retirement.
+- Replacing temperature with an effort setting per tier. That is a separate,
+  eval-gated change.
+
+## A call is priced as it was billed, from a pinned table (2026-12-18)
+
+**Decision.**
+- **Table.** Costs come from LiteLLM's bundled table, pinned with
+  `LITELLM_LOCAL_MODEL_COST_MAP`. `model_prices.py` is a dated overlay used
+  only for served models that table lacks. A test fails once LiteLLM prices
+  an overlaid model, and the row is then deleted.
+- **Usage.** A derived cost reads `usage_metadata` first. Cache writes are
+  priced at the TTL the provider reports, not the one requested.
+- **Tiers.** The whole prompt, cache reads and writes included, selects one
+  long-context tier, and that tier prices every token, as in LiteLLM.
+  A test checks every overlay row against LiteLLM's own cost function.
+- **Provenance.** Each record keeps the rates applied (`cost_rates`) and
+  their table and tier (`cost_basis`). A run summary lists its
+  `price_tables`.
+- **Reservations.** The spend guard assumes any tier within `TIER_REACH`
+  (2×) of its estimate, and reserves at the dearest input rate there.
+
+**Reason.** litellm 1.99.0 has no Claude 5.5 or Fable rows, so the
+successor to the retired Sonnet 4.5 was reserved at fallback rates and its
+cost went unrecorded. An unpinned table is fetched at import, so the same
+call could price differently between runs. Haiku 5.5's 5× step above 100K
+tokens breaks any flat-rate reservation near the threshold.
+
+**Consequences.**
+- The overlay needs refreshing with the catalog (due 2027-01-17).
+- Reservations near a threshold are up to 5× larger than the likely bill.
+- A record's cost can be recomputed from the record alone.
+
+**Rejected alternatives.**
+- Upgrading LiteLLM for the rows. That moves a dependency the whole model
+  path runs on inside a cost change.
+- Always reserving at the dearest tier. That over-reserves every small call
+  on models with a 200K tier, and the $3 cap trips early.
+
+## The dry run fakes only the system's edges, at the wire (2026-12-18)
+
+**Decision.** `tests/test_dry_run_e2e.py` serves a fake Anthropic Messages
+API beneath httpx, LiteLLM's aiohttp transport and `httpx2`, and fakes no
+Python objects in the model path. The fake enforces the request contract
+and simulates prompt caching. The router, catalog, spend guard, both
+transports and accounting run unchanged, once per backend. The cluster,
+stores and Temporal server have in-memory fakes with the same contracts.
+Sockets are refused. A resume carries the run's identity
+(`RUN_IDENTITY_KEYS`), so post-approval calls keep the run's trace and
+ledger.
+
+**Reason.** Faking the model at the LangChain level hides the defects that
+cost money: parameters a model rejects, unpriced models, and cache-TTL
+mislabelling. The dry run found the resume's lost run identity and a
+runbook generated without its destination.
+
+**Consequences.** A change to what a node may send, or what it costs, fails
+offline first. Adding a transport means extending the fake.
+
+**Rejected alternative.** A scripted `BaseChatModel`. It is cheaper to write,
+but it bypasses everything the step was meant to prove.
+
+## Sentinel pages on its own error-budget burn, compiled from Python (2026-12-18)
+
+**Decision.** Sentinel has three SLOs of its own, declared in `self_slis.py`:
+- alert intake, 99.9%: webhook 5xx over 2xx and 5xx, with 4xx excluded;
+- investigation success, 98%: degraded, failed or dead-lettered, over every
+  outcome except cancelled;
+- time to diagnosis, 95% within 15 minutes of enqueue.
+
+`slo_alerting.py` compiles them into the Workbook's multiwindow,
+multi-burn-rate alerts:
+- 2% of budget in 1h, confirmed over 5m: page;
+- 5% in 6h, confirmed over 30m: page;
+- 10% in 3d, confirmed over 6h: ticket.
+
+Every alert also requires at least 10 valid events. The investigation
+counters are incremented after a terminal status is committed, in
+`job_store` and in the runtime's own writes, never when a worker returns.
+An AST test fails if a new terminal write in `job_store` does not report its
+outcome. Every self alert carries `sentinel_self="true"`, and the webhook
+drops alerts with that label.
+
+The rules, their promtool tests and the Grafana dashboard are generated
+files. The quality gate fails if they are stale, and a checksum-pinned
+promtool lints and unit-tests the rules in CI.
+
+**Reason.** An agent that pages on other services' burn rates should be held
+to the same standard. Python holds the tier arithmetic once, so a test can
+prove that a tier fires exactly at its budget share and clears within one
+short window. Counting at the worker's return would miss failures, because
+the runtime records a failure and then returns normally. If its own alerts
+reached Sentinel, it would spend the budget the alert reports on.
+
+**Consequences.**
+- A changed objective or tier is one edit plus a regeneration.
+- Promtool's expected alerts were derived by hand from rate() extrapolation,
+  so CI is their first real run.
+- Model calls are a dependency with no SLO of their own. Their failures count
+  against investigation success.
+- The rules assume one process holds the counters, which holds while the job
+  worker runs inside the single-process API.
+
+**Rejected alternatives.**
+- Hand-written rules: thresholds drift from the objectives.
+- Sloth or Pyrra: another toolchain, and still no producer-side completeness
+  test.
+- Single-window alerts: slow to clear, and noisy on short spikes.
+
+## What runs is what CI built: signed images, deployed by digest (2026-12-18)
+
+**Decision.** `images.yml` builds every Sentinel image once per pushed commit
+and publishes it to GHCR as `sha-<commit>`, with an SBOM and signed SLSA
+provenance. `deploy_release.sh` deploys only digests that pass
+`gh attestation verify` against that workflow, a GitHub-hosted runner and
+that exact commit. It recreates the containers with `--no-build`, then checks
+every container against its pinned reference, and API and worker parity
+against the released commit. Only after those checks pass does it record the
+release in `.sentinel-release.env`. Codespace boot restarts that record and
+never builds.
+
+**Reason.** Images were built on the Codespace and patched with `docker cp`,
+so "what ran" could not be known after the fact. Edge code is baked into its
+image, so an edit stayed invisible until someone synced it by hand. A stale
+executor image blocks every rollback. A digest-pinned, attested release turns
+that into a check that either passes or names the container that differs.
+
+**Consequences.**
+- Publishing runs on `push` only. On a pull request `github.sha` is a
+  synthetic merge commit, so provenance for it would name a commit no branch
+  contains. `ci.yml` still builds every image for pull requests.
+- One list of images is held consistent across the workflow, `ci.yml`,
+  `release.py`, both compose files and the deploy script by
+  `tests/test_release_delivery.py`.
+- Packages may start private. The fix is a one-time visibility change, or
+  `GHCR_TOKEN`.
+- Local development keeps its `sentinel/*:local` builds. They are never a
+  release.
+
+**Rejected alternatives.**
+- Mutable tags such as `latest` or a branch name: the deployed code can change
+  without a deploy.
+- BuildKit's built-in provenance: it is unsigned.
+- Building on the target host: it reproduces nothing, and needs the source
+  and toolchain wherever the service runs.
+
+## Every cluster write is bound to the state its approver saw (2026-12-18)
+
+**Decision.** Between planning and approval, `write_preconditions.py` reads
+from the executor what each write would change and records it in
+`parameters.precondition`: the live pod-template-hash for a restart, a
+resource-limit patch or an env patch, plus the values a patch replaces; the
+replica count a scale starts from; the UID and controller of the pod a
+recreation deletes. The approval request shows it and the approval hash covers
+it (`observed_at` excluded). At execution the executor re-reads and writes only
+while it still holds. Template writes use a JSON patch that tests
+`resourceVersion`, and a scale tests `/spec/replicas`. A pod delete carries the
+UID as the apiserver's own precondition. Drift writes nothing and escalates as
+`state_drift`. An end state that already holds writes nothing and counts as
+executed.
+
+**Reason.** Rollback was the only write bound to what its approver saw. A
+restart approved on one template restarted whatever had been deployed since. A
+scale approved at 3 replicas overrode the autoscaler's 5. A limit or env change
+landed on a template nobody had reviewed. A recreation deleted whichever pod
+held the name. "The approved action" has to mean the action on the approved
+state, or the approval proves nothing.
+
+**Consequences.**
+- A write that cannot be bound is blocked as a missing capability, with the
+  reason. Causes: an unreadable cluster, a paused rollout, a template no
+  ReplicaSet matches, an absent container, an env key sourced from a ConfigMap
+  or Secret, or an unowned pod.
+- One plan cannot bind a second template write, or a second scale, to the same
+  deployment: the first moves it. It must be planned separately. An exact
+  repeat binds identically, and the act phase runs it once.
+- A pod recreation keeps the pod the plan names, where other writes are
+  rewritten onto the alert's service. The binder requires that the alerted
+  service owns the pod, by exact owner name: ReplicaSet
+  `<service>-<pod-template-hash>`, or a StatefulSet or DaemonSet named after
+  the service.
+- The inverse of a bound template write is a rollback to the bound template.
+  The inverse of a bound scale is `kubectl scale --current-replicas`. Neither
+  is "undo to whatever is previous".
+- A 422 on an object that did not move is the write's own error. Only a moved
+  object earns a re-read, and at most 3.
+
+**Rejected alternatives.**
+- Strategic-merge patches with a re-read before them: the gap between the read
+  and the write stays open.
+- Server-side apply with field managers: it does not refuse a write when
+  someone else changed the field after approval.
+- Binding to `metadata.generation` or `resourceVersion` alone: status churn
+  and unrelated edits would refuse writes the approver would still want.
+
+## A run's record counts, prices and identifies all of it (2026-12-18)
+
+**Decision.**
+- **Token budgets.** Context fitting counts in cl100k tokens × 1.15 safety ×
+  the dearest catalog tokenizer ratio (1.35 for Claude ≥4.7), because the
+  router picks the model after the budget is drawn. `spend_guard` counts in
+  cl100k units and applies the called model's own ratio once.
+- **Cache breakpoints only where a re-send can follow.** Prefixes a call never
+  re-sends get none: the supervisor's investigation plan and the planner. The
+  reflector caches only while another round is allowed.
+- **The approved remediation joins the run's record.**
+  `approval_flow.record_resumed_run` finalizes the resumed trace (success or
+  error) and folds its cost and trace into the paused `Job.result`. The live
+  summary replaces the paused one only when this process still holds the exact
+  records the paused one hashed (`records_sha256`). After a restart between
+  pause and approval, it keeps both, under
+  `accounting_scope: split_at_approval`. Recording never fails an approval.
+- **The manifest names rates and builds.** `models.prices` holds each route's
+  price table and tiered rates. `provenance.images` holds the release's
+  `SENTINEL_*_IMAGE` references, which compose passes to the API. An image
+  declared without a digest makes the run non-comparable. When no image is
+  declared, as in a local run, that is not a reason.
+
+**Reason.** The paid rehearsal's record has to be whole, and four gaps each
+undercounted it:
+- A cl100k budget can overflow a Claude 4.7 context, which spends about 35%
+  more tokens on the same text.
+- The dry run showed cache writes, at 1.25×, on prefixes nothing reads again.
+  A breakpoint breaks even at about one read in four.
+- The approved remediation's cost lived only in process memory, so the job
+  stopped at the pause.
+- Two runs' costs compare only at the same rates, on the same builds.
+
+**Consequences.**
+- Budgets truncate earlier for cheaper tokenizers.
+- A LiteLLM table move changes the manifest digest. This is intended.
+- A split record must be summed by its reader.
+
+**Rejected alternatives.**
+- A per-call accounting table in Postgres: a second ledger beside the JSONL.
+- Budgeting at the called model's ratio: that model is not known yet.
+- Refusing every run without images: every local run and every ablation would
+  fail.
+
+## Specialists run on `create_agent`; budget and tool errors are middleware (2026-12-18)
+
+**Decision.** Specialists are built with `langchain.agents.create_agent`, not
+the deprecated `langgraph.prebuilt.create_react_agent`. Two behaviours move
+into `specialist_middleware.py`:
+- **`ContextBudgetMiddleware`** wraps each model call. It sends the model the
+  transcript as fitted by `context_compaction.make_model_input_fitter`, with
+  the conversation cache breakpoint placed after fitting. Graph state keeps
+  the full transcript.
+- **`ToolErrorMiddleware`** wraps each tool call. It returns what
+  `handle_tool_execution_error` absorbs as `ToolMessage(status="error")`, and
+  lets the rest raise.
+
+The streamed model node is `model`, not `agent`. The stream consumer and the
+Langfuse rename (`<role>_reasoning`) key on the new name. A tool round is two
+steps (model, tools), so the backstop is `2T + 2`.
+
+SQLAlchemy is declared with its `asyncio` extra. The upstream greenlet marker
+omits macOS `arm64`, so Apple-silicon installs lacked it and every async-engine
+test errored.
+
+**Reason.** The deprecated builder will be removed. The middleware wraps
+calls instead of adding nodes, so the step budget no longer depends on how
+many hooks are installed.
+
+**Consequences.**
+- A real-graph test builds the production specialist around a model that
+  never stops calling tools. It checks that the graph is exactly
+  `{model, tools}` and that it allows the full turn budget before
+  `GraphRecursionError`.
+- Mutation checks confirm the tests catch either middleware degraded to a
+  pass-through.
+- Trace observation names are unchanged. The `<role>_reasoning` rename now
+  keys on the `model` node.
+
+**Rejected alternative.** Keeping `pre_model_hook` through `create_agent`'s
+`before_model` hook. That adds a node per round, which brings back the
+three-step arithmetic that cost the 2026-09-22 logs lane. It also writes to
+state rather than to the request.
+
+## An empty error series is zero only where requests were counted (2026-12-20)
+
+**Decision.** An error query answers zero when no error series exists but the
+service's request series does, and stays empty otherwise. Golden signals falls
+back to `0 * sum(rate(<requests>{status!=""}))`; runbook and `nl_query` ratios
+put `or vector(0)` on the numerator only, never on the denominator.
+
+**Reason.** A counter has no series before its first error. In rehearsal 8
+golden signals and the runbook's own ratio both read a service answering every
+request as "not measured", and the diagnosis carried its health as an unknown.
+
+**Consequences.** The recovery oracle's probes still default both sides (see
+the probe decision above); agent-facing queries do not, so a dead exporter
+cannot read as healthy. `status!=""` matters: a metric without that label can
+never show a 5xx. Runbook edits reach the agent only once published to Notion.
+
+**Rejected alternative.** Telling the prompt that `no_data` on errors means
+healthy. It is also what an unscraped service returns.
+
+## A write runs on the deployment its plan names (2026-12-20)
+
+**Decision.** `executor.write_target(target, service)` alone settles which
+deployment a write changes, and the runbook check, the binding and the dispatch
+all call it. A target that names an object is that object. Prose that mentions
+the alerted service means the alerted service. Anything else is refused at
+binding. A runbook's `<service>` placeholder covers only the alerted service.
+
+**Reason.** A slow payment service fired a checkout alert. The plan, the runbook
+check, the policy gate and the approval all said "restart payment-service", but
+binding and dispatch used the alert's service label, so checkout was restarted
+and the incident stayed open.
+
+**Consequences.** A runbook must name a dependency to allow a write on it. A
+vague target now blocks the action where it used to fall back to the alert.
+
+**Rejected alternative.** Refusing every target other than the alerted service.
+A slow dependency is fixed on the dependency.
+
+## With no human labellers, the judge is tested on planted errors (2026-12-20)
+
+**Decision.** Nobody is available to label, so the two-person gate stays unmet
+and `causal_chain` and `evidence_support` stay `REQUIRES_CALIBRATION`. AI labels
+are drafts: they never open the gate and are never reported as human. A judge is
+measured instead on perturbed copies of the real cases, which are wrong by
+construction, and the result is called a planted-error detection rate.
+
+**Reason.** A model labelling a relative's output measures agreement between
+two models, not correctness. A planted error needs nobody's opinion.
+
+**Consequences.** A run's structured grade stays `INCOMPLETE` by design. Batches
+B and C, priced only to reach 20 human-labelled cases, are cancelled. Paid runs
+now have to earn their cost by checking a fix. Detection on planted errors says
+nothing about how often a judge fails a sound run, so every report says so.
+
+**Rejected alternative.** Letting AI labels satisfy the gate. The number would
+look like calibration and mean nothing.
+
+## A cheap judge may check evidence entries, not pass or fail a diagnosis (2026-12-20)
+
+**Decision.** `claude-haiku-5-5` (one run, 67 of 67 answered, $0.91) is kept only
+as a checker of single evidence entries. Its `causal_chain` and
+`evidence_support` verdicts are not used. No stronger model is paid for until the
+questions below change.
+
+**Reason.** It caught planted errors well above chance: changed numbers 8 of 8,
+invented references 11 of 11, swapped cause and effect 9 of 11, overstated
+evidence 8 of 10. On text nobody edited it raised a new FAIL 3 to 4% of the time.
+But a verdict needs about thirty checks to pass at once, so it failed the causal
+chain of all 12 real cases, and on unchanged text a FAIL came back only 40 to 72%
+of the time. Taking the majority of its five or so reads still matched the AI
+draft labels on 5 of 12 chains. Those labels are not human, so this shows
+disagreement, not who is right.
+
+**Consequences.** Dropped links were missed 8 of 8 times. That plant does not
+measure the judge: a chain often stays sound without one corroborating link, and
+the question asked is whether the effect leads to the next cause, which it still
+does. Two faults were in the harness: five reports in four cases had lost their
+last part, with the runtime's own readings, so correctly quoted numbers were
+failed as missing (`restore_cut_reports`); and the score did not show noise
+(`untouched`). The answers already paid for were given on the cut reports and are
+not re-scored as if they had not been. The run cost 1.9 times its estimate; rows
+now keep token counts, so the next estimate can use measured ones.
+
+## A runbook acts where its alert rule fires, and an impossible scenario is blocked, not scored (2026-12-20)
+
+**Decision.** Meridian's runbooks use the live alert rules' thresholds (checkout
+and payment 0.10, inventory 0.5 errors/sec) both to act and to call recovery. A
+scenario whose fault cannot be held long enough to fire its alert carries
+`blocked_reason`: whole-split runs leave it out and say so, and naming it is
+refused. A trial whose probe is not healthy before the fault posts no alert.
+
+**Reason.** Checkout's old 0.45 line sat above a 35% standing error ratio that
+only unmodified meridian-shop has. The deployed copy idles near zero, so between
+10% and 45% the alert fired while the runbook said the service was healthy. The
+checkout leak is killed at its 256Mi limit before the 200MB rule can hold for a
+minute, so a paid trial could only have measured the bench.
+
+**Consequences.** Checkout tries a payment four times, so payment failing under
+about 55% of calls leaves checkout below 0.10 and the dependency branches still
+route.
+The frozen holdout has the same impossible leak and cannot be marked; report it
+as such. Bench probe thresholds stay per scenario, with room below the fault for
+five-minute-rate noise.
+
+**Rejected.** Editing the holdout; scoring blocked scenarios as failures; and
+lowering the severity cut-off so a 32% fault reads SEV2, when the scenario's own
+text says 55.8%.
+
+## One condition has one fault label; a synonym in a frozen file is merged by the grader (2026-12-20)
+
+**Decision.** The agent is no longer offered `exporter_down_on_the_caller`. The
+grader reads it as `exporter_down_beside_real_fault` on both sides
+(`FAULT_MODE_SYNONYMS`). The service must still match exactly.
+
+**Reason.** The payment outage with checkout's metrics missing (`6715a11a`) was
+diagnosed correctly, with both conditions named, and failed for using the other
+name. Checkout is the caller, so both names were true. No wording of the
+overlap rule can choose between two names for the same thing.
+
+**Consequences.** This makes the diagnosis check looser for any scenario using
+either name, the frozen holdout included, so holdout diagnosis rates from before
+and after are not comparable for it. The rubric version stays at v1, as with
+earlier rule fixes. The run that exposed this keeps its FAIL.
+
+**Rejected.** Editing the holdout; re-scoring the run; and defining the two
+labels apart in the prompt, which needs the holdout's contents to do honestly.
+
+## Slack is the only incident channel; Jira is removed (2026-12-20)
+
+**Decision.** The Jira integration is gone: no client, no ticket API or panel,
+no open/resolve hooks, no per-cluster Jira credentials. Migration
+`d0e1f2a3b4c5` drops the five columns, the encrypted API token among them.
+
+**Reason.** The owner uses Slack only. An unused integration still stored a
+credential and ran on every incident start and resolve.
+
+**Consequences.** Deploying the migration deletes any saved Jira settings.
+`db94419c24dc`, which added the columns, stays so deployed databases keep a
+valid chain. A downgrade re-adds the columns empty; nothing is restored.
+
+**Rejected.** Leaving it in, disabled: dead code that holds a secret.

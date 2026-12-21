@@ -8,16 +8,12 @@ export interface Cluster {
   last_heartbeat: string | null
   heartbeat_source?: string | null
   heartbeat_reason?: string | null
-  age_seconds?: number | null
   created_at: string
   prometheus_url: string | null
   loki_url: string | null
   k8s_api_server: string | null
   github_repo: string | null
   notion_database_id: string | null
-  jira_url: string | null
-  jira_email: string | null
-  jira_project_key: string | null
   metrics_config: string | null
   namespace: string | null
   llm_provider: string | null
@@ -60,7 +56,6 @@ export interface Incident {
   summary: string | null
   created_at: string
   resolved_at: string | null
-  jira_issue_key: string | null
 }
 
 export interface TimelineEvent {
@@ -126,9 +121,11 @@ export interface Analytics {
 
 export interface Recommendations {
   cluster_name: string
-  recommendations: string
+  recommendations: string | null
+  /** Why a request for advice produced none, e.g. model spending is paused. */
+  unavailable: string | null
   stats: { total: number; mttr_minutes: number; resolution_rate: number }
-  generated_at: string
+  generated_at: string | null
 }
 
 export interface NLQueryResult {
@@ -164,8 +161,6 @@ export interface ServiceHealth {
   error_pct: number | null
   p95_ms: number | null
   p99_ms: number | null
-  cpu_pct: number | null
-  mem_pct: number | null
 }
 
 export interface Runbook {
@@ -205,6 +200,11 @@ const INCIDENT_STATUS_BADGE: Record<IncidentStatusT, { label: string; cls: strin
 export function statusBadge(s: IncidentStatusT, summary?: string | null): { label: string; cls: string } {
   if (s === "open" && summary?.startsWith("Investigation Attempt Failed")) {
     return { label: "Investigation failed", cls: "warn" }
+  }
+  // The spend rails refused a model call (a cap, the halt switch or missing
+  // metering) and ended the run; the summary names which.
+  if (s === "open" && summary?.startsWith("Investigation stopped by the spend rails")) {
+    return { label: "Stopped — spend cap", cls: "warn" }
   }
   return INCIDENT_STATUS_BADGE[s]
 }

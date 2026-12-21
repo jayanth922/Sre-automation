@@ -256,6 +256,7 @@ from sre_agent.policy_gate import (  # noqa: E402
         "checkout-service has a memory leak in the request path",
         "Memory-leak: the cache leaks memory on every request",
         "unbounded heap growth until OOMKilled",
+        "the working set climbs without release, a memory leak",
     ],
 )
 def test_leak_diagnoses_are_recognised(text):
@@ -267,11 +268,16 @@ def test_leak_diagnoses_are_recognised(text):
     [
         "connection pool leak exhausts database connections",
         "load spike drove memory usage up; working set is stable per request",
+        "a traffic surge, not a memory leak",
         None,
     ],
 )
 def test_other_diagnoses_are_not_a_memory_leak(text):
     assert not diagnosed_memory_leak(text)
+
+
+def test_the_leak_fault_mode_is_enough_on_its_own():
+    assert diagnosed_memory_leak("checkout is OOMKilled", fault_mode="memory_leak")
 
 
 def test_scale_and_a_memory_limit_raise_cannot_fix_a_leak():
@@ -316,6 +322,11 @@ from sre_agent.policy_gate import diagnosed_dependency_outage  # noqa: E402
         "payment_provider_up flipped to 0 at 22:14:20Z",
         "every charge fails with provider_down",
         "a third-party API is unavailable",
+        # A negation about something else leaves the outage standing.
+        "checkout cannot charge cards because the external payment provider is down",
+        "There is no bad rollout here; the payment provider went down at 08:40Z.",
+        "The database is not involved and the external provider is down.",
+        "a provider outage cannot be excluded",
     ],
 )
 def test_provider_outage_diagnoses_are_recognised(text):
@@ -333,10 +344,47 @@ def test_provider_outage_diagnoses_are_recognised(text):
         "checkout fails because upstream inventory-service is crash-looping",
         "downstream dependency failure: payment-service crashed",
         "A memory leak in checkout grows the heap to the limit.",
+        "the log-reason signature contradicts a provider outage",
+        "Step 3 is not supported by any observed payment_provider_up=0 value",
+        "Branch C applies if the external payment provider is down",
+        "external provider outage was ruled out",
+        "errors are not due to a provider outage",
     ],
 )
 def test_other_diagnoses_are_not_a_provider_outage(text):
     assert not diagnosed_dependency_outage(text)
+
+
+# From the planner's hypothesis in the paid rehearsal of 2026-12-19. It dismisses
+# the provider twice and concludes "roll back"; the old rule read it as an outage
+# and blocked that rollback.
+REHEARSAL_3_PLAN = (
+    "Step 3 is not supported by any observed payment_provider_up=0 value and the "
+    "log-reason signature contradicts a provider outage, Step 4 excluded (no db_* error reasons). The "
+    "fault arrived with the rollout, so the Branch E remedy is to roll the "
+    "deployment back to the previous good revision (6)."
+)
+
+
+def test_a_plan_that_dismisses_the_provider_is_not_an_outage():
+    assert not diagnosed_dependency_outage(None, REHEARSAL_3_PLAN)
+
+
+def test_the_structured_fault_mode_outranks_the_prose():
+    outage = "The external payment provider went down."
+    assert not diagnosed_dependency_outage(outage, fault_mode="bad_deploy")
+    assert diagnosed_dependency_outage("errors rose", fault_mode="provider_outage")
+    # These can sit on top of a provider outage, so the text still decides.
+    for mode in (None, "payment_gateway_failure", "compound_degradation"):
+        assert diagnosed_dependency_outage(outage, fault_mode=mode)
+        assert not diagnosed_dependency_outage("errors rose", fault_mode=mode)
+
+
+def test_every_mode_the_outage_rule_names_is_in_the_reflectors_vocabulary():
+    from sre_agent.agent_state import FAULT_MODES
+    from sre_agent.policy_gate import _INTERNAL_FAULT_MODES
+
+    assert _INTERNAL_FAULT_MODES | {"provider_outage"} <= set(FAULT_MODES)
 
 
 @pytest.mark.parametrize("action_type", ["restart", "rollback", "revert_commit", "scale"])

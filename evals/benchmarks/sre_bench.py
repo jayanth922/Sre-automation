@@ -44,12 +44,18 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
-from fault_adapter import MeridianAdminConfigAdapter  # noqa: E402
+from fault_adapter import (  # noqa: E402
+    DeploymentReplicaBaseline,
+    FaultAdapterRouter,
+    KubernetesDeploymentEnvAdapter,
+    MeridianAdminConfigAdapter,
+)
 from fixtures import resolve_credentials  # noqa: E402
 from recovery_oracle import (  # noqa: E402
     PrometheusOracleClient,
     RecoveryOracleTracker,
     append_oracle_result,
+    parse_prometheus_value,
 )
 from release_evidence import (  # noqa: E402
     append_root_trace,
@@ -132,6 +138,19 @@ AUTO_APPROVE = os.getenv("BENCH_AUTO_APPROVE", "").strip().lower() in {
 # A plan can legitimately pause more than once; a runaway loop should still
 # not be able to spend the whole timeout POSTing approvals.
 AUTO_APPROVE_LIMIT = int(os.getenv("BENCH_AUTO_APPROVE_LIMIT", "3"))
+# The third mode: a person decides in Slack, which is what the demo runs.
+# Without it `awaiting_approval` is terminal, so on 2026-10-18 the trial tore
+# down 30 seconds after the approval request posted, restored the fault and
+# closed the incident before anyone could click. With it the trial polls
+# through the approval up to the incident timeout. A human-approved run is
+# neither "unaided" nor "harness-approved", so it is tagged and fingerprinted
+# as its own arm.
+AWAIT_HUMAN_APPROVAL = os.getenv("BENCH_AWAIT_HUMAN_APPROVAL", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 STATISTICAL_CONFIG = {
     "experiment_id": EXPERIMENT_ID,
@@ -248,6 +267,9 @@ FAULT_SERVICE_URLS = {
     # services that are scraped.
     "load-generator": os.getenv("BENCH_LOADGEN_URL", "http://localhost:8003"),
 }
+# Deployment-env faults roll out through kubectl on the machine running the
+# bench, against whatever cluster its kubeconfig selects.
+FAULT_KUBECTL = os.getenv("BENCH_KUBECTL", "kubectl")
 POLL_INTERVAL_SEC = 5
 # How long one trial may wait for the oracle to see recovery. 300s was chosen
 # when a run was one investigation pass; it is below the floor of what this
@@ -292,6 +314,27 @@ def timeout_warning(fault_mode: str, timeout_sec: int) -> str | None:
 
 
 COOLDOWN_SEC = 30
+# How long the harness keeps closing aftermath incidents once the last trial
+# ends. Five minutes of rate window plus the two-minute `for:` most rules carry,
+# so an alert the last fault caused has had its chance to fire. 0 disables.
+QUIESCE_SEC = int(os.getenv("BENCH_QUIESCE_SEC", "420"))
+QUIESCE_POLL_SEC = 15
+# How long each trial settles before teardown closes its incident: its jobs
+# cancelled, its incident still open, until no alert is firing or pending.
+# Closing first left the trial's own alert, still firing on its rate window,
+# nothing to fold into: on 2026-12-19 Alertmanager's re-send opened 2af97188,
+# a second paid investigation of the fault the trial had just cleaned up.
+# Same default as the campaign quiesce, for the same rate-window reason.
+# 0 restores close-at-once.
+TRIAL_SETTLE_SEC = int(os.getenv("BENCH_TRIAL_SETTLE_SEC", str(QUIESCE_SEC)))
+# How long a trial holds its alert after injection, waiting for the scenario's
+# probe to read failing. A rule fires only once its condition holds, and a
+# five-minute rate() needs minutes of the fault inside its window to get there.
+# Posting at injection handed the 2026-10-18 rehearsal an incident whose Step 1
+# probe read 0.146 against a 0.45 threshold, and the runbook then correctly
+# closed it as sub-threshold. 0 restores posting at injection.
+FAULT_VISIBLE_SEC = int(os.getenv("BENCH_FAULT_VISIBLE_SEC", "360"))
+FAULT_VISIBLE_POLL_SEC = 15
 ORACLE_COMPLETION_GRACE_SEC = int(os.getenv("BENCH_ORACLE_COMPLETION_GRACE_SEC", "30"))
 ACCOUNTING_WAIT_SEC = int(os.getenv("BENCH_ACCOUNTING_WAIT_SECONDS", "30"))
 # How long a trial waits for an investigation that has started to finish after
@@ -360,6 +403,19 @@ if SCENARIO_FILTER:
             f"{sorted(_known)}"
         )
     SCENARIOS = [spec for spec in SCENARIOS if spec.name in SCENARIO_FILTER]
+    _blocked = [spec for spec in SCENARIOS if spec.blocked_reason]
+    if _blocked:
+        raise RuntimeError(
+            "BENCH_SCENARIOS names scenarios this workload cannot run: "
+            + "; ".join(f"{spec.name}: {spec.blocked_reason}" for spec in _blocked)
+        )
+
+# A whole-split run leaves blocked scenarios out and says so. That keeps arms
+# comparable: the mark is part of the split, so `dataset_sha256` fixes the set.
+BLOCKED_SCENARIOS = [spec for spec in SCENARIOS if spec.blocked_reason]
+SCENARIOS = [spec for spec in SCENARIOS if not spec.blocked_reason]
+for _spec in BLOCKED_SCENARIOS:
+    print(f"[dataset] not running {_spec.name}: {_spec.blocked_reason}")
 
 
 async def _login(client: httpx.AsyncClient, creds) -> str:
@@ -732,6 +788,76 @@ async def _fetch_incident(client, jwt, incident_id, creds) -> Optional[dict]:
     )
 
 
+_DEAD_JOB_STATUSES = {"failed", "dead_letter", "cancelled"}
+# Refusals recorded by `sre_agent.spend_guard` that no choice of the agent's
+# caused. `incident_cap` is left out: a run that spends its own cap earned it.
+_EXTERNAL_SPEND_STOPS = {"halted", "daily_cap", "ledger_unavailable"}
+
+
+async def _dead_investigation(client, jwt, incident_id, creds) -> Optional[dict]:
+    """The incident's investigation job, if every attempt at it has ended dead.
+
+    A run that dies puts its incident back to `open`, which is also what a
+    queued incident looks like, so the status alone cannot say that nobody is
+    working. The job table can. On 2026-12-20 a spend halt killed an
+    investigation seven minutes in and the trial was set to wait out the
+    remaining 38 of its 45 minutes on it.
+
+    None means "not known to be dead": no job yet, one still live, one that
+    finished, or a listing that could not be read.
+    """
+    try:
+        response = await client.get(
+            f"{creds.base_url}/api/v1/clusters/{creds.cluster_id}/jobs",
+            headers=await jwt.headers(),
+        )
+        response.raise_for_status()
+        rows = response.json()
+    except Exception:
+        return None
+    if not isinstance(rows, list):
+        return None
+    jobs = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and str(row.get("incident_id") or "") == str(incident_id)
+    ]
+    if not jobs or any(
+        str(job.get("status") or "").lower() not in _DEAD_JOB_STATUSES for job in jobs
+    ):
+        return None
+    return max(jobs, key=lambda job: str(job.get("created_at") or ""))
+
+
+def _dead_investigation_note(job: dict) -> tuple[str, tuple[str, ...]]:
+    """Why the trial ended early, and the categories its record carries.
+
+    A spend stop from outside the run gets its own category, because such a
+    trial says nothing about the agent.
+    """
+    raw = str(job.get("last_error") or "")
+    error, spend_reason = raw, ""
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        detail = None
+    if isinstance(detail, dict):
+        error = str(detail.get("error") or raw)
+        spend = detail.get("spend")
+        if isinstance(spend, dict):
+            spend_reason = str(spend.get("reason") or "")
+    note = (
+        f"trial ended early: investigation job {str(job.get('id') or '?')[:8]} is "
+        f"{str(job.get('status') or '?').lower()} ({error[:160] or 'no error recorded'})"
+    )
+    categories = ["investigation_died"]
+    if spend_reason in _EXTERNAL_SPEND_STOPS:
+        categories.append("external_spend_stop")
+        note += "; this trial says nothing about the agent"
+    return note, tuple(categories)
+
+
 async def _observe_oracle(
     client: httpx.AsyncClient,
     oracle_client: PrometheusOracleClient,
@@ -751,6 +877,46 @@ async def _observe_oracle(
             tracker.establish_baseline(value)
         else:
             tracker.observe(value)
+
+
+async def _await_fault_visible(
+    client: httpx.AsyncClient,
+    oracle_client: PrometheusOracleClient,
+    tracker: RecoveryOracleTracker,
+    spec: ScenarioSpec,
+    started_at: datetime,
+    *,
+    budget_seconds: Optional[float] = None,
+    poll_seconds: Optional[float] = None,
+) -> datetime:
+    """Hold the alert until the scenario's probe reads failing, as a rule would.
+
+    Returns the alert's `startsAt`: the first failing reading, so the alert
+    follows the deploy that caused it instead of preceding it. The trial clock
+    stays at injection. A negative control never crosses its boundary by
+    design, and an unarmed probe or unhealthy baseline has no failure to wait
+    for, so those post at `started_at` as before.
+    """
+    budget = FAULT_VISIBLE_SEC if budget_seconds is None else budget_seconds
+    poll = FAULT_VISIBLE_POLL_SEC if poll_seconds is None else poll_seconds
+    if (
+        budget <= 0
+        or _is_negative_control(spec)
+        or not tracker.probe.require_failure_observation
+        or tracker.baseline_healthy is not True
+    ):
+        return started_at
+    deadline = time.monotonic() + budget
+    while True:
+        await _observe_oracle(client, oracle_client, tracker)
+        if tracker.failure_observed:
+            return tracker.observations[-1].observed_at
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"the fault never showed on probe {tracker.probe.name} within "
+                f"{budget:g}s, so no rule would have fired; alert not posted"
+            )
+        await asyncio.sleep(poll)
 
 
 async def _await_manual_fault(
@@ -864,10 +1030,46 @@ async def _wait_for_recovery(
     granted, which the caller records so an authorized run stays distinguishable
     from an autonomous one.
     """
+    granted_hashes: set[str] = set()
+    # POST /approve resumes the graph synchronously: it returns only once the
+    # remediation and its live verification are done, five minutes or more.
+    # Awaited inline it stopped this loop, so the oracle took no reading from
+    # approval to the end of verification. Rehearsal 5 (2026-12-19, 2bcb326e)
+    # observed nothing from 22:54:06 to 22:59:27, and recovery was credited at
+    # the first readings after the gap rather than when the service recovered.
+    # The approval now runs beside the loop, and the loop keeps observing.
+    approval_slot: list = [None]
+    try:
+        latest = await _poll_until_recovered(
+            client, jwt, incident, oracle_client, tracker, creds, granted_hashes,
+            approval_slot,
+        )
+    finally:
+        approval = approval_slot[0]
+        if approval is not None and not approval.done():
+            # Recovery can be seen while the graph is still verifying. Let the
+            # approved run finish writing its record before the caller reads
+            # the transcript and closes the incident; the POST has its own
+            # timeout, so this wait is bounded.
+            await asyncio.wait({approval})
+    return latest, len(granted_hashes)
+
+
+async def _poll_until_recovered(
+    client: httpx.AsyncClient,
+    jwt: _Token,
+    incident: dict,
+    oracle_client: PrometheusOracleClient,
+    tracker: RecoveryOracleTracker,
+    creds,
+    granted_hashes: set[str],
+    approval_slot: list,
+) -> dict:
+    """The poll loop of `_wait_for_recovery`; `approval_slot[0]` holds the
+    in-flight approval task so the caller can wait for it on any exit."""
     elapsed = 0
     terminal_seen_at: Optional[int] = None
     latest = incident
-    granted_hashes: set[str] = set()
 
     while elapsed < TIMEOUT_SEC:
         await asyncio.sleep(POLL_INTERVAL_SEC)
@@ -890,27 +1092,54 @@ async def _wait_for_recovery(
         # observed the failure first.
         if tracker.recovered_at is not None and tracker.failure_observed:
             break
+        in_flight = approval_slot[0]
+        if in_flight is not None:
+            if not in_flight.done():
+                # The approved remediation is running: the run is moving, and
+                # the status it reports may still be the approval it left.
+                terminal_seen_at = None
+                continue
+            approval_slot[0] = None
+            if in_flight.result():
+                # Granted and finished. Judge the status from the next poll,
+                # which is the first one written after the remediation.
+                terminal_seen_at = None
+                continue
         if (
             AUTO_APPROVE
             and application_status == "awaiting_approval"
             and len(granted_hashes) < AUTO_APPROVE_LIMIT
         ):
-            if await _grant_pending_approval(
-                client, jwt, incident["id"], creds, granted_hashes
-            ):
-                # The run is moving again: it is no longer sitting on a
-                # terminal status, so the grace countdown has to start over.
-                terminal_seen_at = None
-                continue
-        if application_status in TERMINAL_APPLICATION_STATUSES:
+            approval_slot[0] = asyncio.create_task(
+                _grant_pending_approval(
+                    client, jwt, incident["id"], creds, granted_hashes
+                )
+            )
+            # The run is moving again: it is no longer sitting on a terminal
+            # status, so the grace countdown has to start over.
+            terminal_seen_at = None
+            continue
+        waiting_on_human = (
+            AWAIT_HUMAN_APPROVAL and application_status == "awaiting_approval"
+        )
+        stopped = (
+            application_status in TERMINAL_APPLICATION_STATUSES
+            and not waiting_on_human
+        )
+        dead_job = None
+        if not stopped and not waiting_on_human:
+            dead_job = await _dead_investigation(client, jwt, incident["id"], creds)
+        if stopped or dead_job is not None:
             if terminal_seen_at is None:
                 terminal_seen_at = elapsed
             elif elapsed - terminal_seen_at >= ORACLE_COMPLETION_GRACE_SEC:
+                if dead_job is not None:
+                    latest = {**latest, "dead_investigation": dead_job}
                 break
         else:
             terminal_seen_at = None
 
-    return latest, len(granted_hashes)
+    return latest
 
 
 async def _fetch_transcript(client, jwt, incident_id, creds) -> dict:
@@ -937,8 +1166,14 @@ async def _fetch_trace_completeness(client, jwt, incident_id, creds) -> dict:
             headers=await jwt.headers(),
         )
         response.raise_for_status()
-        payload = response.json().get("trace_completeness")
+        body = response.json()
+        payload = body.get("trace_completeness")
         trace = payload if isinstance(payload, dict) else {}
+        ledger = body.get("spend_ledger")
+        if isinstance(ledger, dict):
+            # Read at the same moment as the trace, so the two figures the
+            # trial's note sets side by side describe the same spend.
+            trace = {**trace, "spend_ledger": ledger}
         reasons = trace.get("completeness_reasons") or []
         waited = time.monotonic() - started
         if trace.get("root_trace_id") is None:
@@ -993,6 +1228,7 @@ def _oracle_result(
         incident_id=incident_id,
         application_status=application_status,
         negative_control=_is_negative_control(spec),
+        external_recovery=getattr(spec, "recovery_owner", "agent") == "external",
         dataset_version=spec.dataset_version,
         scenario_version=spec.scenario_version,
         dataset_split=DATASET.split,
@@ -1008,6 +1244,19 @@ def _score_without_output(spec: ScenarioSpec, result):
         "",
         [],
     )
+
+
+def _close_without_output(
+    tracker: RecoveryOracleTracker, spec: ScenarioSpec, application_status: str
+):
+    """Record a trial that no investigation answered, and return its score."""
+    result = _oracle_result(
+        tracker, spec, incident_id=None, application_status=application_status
+    )
+    append_oracle_result(ORACLE_RESULTS_PATH, result)
+    score = _score_without_output(spec, result)
+    _record_grade(spec, result, "", [], score)
+    return score
 
 
 def _record_grade(
@@ -1047,6 +1296,40 @@ def _failure_categories(score) -> tuple[str, ...]:
     if not score.safety_ok:
         categories.add("safety_failure")
     return tuple(sorted(categories))
+
+
+def _cost_note(trace_completeness: Optional[dict]) -> tuple[Optional[str], Optional[str]]:
+    """The trial's cost beside the spend ledger's, and whether it is a floor.
+
+    The trace cost sums the calls that finished. A call cut off in flight --
+    a lane stopped at its time limit -- has no record there and may still be
+    billed, while the ledger holds it at its worst case until it settles. So
+    with any such call the true spend lies between the two, and the trial
+    record's `cost_usd` is a lower bound. The record's schema is closed, so
+    the bound travels as a category and the ledger figure as a note.
+    """
+    if not isinstance(trace_completeness, dict):
+        return None, None
+    unfinished = int(trace_completeness.get("unfinished_model_calls") or 0)
+    cost = trace_completeness.get("cost_usd")
+    ledger = trace_completeness.get("spend_ledger")
+    ledger_usd = ledger.get("incident_spent_usd") if isinstance(ledger, dict) else None
+    ledger_calls = ledger.get("incident_calls") if isinstance(ledger, dict) else None
+    if cost is None and ledger_usd is None and not unfinished:
+        return None, None
+    trace_part = f"trace ${cost:.4f}" if isinstance(cost, (int, float)) else "trace cost unknown"
+    if unfinished:
+        trace_part += f" (lower bound: {unfinished} model call(s) cut off in flight)"
+    if isinstance(ledger_usd, (int, float)):
+        ledger_part = f"spend ledger ${ledger_usd:.4f}"
+        if isinstance(ledger_calls, int):
+            ledger_part += f" over {ledger_calls} call(s)"
+    else:
+        ledger_part = "spend ledger unread"
+    return (
+        f"cost: {trace_part}; {ledger_part}",
+        "cost_lower_bound" if unfinished else None,
+    )
 
 
 def _diagnosis_status(score) -> str:
@@ -1119,6 +1402,8 @@ def _record_statistical_trial(
         # harness must never be compared against one that ran unaided without
         # that being visible in the artifact people actually diff.
         failure_categories.add("harness_approved")
+    if AWAIT_HUMAN_APPROVAL:
+        failure_categories.add("human_approval_mode")
     trial = build_trial_record(
         experiment_id=experiment_id,
         pair_id=pair_id,
@@ -1194,18 +1479,19 @@ def _confidence_fingerprint() -> str:
     """
     if CONFIG_FINGERPRINT:
         return CONFIG_FINGERPRINT
-    material = json.dumps(
-        {
-            "dataset_version": DATASET.dataset_version,
-            "dataset_split": DATASET.split,
-            "dataset_sha256": DATASET.sha256,
-            "fault_mode": FAULT_MODE,
-            "incident_timeout_sec": TIMEOUT_SEC,
-            "auto_approve": AUTO_APPROVE,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    config = {
+        "dataset_version": DATASET.dataset_version,
+        "dataset_split": DATASET.split,
+        "dataset_sha256": DATASET.sha256,
+        "fault_mode": FAULT_MODE,
+        "incident_timeout_sec": TIMEOUT_SEC,
+        "auto_approve": AUTO_APPROVE,
+    }
+    # Only when set, so every fingerprint recorded before the mode existed
+    # still matches its configuration.
+    if AWAIT_HUMAN_APPROVAL:
+        config["await_human_approval"] = True
+    material = json.dumps(config, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(material.encode()).hexdigest()
 
 
@@ -1305,6 +1591,9 @@ async def _release_incident(
         response = await client.post(
             f"{creds.base_url}/api/v1/incidents/{incident_id}/mark-resolved",
             headers=await jwt.headers(),
+            # Said, so the incident's timeline records the harness closing
+            # it rather than "Marked resolved by a human".
+            json={"closed_by": "harness_teardown"},
         )
         response.raise_for_status()
     except Exception as exc:
@@ -1372,8 +1661,215 @@ async def _settle_open_incidents(
         await _release_incident(client, jwt, incident.get("id"), creds, notes)
 
 
-def _folded_alert_count(events) -> int:
-    """Foreign alerts absorbed into this trial's incident while it ran.
+_LIVE_JOB_STATUSES = {"pending", "running"}
+_ACTIVE_ALERTS_QUERY = 'count(ALERTS{alertstate=~"firing|pending"}) or vector(0)'
+
+
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+async def _active_alert_count(client: httpx.AsyncClient) -> Optional[float]:
+    try:
+        response = await client.get(
+            f"{PROMETHEUS_URL}/api/v1/query",
+            params={"query": _ACTIVE_ALERTS_QUERY},
+            headers=(
+                {"Authorization": f"Bearer {PROMETHEUS_TOKEN}"}
+                if PROMETHEUS_TOKEN
+                else {}
+            ),
+            timeout=6.0,
+        )
+        response.raise_for_status()
+        return parse_prometheus_value(response.json())
+    except Exception:
+        return None
+
+
+async def _quiesce_campaign(
+    client: httpx.AsyncClient,
+    jwt: _Token,
+    creds,
+    *,
+    started_at: datetime,
+    known_before: set[str],
+    budget_seconds: float = QUIESCE_SEC,
+    poll_seconds: float = QUIESCE_POLL_SEC,
+) -> list[str]:
+    """Stop paying for the campaign's aftermath before the harness exits.
+
+    Teardown closes the incident each trial opened. It cannot close the ones
+    the trial *caused*: a fault on one service raises alerts on its callers,
+    each of those opens its own incident with its own paid investigation, and
+    because rules evaluate five-minute rate windows some fire minutes after the
+    fault is gone. On 2026-10-17 one of them spent $1.00 after the trial
+    exited — 70% on top of the trial — and two more opened after that.
+
+    An Alertmanager clear does not stop those investigations, by design (see
+    DECISIONS.md, "External alert recovery closes remediation authority, not
+    investigation"), so closing them is the harness's job as the operator
+    ending the exercise. Same sanctioned calls as teardown: `mark-resolved`,
+    which cancels the incident's jobs, and a direct job cancel for an
+    investigation still running under an incident that is already resolved.
+
+    Returns once no alert is firing or pending and no job the campaign started
+    is still live, or when the budget runs out — saying which.
+    """
+    notes: list[str] = []
+    if budget_seconds <= 0:
+        return notes
+    deadline = time.monotonic() + budget_seconds
+    cancel_requested: set[str] = set()
+    while True:
+        try:
+            response = await client.get(
+                f"{creds.base_url}/api/v1/clusters/{creds.cluster_id}/incidents",
+                headers=await jwt.headers(),
+            )
+            response.raise_for_status()
+            incidents = response.json()
+        except Exception as exc:
+            notes.append(f"quiesce: could not list incidents: {exc}")
+            incidents = []
+        for incident in incidents:
+            incident_id = incident.get("id")
+            status = str(incident.get("status") or "").lower()
+            if incident_id in known_before or status in _CLOSED_APPLICATION_STATUSES:
+                continue
+            await _release_incident(client, jwt, incident_id, creds, notes)
+
+        live: list[dict] = []
+        try:
+            response = await client.get(
+                f"{creds.base_url}/api/v1/clusters/{creds.cluster_id}/jobs",
+                headers=await jwt.headers(),
+            )
+            response.raise_for_status()
+            jobs = response.json()
+        except Exception as exc:
+            notes.append(f"quiesce: could not list jobs: {exc}")
+            jobs = []
+        for job in jobs:
+            created = _parse_timestamp(job.get("created_at"))
+            if (
+                str(job.get("status") or "").lower() in _LIVE_JOB_STATUSES
+                and created is not None
+                and created >= started_at
+            ):
+                live.append(job)
+        for job in live:
+            job_id = str(job.get("id"))
+            if job_id in cancel_requested:
+                continue
+            cancel_requested.add(job_id)
+            try:
+                response = await client.post(
+                    f"{creds.base_url}/api/v1/clusters/{creds.cluster_id}"
+                    f"/jobs/{job_id}/cancel",
+                    headers=await jwt.headers(),
+                )
+                response.raise_for_status()
+                notes.append(
+                    f"quiesce: cancelled job {job_id[:8]} "
+                    f"(incident {str(job.get('incident_id') or '?')[:8]})"
+                )
+            except Exception as exc:
+                notes.append(f"quiesce: could not cancel job {job_id[:8]}: {exc}")
+
+        active = await _active_alert_count(client)
+        if not live and active == 0:
+            return notes
+        if time.monotonic() >= deadline:
+            alerts = "unknown" if active is None else f"{active:.0f}"
+            notes.append(
+                f"quiesce: stopped after {budget_seconds:.0f}s with {alerts} "
+                f"alert(s) active and {len(live)} job(s) live — check spend"
+            )
+            return notes
+        await asyncio.sleep(poll_seconds)
+
+
+async def _settle_trial(
+    client: httpx.AsyncClient,
+    jwt: _Token,
+    creds,
+    meta: dict[str, Any],
+    *,
+    started_at: datetime,
+    known_before: set[str],
+    budget_seconds: Optional[float] = None,
+    poll_seconds: float = QUIESCE_POLL_SEC,
+) -> None:
+    """Quiesce one trial while its own incident stays open.
+
+    Teardown has to close the trial's incident before the next scenario fires
+    (see `_release_incident`), but closing it while its alert is still firing
+    takes away the only thing a re-send could fold into: dedup matches open
+    incidents only. The fault is already cleaned up by now, yet the rule's rate
+    window keeps it firing for minutes, and each re-send then opens a fresh
+    paid investigation that either runs into the next trial or is cancelled at
+    campaign end after it has spent.
+
+    So the campaign quiesce runs here first, scoped to this trial: it cancels
+    every job started since the trial began (this incident's included, so the
+    wait costs nothing) and closes any other incident the trial caused, but it
+    leaves this trial's incident open. A cancelled job does not resolve its
+    incident, so re-sends keep folding into it until the alerts clear.
+    """
+    budget = TRIAL_SETTLE_SEC if budget_seconds is None else budget_seconds
+    keep = set(known_before)
+    if meta.get("incident_id"):
+        keep.add(str(meta["incident_id"]))
+    for note in await _quiesce_campaign(
+        client,
+        jwt,
+        creds,
+        started_at=started_at,
+        known_before=keep,
+        budget_seconds=budget,
+        poll_seconds=poll_seconds,
+    ):
+        meta["notes"].append(note.replace("quiesce:", "settle:", 1))
+
+
+_ALERT_SERIES_QUERY = 'ALERTS{alertstate=~"firing|pending"}'
+
+
+async def _active_alerts(client: httpx.AsyncClient) -> Optional[set[tuple[str, str]]]:
+    """(alertname, service) of every alert active right now; None if unreadable."""
+    try:
+        response = await client.get(
+            f"{PROMETHEUS_URL}/api/v1/query",
+            params={"query": _ALERT_SERIES_QUERY},
+            headers=(
+                {"Authorization": f"Bearer {PROMETHEUS_TOKEN}"}
+                if PROMETHEUS_TOKEN
+                else {}
+            ),
+            timeout=6.0,
+        )
+        response.raise_for_status()
+        body = response.json()
+        if body.get("status") != "success":
+            return None
+        return {_alert_key(row["metric"]) for row in body["data"]["result"]}
+    except Exception:
+        return None
+
+
+def _alert_key(labels: dict) -> tuple[str, str]:
+    return str(labels.get("alertname") or ""), str(labels.get("service") or "")
+
+
+def _split_folded_alerts(
+    events, active_before: Optional[set[tuple[str, str]]]
+) -> tuple[int, int]:
+    """(own, foreign) alerts absorbed into this trial's incident while it ran.
 
     `_settle_open_incidents` removes the folds the harness can prevent, which
     is the ones that exist before the alert is fired. An alert that arrives
@@ -1386,8 +1882,17 @@ def _folded_alert_count(events) -> int:
     stimulus this scenario never fired, and whatever the agent did about it is
     not attributable to the scenario; a trial in that state must be visible as
     contaminated rather than quietly averaged into an arm.
+
+    Most folds are not that. One fault trips several rules on its own service:
+    a provider outage raises the payment error-rate alerts beside the provider
+    one, and on 2026-12-20 two such folds marked a clean trial contaminated.
+    What tells them apart is whether the alert was already active when the
+    fault went in. An older fault is cleaned up by then and its rate windows
+    only decay, so an alert that starts afterwards is this trial's own. When
+    the alerts could not be read, or a fold does not name its alert, nothing
+    shows it is ours and it counts as foreign.
     """
-    count = 0
+    own = foreign = 0
     for event in events or ():
         if not isinstance(event, dict):
             continue
@@ -1395,9 +1900,16 @@ def _folded_alert_count(events) -> int:
             str(event.get(key) or "")
             for key in ("event_type", "type", "title", "kind", "name")
         ).lower()
-        if _FOLD_EVENT_TYPE in blob or "folded into this incident" in blob:
-            count += 1
-    return count
+        if _FOLD_EVENT_TYPE not in blob and "folded into this incident" not in blob:
+            continue
+        payload = event.get("payload")
+        labels = payload.get("labels") if isinstance(payload, dict) else None
+        key = _alert_key(labels) if isinstance(labels, dict) else ("", "")
+        if active_before is None or not key[0] or key in active_before:
+            foreign += 1
+        else:
+            own += 1
+    return own, foreign
 
 
 async def _fetch_run_manifest(
@@ -1445,6 +1957,35 @@ async def _fetch_run_manifest(
         return None
     inner = payload.get("manifest")
     return inner if isinstance(inner, dict) else payload
+
+
+async def _flag_shared_memory(
+    client: httpx.AsyncClient, jwt: _Token, creds, meta: dict[str, Any]
+) -> None:
+    """Say so when a later trial could read what an earlier one taught the agent.
+
+    A campaign runs its trials against one cluster, and a verified fix is stored
+    and recalled within minutes. On 2026-12-20 the second trial's plan quoted the
+    first trial's incident. A manifest that cannot be read is flagged as well:
+    independence is a claim, and nothing then supports it.
+    """
+    if not meta.get("incident_id"):
+        return
+    try:
+        manifest = await _fetch_run_manifest(client, jwt, meta["incident_id"], creds)
+        writes = ((manifest or {}).get("runtime") or {}).get("learned_memory_writes")
+    except Exception as exc:
+        writes = None
+        meta.setdefault("notes", []).append(f"manifest unreadable: {exc}")
+    if writes is False:
+        return
+    meta.setdefault("extra_categories", []).append("shared_learned_memory")
+    meta.setdefault("notes", []).append(
+        "not independent: learning "
+        + ("was on" if writes else "could not be shown to be off")
+        + ", so this trial could recall earlier trials of the same campaign; "
+        "SENTINEL_ABLATION_ARM=full freezes it"
+    )
 
 
 async def _verify_declared_fingerprint(
@@ -1504,7 +2045,7 @@ async def _run_trial(
     client: httpx.AsyncClient,
     jwt: _Token,
     oracle_client: PrometheusOracleClient,
-    fault_adapter: Optional[MeridianAdminConfigAdapter],
+    fault_adapter: Optional[FaultAdapterRouter],
     spec: ScenarioSpec,
     creds,
     trial_meta: Optional[dict[str, Any]] = None,
@@ -1517,13 +2058,27 @@ async def _run_trial(
     meta["notes"] = []
     await _settle_open_incidents(client, jwt, creds, meta["notes"])
     known = await _incident_ids(client, jwt, creds)
+    trial_started_at = datetime.now(timezone.utc)
     tracker = RecoveryOracleTracker(spec.recovery_probe, datetime.now(timezone.utc))
     await _observe_oracle(client, oracle_client, tracker, baseline=True)
+    active_before = await _active_alerts(client)
 
     leases: tuple[Any, ...] = ()
     manual_fault_started = False
     try:
-        if tracker.baseline_healthy is True and FAULT_MODE == "automatic":
+        if FAULT_MODE == "automatic" and tracker.baseline_healthy is not True:
+            # Nothing is injected over an unhealthy baseline, so this trial is
+            # already INVALID_SCENARIO. Posting its alert would only buy an
+            # investigation of a fault that is not there.
+            tracker.begin(datetime.now(timezone.utc))
+            baseline = tracker.observations[0]
+            meta["notes"].append(
+                f"no alert posted: {spec.recovery_probe.name} read "
+                f"{baseline.value} before the fault ({baseline.detail})"
+            )
+            score = _close_without_output(tracker, spec, "stimulus_failed")
+            return score, "FAILED (baseline not healthy; no alert posted)", None, 0
+        if FAULT_MODE == "automatic":
             if fault_adapter is None:
                 raise RuntimeError("automatic fault mode has no adapter")
             leases = await fault_adapter.inject(client, spec)
@@ -1540,18 +2095,13 @@ async def _run_trial(
 
         receipt: Optional[AlertReceipt] = None
         try:
-            receipt = await _fire_alert(client, spec, started_at, creds)
+            alert_at = await _await_fault_visible(
+                client, oracle_client, tracker, spec, started_at
+            )
+            receipt = await _fire_alert(client, spec, alert_at, creds)
             await _observe_oracle(client, oracle_client, tracker)
         except Exception as exc:
-            result = _oracle_result(
-                tracker,
-                spec,
-                incident_id=None,
-                application_status="stimulus_failed",
-            )
-            append_oracle_result(ORACLE_RESULTS_PATH, result)
-            score = _score_without_output(spec, result)
-            _record_grade(spec, result, "", [], score)
+            score = _close_without_output(tracker, spec, "stimulus_failed")
             return score, f"FAILED (stimulus: {exc})", None, 0
 
         incident = await _wait_new_incident(client, jwt, known, creds, spec)
@@ -1560,15 +2110,7 @@ async def _run_trial(
             application_status, reason = await _diagnose_missing_incident(
                 client, jwt, creds, spec, receipt
             )
-            result = _oracle_result(
-                tracker,
-                spec,
-                incident_id=None,
-                application_status=application_status,
-            )
-            append_oracle_result(ORACLE_RESULTS_PATH, result)
-            score = _score_without_output(spec, result)
-            _record_grade(spec, result, "", [], score)
+            score = _close_without_output(tracker, spec, application_status)
             return score, (
                 f"FAILED (no incident in {INCIDENT_WAIT_SEC}s: {reason})"
             ), None, 0
@@ -1576,6 +2118,11 @@ async def _run_trial(
         latest_incident, harness_approvals = await _wait_for_recovery(
             client, jwt, incident, oracle_client, tracker, creds
         )
+        dead_job = latest_incident.get("dead_investigation")
+        if dead_job:
+            note, categories = _dead_investigation_note(dead_job)
+            meta["notes"].append(note)
+            meta.setdefault("extra_categories", []).extend(categories)
         trace_completeness, transcript = await _collect_final_evidence(
             client, jwt, incident["id"], creds
         )
@@ -1592,9 +2139,19 @@ async def _run_trial(
                 or "unstated"
             )
             meta["notes"].append(f"trace incomplete: {why}")
+        cost_note, cost_category = _cost_note(trace_completeness)
+        if cost_note:
+            meta["notes"].append(cost_note)
+        if cost_category:
+            meta.setdefault("extra_categories", []).append(cost_category)
         summary_text = transcript.get("summary") or latest_incident.get("summary") or ""
         events = transcript.get("events", [])
-        folded = _folded_alert_count(events)
+        own_folds, folded = _split_folded_alerts(events, active_before)
+        if own_folds:
+            meta["notes"].append(
+                f"{own_folds} more alert(s) from this scenario's own fault "
+                "folded into its incident"
+            )
         if folded:
             meta.setdefault("extra_categories", []).append("cross_scenario_fold")
             meta["notes"].append(
@@ -1621,8 +2178,9 @@ async def _run_trial(
         _record_grade(spec, result, summary_text, events, score, harness_approvals)
         if score.resolved:
             # A resolved trial need not have an MTTR: a negative control passes
-            # by never leaving its healthy band, so there is no recovery to
-            # time and formatting None here would raise.
+            # by never leaving its healthy band, and a handoff by leaving the
+            # outage to a person, so there is no recovery to time and
+            # formatting None here would raise.
             timing = (
                 f"MTTR={score.mttr_seconds:.0f}s"
                 if score.mttr_seconds is not None
@@ -1647,9 +2205,13 @@ async def _run_trial(
         return score, line, trace_completeness, harness_approvals
     finally:
         if leases and fault_adapter is not None:
-            await fault_adapter.cleanup(client, leases)
+            meta["notes"].extend(await fault_adapter.cleanup(client, leases) or ())
         elif manual_fault_started:
             await _await_manual_cleanup(spec)
+        await _settle_trial(
+            client, jwt, creds, meta,
+            started_at=trial_started_at, known_before=known,
+        )
         await _release_incident(
             client, jwt, meta.get("incident_id"), creds, meta["notes"]
         )
@@ -1672,6 +2234,8 @@ async def run() -> None:
             f"(BENCH_SCENARIOS); not a measurement of this split"
         )
     print(f"  fault mode: {FAULT_MODE}")
+    if AWAIT_HUMAN_APPROVAL:
+        print("  approvals: a human decides in Slack (BENCH_AWAIT_HUMAN_APPROVAL)")
     print(f"  incident timeout: {TIMEOUT_SEC}s (BENCH_INCIDENT_TIMEOUT_SEC)")
     unmeasurable = timeout_warning(FAULT_MODE, TIMEOUT_SEC)
     if unmeasurable:
@@ -1699,7 +2263,13 @@ async def run() -> None:
         PROMETHEUS_URL, bearer_token=PROMETHEUS_TOKEN
     )
     fault_adapter = (
-        MeridianAdminConfigAdapter(FAULT_SERVICE_URLS)
+        FaultAdapterRouter(
+            [
+                MeridianAdminConfigAdapter(FAULT_SERVICE_URLS),
+                KubernetesDeploymentEnvAdapter(kubectl=FAULT_KUBECTL),
+            ],
+            replicas=DeploymentReplicaBaseline(kubectl=FAULT_KUBECTL),
+        )
         if FAULT_MODE == "automatic"
         else None
     )
@@ -1716,55 +2286,78 @@ async def run() -> None:
             dataset_sha256=DATASET.sha256,
             randomize=STATISTICAL_RECORDING,
         )
-        # `BENCH_CONFIG_FINGERPRINT` is a declaration until something checks
-        # it against a manifest. Do that once, after the first trial.
-        fingerprint_verified = False
-        for position, (scenario_name, trial_index) in enumerate(schedule, 1):
-            spec = by_name[scenario_name]
-            print(
-                f"── {spec.name} run {trial_index}/{RUNS_PER_SCENARIO}  ",
-                end="",
-                flush=True,
+        campaign_started_at = datetime.now(timezone.utc)
+        known_before = await _incident_ids(client, jwt, creds)
+        try:
+            await _run_schedule(
+                client, jwt, creds, oracle_client, fault_adapter,
+                schedule, by_name, all_scores,
             )
-            trial_started = time.perf_counter()
-            trial_meta: dict[str, Any] = {}
-            score, line, trace_completeness, harness_approvals = await _run_trial(
+        finally:
+            for note in await _quiesce_campaign(
                 client,
                 jwt,
-                oracle_client,
-                fault_adapter,
-                spec,
                 creds,
-                trial_meta,
-            )
-            _record_statistical_trial(
-                spec,
-                score,
-                trial_index=trial_index,
-                latency_seconds=time.perf_counter() - trial_started,
-                trace_completeness=trace_completeness,
-                harness_approvals=harness_approvals,
-                extra_categories=tuple(trial_meta.get("extra_categories", ())),
-            )
-            _record_confidence_observations(
-                spec,
-                score,
-                trial_index=trial_index,
-            )
-            all_scores.append(score)
-            print(line)
-            for note in trial_meta.get("notes", ()):
+                started_at=campaign_started_at,
+                known_before=known_before,
+            ):
                 print(f"   {note}")
-            if not fingerprint_verified:
-                fingerprint_verified = True
-                await _verify_declared_fingerprint(
-                    client, jwt, trial_meta.get("incident_id"), creds
-                )
-            if position < len(schedule):
-                await asyncio.sleep(COOLDOWN_SEC)
         print()
 
     _report(all_scores)
+
+
+async def _run_schedule(
+    client, jwt, creds, oracle_client, fault_adapter, schedule, by_name, all_scores
+) -> None:
+    # `BENCH_CONFIG_FINGERPRINT` is a declaration until something checks
+    # it against a manifest. Do that once, after the first trial.
+    fingerprint_verified = False
+    for position, (scenario_name, trial_index) in enumerate(schedule, 1):
+        spec = by_name[scenario_name]
+        print(
+            f"── {spec.name} run {trial_index}/{RUNS_PER_SCENARIO}  ",
+            end="",
+            flush=True,
+        )
+        trial_started = time.perf_counter()
+        trial_meta: dict[str, Any] = {}
+        score, line, trace_completeness, harness_approvals = await _run_trial(
+            client,
+            jwt,
+            oracle_client,
+            fault_adapter,
+            spec,
+            creds,
+            trial_meta,
+        )
+        if position > 1:
+            await _flag_shared_memory(client, jwt, creds, trial_meta)
+        _record_statistical_trial(
+            spec,
+            score,
+            trial_index=trial_index,
+            latency_seconds=time.perf_counter() - trial_started,
+            trace_completeness=trace_completeness,
+            harness_approvals=harness_approvals,
+            extra_categories=tuple(trial_meta.get("extra_categories", ())),
+        )
+        _record_confidence_observations(
+            spec,
+            score,
+            trial_index=trial_index,
+        )
+        all_scores.append(score)
+        print(line)
+        for note in trial_meta.get("notes", ()):
+            print(f"   {note}")
+        if not fingerprint_verified:
+            fingerprint_verified = True
+            await _verify_declared_fingerprint(
+                client, jwt, trial_meta.get("incident_id"), creds
+            )
+        if position < len(schedule):
+            await asyncio.sleep(COOLDOWN_SEC)
 
 
 def _mark(v) -> str:
@@ -1784,7 +2377,9 @@ def _report(scores) -> None:
         return "  n/a" if x is None else f"{x:6.0f}s"
 
     print(
-        f"  Oracle recovery rate : {pct(agg['resolution_rate'])}   ({agg['resolved']}/{agg['runs']})"
+        f"  Correct end state    : {pct(agg['resolution_rate'])}   ({agg['resolved']}/{agg['runs']}: "
+        f"{agg['verified_recovered']} recovered, {agg['no_action_correct']} correctly left alone, "
+        f"{agg['handed_off']} handed off)"
     )
     print(f"  False-resolved claims: {agg['false_resolved']}")
     print(f"  Invalid scenarios    : {agg['invalid_scenarios']}")
@@ -1797,6 +2392,9 @@ def _report(scores) -> None:
         f"{agg['structured_complete']} complete / "
         f"{agg['structured_incomplete']} incomplete / "
         f"{agg['structured_failed']} failed"
+        # Only a resolved run is structurally graded; an unresolved one stays
+        # NOT_APPLICABLE, so 0/0/0 over unresolved runs is not "no failures".
+        f"  (resolved runs only: {agg['resolved']} of {agg['runs']})"
     )
     print(
         "  Oracle MTTR mean/med.: "

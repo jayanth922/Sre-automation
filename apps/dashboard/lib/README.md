@@ -4,12 +4,18 @@ Small, app-wide modules that are not React components.
 
 ## Contents
 
-- [auth-context.tsx](auth-context.tsx) — `AuthProvider`, session restore, JWT handling, and the `api` helper used by protected pages and feature components. Keeps the bearer token aligned between the HTTP-only cookie (for `middleware.ts`) and `localStorage` (for client requests).
-- [utils.ts](utils.ts) — shared helpers (for example Tailwind `cn` class merging).
-
-## How this fits the app
-
-`middleware.ts` only sees cookies; React needs live token state for API calls. The auth context bridges those two. Feature components under `components/apps/dashboard/` typically consume the context rather than parsing tokens themselves.
+- [auth-context.tsx](auth-context.tsx) — `AuthProvider`, `useAuth`, and the
+  `api` client every page uses. The access token lives in memory only; the
+  refresh token is an httpOnly cookie the page cannot read. On load, and on
+  any 401, the client mints a new access token from that cookie (one refresh
+  in flight at a time) and retries; when that fails it signs the user out.
+- [useLiveStream.ts](useLiveStream.ts) — the live incident and insight
+  streams. One WebSocket per stream path is shared by every subscriber,
+  mints a fresh ticket on each connect, and resumes from the last cursor.
+  Compare its `received` counter, not `events.length`, to notice new events;
+  history the server backfills (`replay`) is shown but never counted.
+- [console.ts](console.ts) — API payload types and formatting helpers shared
+  by the routes.
 
 ## Related Docs
 

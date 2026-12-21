@@ -1,115 +1,111 @@
 # Project state
 
 ## Project objective
-Make Sentinel a truthful, tenant-isolated, reproducible and cost-conscious SRE
-agent. Deterministic policy and durable state — not model prose — control
-writes, approvals, status transitions and operator-facing claims.
+Sentinel: an SRE agent built to production quality — one a senior SRE would
+let act on a live cluster. Truthful, tenant-isolated, reproducible, cheap.
+Deterministic policy and durable state, not model prose, control writes,
+approvals, status transitions and operator-facing claims.
 
 ## Current milestone
-1. **Demo rehearsal** (`docs/DEMO.md`, Act 1 `payment_provider_outage`) —
-   key, routing and Slack ready; waiting on the user's launch.
-2. **Calibrated judge for `causal_chain` / `evidence_support`** — free phase.
-Standing rule: batch every open fix, verify offline, then spend.
+**Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
+actions, 2 spend rails, 3 $0 dry run, 4 Act 1 rehearsal (4–8 recovered),
+5 burn-rate paging and 6 CI-built images are done. Open: 7 judge
+calibration, replay evals gating CI.
+Rule: batch fixes, verify offline, then spend.
 
 ## Current architecture and invariants
-- Layout: `src/` (agent, API), `apps/dashboard/`, `services/` (MCP, backend),
-  `evals/benchmarks/`, `infra/`, `examples/meridian/`.
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
-  idempotency and audit boundary. `policy_gate.decide` verdicts cannot be
-  appealed; bans are judged from measured state, never the planner's risk.
-- Severity has two values (439a7e7): reported `measured_severity` vs
-  `policy_severity` (uncalibrated round-up) read by the gate. See DECISIONS.md.
+  idempotency and audit boundary; `policy_gate.decide` verdicts are final.
 - Recovery is the scenario's Prometheus probe, never incident status.
-- **Runbooks are the only fixes (b5f774d, `RUNBOOK_ONLY_REMEDIATION`,
-  default on).** `runbook_authority` passes a plan only if one branch of a
-  reviewed runbook listing the alert names every mutating action's executor
-  tool; otherwise it escalates with `runbook_gap`. No applicable runbook
-  means the model is never asked. `RB-AUTO` pages are drafts.
-- Each Notion runbook's `Alert Name` property must list every alert its body
-  covers (search ranks on properties only).
-- Slack is the action surface; the console observes and configures. A
-  cluster's Settings LLM key overrides `ANTHROPIC_API_KEY` in `.env`.
-- A cluster with dynamic routing on has no static model (e75cb39):
-  `resolve_llm` ignores a stored one, create/update clear it, the console
-  hides the picker. Tiers: protected `model_router._ANTHROPIC_TIER_DEFAULTS`
-  (haiku-4-5 / sonnet-5 / opus-5).
-- Any new artifact field needs a round-trip test through the real producer
-  and consumer.
+- **Runbooks are the only fixes** (`RUNBOOK_ONLY_REMEDIATION`), else `runbook_gap`.
+- **Every write is bound** in the approval hash (`rollback_binding.py`,
+  `write_preconditions.py`): rollback to two template hashes, template
+  writes to the live template, scale to replicas, pod recreation to its UID.
+  Unbound → BLOCKED; drift → `state_drift`. `executor.write_target` alone
+  picks the deployment: the one the plan names.
+- An alert clearing after an applied write is verification evidence
+  (`alert_resolution.py`).
+- **Spend rails** (`spend_guard.py`): reserve the worst case against Redis
+  ledgers ($3 incident, $20 day); Redis down → refuse. Kill switch:
+  `uv run python -m sre_agent.spend_guard halt --reason R|resume|status`.
+- **Models/prices** (`model_catalog.py`, `model_prices.py`): retired id →
+  successor; cost is usage as billed.
+- Both approval surfaces resume through `resume_remediation_config` and
+  `record_resumed_run`. Manifests record prices and image digests.
+- `infra/observability/` is generated from `self_slis.py` (`--check` in CI).
+- **Releases** (`docs/operations/releases.md`): only CI-built images by
+  attested digest (`deploy_release.sh`); boot restarts the recorded release.
+- New artifact fields need a round-trip test.
 
 ## Completed or verified work
-- v2 benchmark (22 scenarios, oracles, structured grading, paired stats,
-  release gate); two paid campaigns, both NOT_DEMONSTRATED. Do not quote
-  #70's MTTR.
-- PR #57 (merged): calibration review-set builder, transcript store, judge
-  design (`evals/benchmarks/graders/CALIBRATION_DESIGN.md`), demo script,
-  runbook-only remediation. Live Notion runbooks match
-  `examples/meridian/runbooks/`.
-- Review set rebuilt 2026-10-16 (`reports/judge-calibration/`, 25 cases, 143
-  transcripts incl. 29 K8s prescans). Never label `superseded-2026-10-01/`.
-- Locator 11 PASS / 0 FAIL / 14 UNCHECKABLE; 96 perturbed copies;
-  `judge_view` leak-free (`CALIBRATION_DESIGN.md` §2–4).
-- PR #58 (merged, 7483411): no static model when routed; migration
-  `b8c9d0e1f2a3` cleared `kind-meridian`'s model; live picks checked.
-- PR #59 (merged, 8c997ed): `nl_query` routes; an AST test keeps LLM
-  construction in the router modules. `.env` has no `ANTHROPIC_MODEL`.
-- meridian-shop master `7bcfb45`: the Codespace's 3 commits, rebased onto
-  `cefa745` and pushed 2026-10-17.
+- Stack pushed: `spend-rails` → `frontend-audit` → `dry-run` →
+  `burn-rate-paging` → `ci-images` → `action-preconditions` (PR #62, now
+  → `master`, ready for review). PR #61 closed as superseded.
+- Jira removed (`2e4c8ce`, migration `d0e1f2a3b4c5`); Slack only.
+- Rehearsals 4–8 all VERIFIED_RECOVERED with comparable manifests; 8
+  (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
+- **Earlier v3 dev trials:** `inventory_slow_queries`,
+  `checkout_db_connection_errors` and `payment_slow_charges_cascade` recovered.
+- **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
+  pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
+  - 2026-12-21 batch on `3e216fc`, $7.12: `inventory_slow_queries` $1.90,
+    `checkout_db_connection_errors` $1.51, `payment_slow_charges_cascade`
+    $1.21, `checkout_bad_config_deploy` $0.96 (all VERIFIED_RECOVERED, MTTR
+    678–1174 s); `payment_outage_with_checkout_telemetry_gap` $0.98
+    HANDOFF_REQUIRED. Three cascade siblings were cancelled at teardown ($0.56).
+  - `inventory_404_traffic_surge` (`3e216fc`) $1.67 and
+    `checkout_errors_and_latency` (`0d85c3d`) $1.84 passed earlier.
+  - `checkout_leak_with_inventory_noise` is blocked (meridian-shop limit).
+  - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
+  whenever work pauses). It runs `3e216fc`, spend halted, **learning off**
+  (`SENTINEL_ABLATION_ARM=full`). Wake: run `codespace_boot.sh` twice.
+  `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
-- **Rehearsal**: `.env` key works (user keeps it); Slack bot `meridian` is
-  valid and in `C0C0KA474LC` (`#all-meridian`).
-- **No run can grade better than `INCOMPLETE`**:
-  `structured_grading._semantic_criterion` is a shape check with no judge.
+- With learning on, every run teaches the agent (`RB-AUTO-*` page, skill,
+  memory, indexed runbook): back up and clear, with approval, after each run
+  (main checkout `reports/learned-backup-*`). None are live.
+- Judge calibration: **no human labellers, so the two-person gate stays
+  unmet** (DECISIONS.md, 2026-12-20). `claude-haiku-5-5` run once, 67 of 67
+  answered, $0.91: finds planted wrong numbers (8/8),
+  invented references (11/11), swaps (9/11) and overstatements (8/10), but
+  failed all 12 real causal chains and is unstable. Use it on single evidence
+  entries only; it opens no gate. Data: main checkout
+  `reports/judge-calibration-20261220-12cases/`.
+- Not fixed: the demo app logs its injected fault (`chaos=true`, "Config
+  updated"); the bench posts an alert before the rule's hold has passed; a
+  failed run can overwrite a verified `RB-AUTO-<class>-<service>` page; the
+  frozen holdout's provider outage still scores UNRESOLVED. A leak with no
+  failed requests always measures SEV4 (severity rule unchanged: owner's call).
 
 ## Relevant files
-- `src/sre_agent/{runbook_authority,graph_builder,approval_flow,policy_gate,
-  mutation_gateway}.py`, `docs/DEMO.md`.
-- `evals/benchmarks/{sre_bench,calibration_cases,transcript_store,
-  evidence_locator,perturbations,judge_view}.py`.
-- `infra/local/docker-compose.yaml` (project `platform`).
-- Meridian repo `/workspaces/meridian-shop-deploy` (local master keeps the
-  3 commits' pre-rebase SHAs).
+- Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
+- Cost: `src/sre_agent/{spend_guard,model_accounting,model_prices}.py`.
+- Close/approval: `src/sre_agent/approval_flow.py`, `api/v1/mission_control.py`.
+- Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
+- Calibration: `evals/benchmarks/{calibration_cases,label_sheet,grader_calibration}.py`.
+- Delivery: `scripts/deploy/{release.py,deploy_release.sh}`.
 
 ## Verification commands and latest results
-- Work happens on Codespace `cuddly-winner-659v67gv695hrxjw`; after a restart
-  run `scripts/dev/codespace_boot.sh`. It has no git credentials: push via a
-  git bundle from the Mac. Its `/workspaces/Sre-automation` checkout has
-  files copied in (sha256-checked) from e75cb39, PR #59 and the watcher
-  change. Eval modules run
-  from `/home/vscode/judge-run/evals`. Container Python is `uv run python`.
-- `.venv/bin/python -m pytest -p no:cacheprovider -q` → 2721 passed,
-  6 skipped (2026-10-17, PR #59); release gate `NOT_REQUIRED`; dashboard
-  `tsc --noEmit` 0 errors. API and worker rebuilt ≈20:00Z.
-- Rebuild: `docker compose -p platform -f infra/local/docker-compose.yaml
-  build temporal-worker sre-agent-api dashboard`, then `up -d --no-build
-  --no-deps --force-recreate` the same three. The API runs `alembic upgrade
-  head` on start. API health: `/ping` on 8080.
-- Single trial: the `docs/DEMO.md` command (timeout 2700s; 300s is below
-  the recovery floor), secrets from `/home/vscode/bench.env`. SIGINT does not
-  stop a trial early.
-- Edge MCP: `docker compose -p edge_mcp_servers` from `services/edge_mcp_servers`.
+- Full suite: 3638 passed, 6 skipped (`uv sync
+  --frozen --python 3.12 --extra dev --extra temporal --extra anthropic`).
+- `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
+- Dashboard `tsc --noEmit` and eslint pass.
+- CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- Budget: no paid run without explicit approval; price every run first.
-  ≈$11.60 spent through Run 9. Calibration campaign (~$40+) not authorized.
-- FAST (haiku-4-5) is untested in a paid run. `sonnet-4-5` (ladder only)
-  retires 2026-11-30; haiku-4-5 may be deprecated any time (`haiku-5-5`).
-- 3 of 22 scenarios need deploy/rollback evidence no injection creates.
-- Never stage `.agents/`, `.env.*` backups or `dashboard/`; never `git add -A`.
-  Leave meridian's staged `checkout-service/app.py`, `.last_deployed_sha` and
-  `.local-baseline-restore.md` alone. Wait ≥5 min after cluster changes
-  before injecting.
-- `watch_meridian_deploy.sh` is opt-in (`MERIDIAN_WATCHER_ENABLED=1`): it
-  `reset --hard`s to GitHub master, which still has `4ed89b2`/`7a6e223`
-  (checkout ~84% 5xx), wiping the healthy-checkout restore.
-- kube-state-metrics' ClusterRole can list/watch secrets (faithful to live).
+- No paid run without pricing and approval. ≈$53.81 spent; 2026-12-21 used $8.79 of $20.
+- Gap: the ApprovalRequest row has no harness marker (trial says
+  `harness_approved`).
+- Refresh model catalog and prices by 2027-01-17.
+- Accepted by the owner: the Anthropic key was pasted in chat and stays.
+- Meridian master's checkout is broken; baseline reverts `4ed89b2`, `7a6e223`.
+- Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-1. User launches Act 1 (~$1.00–1.50, stop at $2). Leave
-   `BENCH_AUTO_APPROVE` unset to rehearse the Slack approval click.
-2. On the user's "push", commit the watcher opt-in change and open its PR.
-3. User: hand-label the 25 rebuilt cases (two blind passes ≥48h apart),
-   adjudicate, freeze.
-4. Free, in a fresh session: judge harness + `CALIBRATION_DESIGN.md` §5
-   metrics on the judge views (locator FAIL decides evidence_support;
-   over-budget views abstain), verified on a stub judge. Then price a pass.
+Publish-ready (2026-12-21): results in `docs/ai/AI_RESULTS.md` and README;
+history scanned, no secrets. Owner's steps: merge PR #62 into `master`
+(theirs; the release gate blocks by design: ≥80 paired trials), delete the
+Codespace when done. Optional paid: repeat dev
+batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.

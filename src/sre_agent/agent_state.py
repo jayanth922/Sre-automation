@@ -18,6 +18,10 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
+# The `kind` of a recorded tool failure whose call never reached the tool: our
+# own policy refused it, or its arguments did not validate. The tool may be fine.
+CALL_NOT_RUN = "call_not_run"
+
 
 # A tool-call array the model wrote out in the XML parameter form instead of
 # JSON: `<parameter name="0">first</parameter><parameter name="1">{...}` — the
@@ -152,6 +156,11 @@ class InvestigationFindings(BaseModel):
 # tests/test_structured_grading.py asserts every shipped scenario's
 # taxonomy.fault_mode appears here, so a new scenario cannot introduce a mode
 # the diagnosing agent is never offered.
+#
+# One condition gets one label. Two names for the same condition are a coin
+# toss for the agent and a wrong answer half the time, so a synonym a scenario
+# file already uses is merged by the grader (`FAULT_MODE_SYNONYMS` in
+# structured_grading.py) and is not offered here.
 FAULT_MODES: tuple[str, ...] = (
     "bad_deploy",
     "charge_failure",
@@ -159,7 +168,6 @@ FAULT_MODES: tuple[str, ...] = (
     "concurrent_benign_signal",
     "db_connectivity",
     "exporter_down_beside_real_fault",
-    "exporter_down_on_the_caller",
     "exporter_down_without_fault",
     "latency",
     "latency_cascade",
@@ -171,6 +179,29 @@ FAULT_MODES: tuple[str, ...] = (
     "slow_query",
     "sub_threshold",
     "traffic_shift",
+)
+
+# Some labels overlap: a provider outage beside a service whose metrics stopped
+# fits both `provider_outage` and `exporter_down_beside_real_fault`. Without a
+# rule the same diagnosis got one label on one run and the other on the next
+# (2026-12-20, incidents 77219d10 and 0e784c94), the second while saying in so
+# many words that the first one's shape fitted. The rule picks between labels
+# in general; it says nothing about which one any incident should get.
+FAULT_MODE_CHOICE_RULE = (
+    "When more than one label fits, use the one that covers every condition "
+    "the evidence shows at once (two faults together, a fault that spread to "
+    "another service, a fault beside missing metrics or beside a harmless "
+    "signal) over one that names only the main fault. The hypothesis still "
+    "names the main fault in words"
+)
+
+# "Implicated by the evidence" let a diagnosis that blamed the caller in words
+# name the alerting service in this field (2026-12-20, incident fae9a83b).
+AFFECTED_SERVICE_RULE = (
+    "Name the service the cause is in, which is not always the one that "
+    "alerted: it may be a failing dependency, or the caller behind an abnormal "
+    "request volume. Name another service only when a reading places the cause "
+    "there; otherwise name the alerting one and list the source as an unknown"
 )
 
 
@@ -209,13 +240,15 @@ class ReflectorAnalysis(BaseModel):
         ..., description="Primary hypothesis explaining the incident"
     )
     affected_service: Optional[str] = Field(
-        None, description="Exact service identifier implicated by the evidence"
+        None,
+        description="Exact service identifier. " + AFFECTED_SERVICE_RULE + ".",
     )
     fault_mode: Optional[str] = Field(
         None,
         description=(
             "Failure mode implicated by the evidence. Use exactly one of these "
-            "values, verbatim: " + ", ".join(FAULT_MODES) + ". Leave null when "
+            "values, verbatim: " + ", ".join(FAULT_MODES) + ". "
+            + FAULT_MODE_CHOICE_RULE + ". Leave null when "
             "the evidence fits none of them -- never invent a new label."
         ),
     )
@@ -239,8 +272,21 @@ class ReflectorAnalysis(BaseModel):
     confidence: float = Field(
         ge=0.0, le=1.0, description="Confidence level in the hypothesis (0.0-1.0)"
     )
+    decisive_unknowns: List[str] = Field(
+        default_factory=list,
+        description=(
+            "The unknowns, copied from `unknowns`, whose answer could change "
+            "which remediation is chosen, its target, or whether it is safe to "
+            "run, AND that a tool of a recommended agent can read. Another "
+            "round runs only for these; empty when there is no such unknown."
+        ),
+    )
     requires_deeper_investigation: bool = Field(
-        False, description="Whether deeper investigation is needed"
+        False,
+        description=(
+            "Whether another investigation round is needed: true only with "
+            "at least one decisive unknown"
+        ),
     )
     recommended_agents: List[str] = Field(
         default_factory=list,
@@ -253,6 +299,7 @@ class ReflectorAnalysis(BaseModel):
         "causal_chain",
         "evidence",
         "unknowns",
+        "decisive_unknowns",
         "recommended_agents",
         mode="before",
     )(_decode_json_container)

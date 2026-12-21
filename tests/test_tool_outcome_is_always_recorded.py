@@ -259,13 +259,14 @@ def test_the_handler_still_re_raises_a_genuine_bug():
 
 
 def _batch_graph(first_exc):
-    """One node, two tool calls, exactly the shape `create_react_agent`
-    builds — a bare ToolNode has no langgraph runtime and cannot be invoked
-    on its own."""
-    from langchain_core.messages import AIMessage
+    """A specialist, built as production builds it, whose model asks for two
+    tool calls in one batch and then answers. The tool node runs a batch in
+    parallel, so what one call raises decides whether the other finishes."""
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage, HumanMessage
     from langchain_core.tools import StructuredTool
-    from langgraph.graph import END, START, MessagesState, StateGraph
-    from langgraph.prebuilt import ToolNode
+
+    from sre_agent import agent_nodes
 
     finished = []
 
@@ -277,26 +278,35 @@ def _batch_graph(first_exc):
         finished.append("list_pods")
         return json.dumps({"count": 3})
 
-    node = ToolNode(
-        [
-            StructuredTool.from_function(coroutine=bad_tool, name="bad_tool", description="x"),
-            StructuredTool.from_function(coroutine=list_pods, name="list_pods", description="y"),
-        ],
-        handle_tool_errors=handle_tool_execution_error,
-    )
-    builder = StateGraph(MessagesState)
-    builder.add_node("tools", node)
-    builder.add_edge(START, "tools")
-    builder.add_edge("tools", END)
+    class _Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
 
-    call = AIMessage(
-        content="",
-        tool_calls=[
-            {"name": "bad_tool", "args": {}, "id": "call_bad"},
-            {"name": "list_pods", "args": {}, "id": "call_pods"},
-        ],
+    model = _Model(
+        messages=iter(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "bad_tool", "args": {}, "id": "call_bad"},
+                        {"name": "list_pods", "args": {}, "id": "call_pods"},
+                    ],
+                ),
+                AIMessage(content="three pods are running"),
+            ]
+        )
     )
-    return builder.compile(), call, finished
+    with patch.object(agent_nodes, "_create_llm", return_value=model):
+        node = agent_nodes.BaseAgentNode(
+            name="kubernetes",
+            description="k8s",
+            tools=[
+                StructuredTool.from_function(coroutine=bad_tool, name="bad_tool", description="x"),
+                StructuredTool.from_function(coroutine=list_pods, name="list_pods", description="y"),
+            ],
+            llm_provider="openai",
+        )
+    return node.agent, HumanMessage("how many pods are running?"), finished
 
 
 @pytest.mark.parametrize(
@@ -311,9 +321,9 @@ def test_a_refusal_leaves_the_sibling_read_alone(exc):
     """This is the defect, not a detail of it: the refusal text tells the
     agent to diagnose with read-only tools, and before this it killed the
     read-only tools it was telling the agent to use."""
-    app, call, finished = _batch_graph(exc)
+    app, question, finished = _batch_graph(exc)
 
-    out = asyncio.run(app.ainvoke({"messages": [call]}))
+    out = asyncio.run(app.ainvoke({"messages": [question]}))
 
     assert finished == ["list_pods"], "the sibling call was cancelled"
     statuses = {
@@ -329,10 +339,10 @@ def test_an_unexpected_exception_still_stops_the_node():
     """Documented on purpose. A bug should be loud, and the sibling's own
     audit row now records CANCELLED rather than claiming to still be
     running."""
-    app, call, finished = _batch_graph(RuntimeError("a genuine bug"))
+    app, question, finished = _batch_graph(RuntimeError("a genuine bug"))
 
     with pytest.raises(RuntimeError):
-        asyncio.run(app.ainvoke({"messages": [call]}))
+        asyncio.run(app.ainvoke({"messages": [question]}))
 
     assert finished == []
 

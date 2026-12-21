@@ -2,7 +2,7 @@
 """Unit tests for context budgeting and compaction.
 
 Two behaviors are covered: the pre-run LLM summarizer (`compact`) and the
-per-iteration deterministic fitter (`fit_to_budget` / `make_pre_model_hook`).
+per-iteration deterministic fitter (`fit_to_budget` / `make_model_input_fitter`).
 
 The module is loaded by file path on purpose — it must stay free of package
 relative imports so budgeting never drags the agent runtime into a test that
@@ -23,20 +23,23 @@ sys.modules[_spec.name] = cc
 _spec.loader.exec_module(cc)
 
 _OVERHEAD = cc._PER_MESSAGE_OVERHEAD_TOKENS
+_DEAREST_TOKENIZER_RATIO = cc.dearest_tokenizer_ratio
 
 
 @pytest.fixture(autouse=True)
 def _deterministic_counting(monkeypatch):
-    """Pin counting to the character heuristic with no safety inflation.
+    """Pin counting to the character heuristic with no inflation.
 
     Token counts are otherwise tokenizer- and version-dependent, which makes
-    exact assertions meaningless. The tokenizer path gets its own tests below.
+    exact assertions meaningless. The tokenizer path and both ratios get their
+    own tests below.
     """
     for key in list(sys.modules["os"].environ):
         if key.startswith("CONTEXT_"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CONTEXT_TOKENIZER", "heuristic")
     monkeypatch.setenv("CONTEXT_TOKEN_SAFETY_RATIO", "1.0")
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", lambda: 1.0)
     cc.reset_tokenizer_cache()
     yield
     cc.reset_tokenizer_cache()
@@ -113,6 +116,35 @@ def test_count_tokens_applies_a_safety_ratio():
         assert cc.count_tokens("a" * 40) == 20
     finally:
         os.environ["CONTEXT_TOKEN_SAFETY_RATIO"] = "1.0"
+
+
+def test_counts_budget_for_the_dearest_tokenizer_a_run_can_reach(monkeypatch):
+    """The router picks the model after the budget is drawn, so the budget
+    assumes the model that spends the most tokens on the same text."""
+    from sre_agent import model_catalog
+
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", _DEAREST_TOKENIZER_RATIO)
+    ratio = cc.dearest_tokenizer_ratio()
+
+    reachable = [*model_catalog.ROUTED_MODELS.values(), "claude-fable-5-1"]
+    assert ratio == max(model_catalog.input_token_ratio(m) for m in reachable) == 1.35
+    assert cc.count_tokens("a" * 400) == 135
+    assert cc.count_tokens("a" * 400, tokenizer_ratio=1.0) == 100  # cl100k units
+
+
+def test_a_history_that_fits_the_old_tokenizer_but_not_the_new_one_is_trimmed(monkeypatch):
+    """Sonnet 5 spends ~1.35x what cl100k_base counts. Budgeting in cl100k
+    units would send this history whole and overfill the window."""
+    monkeypatch.setattr(cc, "dearest_tokenizer_ratio", _DEAREST_TOKENIZER_RATIO)
+    history = [_msg("system", "s" * 40)] + [
+        _msg("tool" if i % 2 else "ai", "x" * 4000) for i in range(6)
+    ]
+    budget = cc.messages_tokens(history, tokenizer_ratio=1.0) + 50
+
+    fitted, report = cc.fit_to_budget(history, budget)
+
+    assert report.before_tokens > budget and report.changed
+    assert cc.messages_tokens(fitted) <= budget
 
 
 def test_tokenizer_resolution_is_attempted_only_once(monkeypatch):
@@ -436,7 +468,7 @@ def test_the_cap_never_falls_below_the_shrink_floor(monkeypatch):
 def test_capping_does_not_mutate_graph_state():
     """The whole reason the cap lives here and not in the tool wrapper.
 
-    `fit_to_budget` rewrites `llm_input_messages` only. The graph's own
+    `fit_to_budget` rewrites only the model request. The graph's own
     message list — and the evidence artifact built from it — must keep the
     full payload, or capping would silently destroy the audit record.
     """
@@ -455,50 +487,39 @@ def test_the_cap_is_reported_for_observability():
     assert report.as_dict()["capped_results"] == 3
 
 
-# ── The pre-model hook ──────────────────────────────────────────────────────
+# ── The model-input fitter ──────────────────────────────────────────────────
 
 
-def test_pre_model_hook_rewrites_only_the_model_input():
-    """`llm_input_messages` leaves graph state alone.
+def test_the_fitter_rewrites_only_the_model_input():
+    """It returns a new list and leaves the one it was handed alone.
 
     That is the whole reason this is safe: `tool_failures` detection and the
     stored evidence artifact keep reading the untouched full transcript.
     """
-    state = {"messages": [_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)]}
-    hook = cc.make_pre_model_hook(budget_tokens=500)
-    out = hook(state)
+    messages = [_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)]
+    fitted = cc.make_model_input_fitter(budget_tokens=500)(messages)
 
-    assert set(out) == {"llm_input_messages"}
-    assert "messages" not in out
-    assert state["messages"][2]["content"] == "A" * 40000
-    assert len(cc._content(out["llm_input_messages"][2])) < 40000
+    assert messages[2]["content"] == "A" * 40000
+    assert len(cc._content(fitted[2])) < 40000
 
 
-def test_pre_model_hook_reports_only_when_it_changed_something():
+def test_the_fitter_reports_only_when_it_changed_something():
     seen = []
-    hook = cc.make_pre_model_hook(budget_tokens=100000, on_report=seen.append)
-    hook({"messages": [_msg("user", "hi")]})
+    fit = cc.make_model_input_fitter(budget_tokens=100000, on_report=seen.append)
+    fit([_msg("user", "hi")])
     assert seen == []
 
-    hook = cc.make_pre_model_hook(budget_tokens=200, on_report=seen.append)
-    hook({"messages": [_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)]})
+    fit = cc.make_model_input_fitter(budget_tokens=200, on_report=seen.append)
+    fit([_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)])
     assert len(seen) == 1 and seen[0].truncated_results >= 1
 
 
 def test_capture_records_every_model_call_not_only_changed_calls():
     """A zero-change call is required to calculate engagement rate honestly."""
-    hook = cc.make_pre_model_hook(budget_tokens=500)
+    fit = cc.make_model_input_fitter(budget_tokens=500)
     with cc.capture_fit_reports() as reports:
-        hook({"messages": [_msg("user", "short")]})
-        hook(
-            {
-                "messages": [
-                    _msg("system", "p"),
-                    _ai_call("t1"),
-                    _tool_result("t1", "A" * 40000),
-                ]
-            }
-        )
+        fit([_msg("user", "short")])
+        fit([_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)])
 
     assert len(reports) == 2
     summary = cc.summarize_fit_reports(reports)
@@ -516,12 +537,12 @@ def test_capture_records_every_model_call_not_only_changed_calls():
 
 
 def test_fit_report_capture_is_scoped_and_mergeable():
-    hook = cc.make_pre_model_hook(budget_tokens=100000)
+    fit = cc.make_model_input_fitter(budget_tokens=100000)
     with cc.capture_fit_reports() as first:
-        hook({"messages": [_msg("user", "one")]})
+        fit([_msg("user", "one")])
     with cc.capture_fit_reports() as second:
-        hook({"messages": [_msg("user", "two")]})
-        hook({"messages": [_msg("user", "three")]})
+        fit([_msg("user", "two")])
+        fit([_msg("user", "three")])
 
     merged = cc.merge_fit_summaries(
         cc.summarize_fit_reports(first), cc.summarize_fit_reports(second)
@@ -533,35 +554,26 @@ def test_fit_report_capture_is_scoped_and_mergeable():
     assert merged["budget_tokens"] == [100000]
 
     # The collector was reset when the context manager exited.
-    hook({"messages": [_msg("user", "outside")]})
+    fit([_msg("user", "outside")])
     assert len(second) == 2
 
 
-def test_pre_model_hook_survives_a_budgeting_failure(monkeypatch):
+def test_the_fitter_survives_a_budgeting_failure(monkeypatch):
     """A crash in the budgeter must not take down an otherwise healthy run."""
     monkeypatch.setattr(cc, "fit_to_budget", lambda *a, **k: 1 / 0)
     messages = [_msg("user", "hi")]
-    out = cc.make_pre_model_hook(budget_tokens=10)({"messages": messages})
-    assert out["llm_input_messages"] == messages
-
-
-def test_pre_model_hook_accepts_an_object_state():
-    class _State:
-        messages = [_msg("user", "hi")]
-
-    out = cc.make_pre_model_hook(budget_tokens=100000)(_State())
-    assert out["llm_input_messages"] == _State.messages
+    assert cc.make_model_input_fitter(budget_tokens=10)(messages) == messages
 
 
 def test_prepare_for_model_runs_after_fitting():
     """The only caller tags an Anthropic cache breakpoint. Placed before
     trimming, the marker could be the thing that gets trimmed away."""
     seen = []
-    hook = cc.make_pre_model_hook(
+    fit = cc.make_model_input_fitter(
         budget_tokens=500,
         prepare_for_model=lambda messages: seen.append(messages) or messages,
     )
-    hook({"messages": [_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)]})
+    fit([_msg("system", "p"), _ai_call("t1"), _tool_result("t1", "A" * 40000)])
 
     assert len(seen) == 1
     # It saw the budgeted list, not the 40k original.
@@ -569,13 +581,12 @@ def test_prepare_for_model_runs_after_fitting():
 
 
 def test_prepare_for_model_output_is_what_the_model_is_shown():
-    hook = cc.make_pre_model_hook(
+    fit = cc.make_model_input_fitter(
         budget_tokens=100000,
         prepare_for_model=lambda messages: [*messages, _msg("user", "appended")],
     )
-    out = hook({"messages": [_msg("user", "hi")]})
 
-    assert cc._content(out["llm_input_messages"][-1]) == "appended"
+    assert cc._content(fit([_msg("user", "hi")])[-1]) == "appended"
 
 
 def test_prepare_for_model_failure_does_not_break_the_loop():
@@ -584,22 +595,19 @@ def test_prepare_for_model_failure_does_not_break_the_loop():
         raise RuntimeError("tagging blew up")
 
     messages = [_msg("user", "hi")]
-    out = cc.make_pre_model_hook(budget_tokens=100000, prepare_for_model=_boom)(
-        {"messages": messages}
-    )
+    fit = cc.make_model_input_fitter(budget_tokens=100000, prepare_for_model=_boom)
 
-    assert out["llm_input_messages"] == messages
+    assert fit(messages) == messages
 
 
 def test_prepare_for_model_still_runs_when_budgeting_failed(monkeypatch):
     monkeypatch.setattr(cc, "fit_to_budget", lambda *a, **k: 1 / 0)
-    hook = cc.make_pre_model_hook(
+    fit = cc.make_model_input_fitter(
         budget_tokens=10,
         prepare_for_model=lambda messages: [*messages, _msg("user", "tagged")],
     )
-    out = hook({"messages": [_msg("user", "hi")]})
 
-    assert cc._content(out["llm_input_messages"][-1]) == "tagged"
+    assert cc._content(fit([_msg("user", "hi")])[-1]) == "tagged"
 
 
 # ── Pre-run compaction (unchanged behavior) ─────────────────────────────────

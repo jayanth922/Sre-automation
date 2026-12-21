@@ -45,6 +45,7 @@ from .incident_status import (
 )
 from .execution_context import ExecutionContext, require_execution_context
 from .runtime_cache import AgentRuntimeCache, RuntimeBundle
+from .spend_guard import SpendRefused, take_refusal as take_spend_refusal
 from .ws_auth import event_visible_to_org, org_id_matches, validate_ws_ticket
 from sre_agent.api.v1.auth_deps import require_internal_token
 from sqlalchemy import func, select
@@ -201,6 +202,11 @@ async def _stream(
         logger.warning("live replay failed for %s: %s", channel, replay_err)
         replayed = []
 
+    # Without a cursor the client is a fresh page that has just fetched the
+    # current state, so the replay is history, not news: mark it, and the
+    # console shows it without announcing or refetching for it. After a
+    # cursor, the replay is what this client missed and goes out unmarked.
+    backfill = cursor is None
     last_cursor = cursor
     for event in replayed:
         if org_id is not None:
@@ -209,7 +215,7 @@ async def _stream(
                 continue
         if event_filter is not None and not await event_filter(event):
             continue
-        await websocket.send_json(event)
+        await websocket.send_json({**event, "replay": True} if backfill else event)
         last_cursor = event.get("cursor") or last_cursor
 
     sub = bus.subscribe(channel)
@@ -333,10 +339,6 @@ app.include_router(services_router.router, prefix="/api/v1")
 # Runbooks Router (markdown corpus catalog)
 from sre_agent.api.v1 import runbooks as runbooks_router
 app.include_router(runbooks_router.router, prefix="/api/v1")
-
-# Jira Tickets Router (manual create/link/status for an incident's ticket)
-from sre_agent.api.v1 import tickets as jira_tickets_router
-app.include_router(jira_tickets_router.router, prefix="/api/v1")
 
 # Recommendations Router
 from sre_agent.api.v1 import recommendations as recommendations_router
@@ -1249,14 +1251,40 @@ def _investigation_trigger(job_row: Any) -> str:
     return str(payload.get("triggered_by") or "durable_queue")
 
 
+def _raise_if_spend_refused(*, root_trace_id: Any, incident_id: Any) -> None:
+    """End the run if any of its model calls was refused by the spend rails.
+
+    Called between graph steps. A node that catches every exception also
+    catches a spend refusal and carries on as if the model had answered
+    badly; the refusal still ends the run, before the next node can spend or
+    act on a half-finished diagnosis.
+    """
+    refusal = take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
+    if refusal is not None:
+        raise refusal
+
+
+def _spend_refusal_behind(
+    error: BaseException, *, root_trace_id: Any, incident_id: Any
+) -> Optional[SpendRefused]:
+    """The spend refusal that ended this run, if one did.
+
+    It arrives as itself or, when a node caught it, as whatever that node
+    raised next; either way the refusal is the cause.
+    """
+    recorded = take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
+    return error if isinstance(error, SpendRefused) else recorded
+
+
 async def record_investigation_job_failure(
-    db: Any, job_id: uuid.UUID, error_detail: str
+    db: Any, job_id: uuid.UUID, error_detail: str, *, retryable: bool = True
 ) -> bool:
     """Record a dead investigation on its job row. Returns: is this terminal?
 
     Terminal means the on-call has to be told in Slack. A job `fail_job()`
     returned to PENDING gets another attempt and says nothing yet; a
-    dead-lettered or hard-failed one is the end of the line.
+    dead-lettered or hard-failed one is the end of the line. ``retryable=False``
+    (a spend refusal) makes it the end of the line at once.
 
     Two ways to bypass the retry machinery have been found here, both of which
     hard-wrote FAILED over a row the queue had already decided to retry:
@@ -1273,6 +1301,7 @@ async def record_investigation_job_failure(
        another attempt. So the write is conditional on the row still being
        RUNNING, and if it is not, the row's own status decides what is said.
     """
+    from . import self_slis
     from .job_store import DurableJobError, fail_job
 
     job_row = await db.get(models.Job, job_id)
@@ -1281,7 +1310,11 @@ async def record_investigation_job_failure(
     if job_row is not None and job_row.lease_owner:
         try:
             failed_job = await fail_job(
-                db, job_id, worker_id=job_row.lease_owner, error=error_detail
+                db,
+                job_id,
+                worker_id=job_row.lease_owner,
+                error=error_detail,
+                retryable=retryable,
             )
         except DurableJobError as fail_job_error:
             logger.warning(
@@ -1306,6 +1339,7 @@ async def record_investigation_job_failure(
     )
     await db.commit()
     if update_result.rowcount:
+        self_slis.investigation_finished(JobStatus.FAILED)
         return True
 
     if job_row is not None:
@@ -1390,6 +1424,32 @@ async def record_investigation_job_success(
     return bool(written.rowcount)
 
 
+async def report_investigation_success(db: Any, job_id: uuid.UUID, status: Any) -> None:
+    """Count a committed COMPLETED or DEGRADED row, timed from its enqueue.
+
+    Both timestamps are read back from the row, so the SLI times exactly what
+    the job history shows. Never raises: the diagnosis is already delivered.
+    """
+    from . import self_slis
+
+    try:
+        row = (
+            await db.execute(
+                select(models.Job.created_at, models.Job.completed_at).where(
+                    models.Job.id == job_id
+                )
+            )
+        ).first()
+    except Exception:  # noqa: BLE001 - timing is lost, the outcome is not
+        logger.warning("Could not read job %s back to time it", job_id, exc_info=True)
+        row = None
+    self_slis.investigation_finished(
+        status,
+        enqueued_at=row.created_at if row is not None else None,
+        finished_at=row.completed_at if row is not None else None,
+    )
+
+
 async def _run_graph_impl(
     incident_id: uuid.UUID,
     cluster_id: uuid.UUID,
@@ -1429,7 +1489,7 @@ async def _run_graph_impl(
     # event nobody reads would be the same silence this guard exists to stop.
     # Only `_AUTOMATIC_INVESTIGATION_TRIGGERS` are refused.
     #
-    # Placed above the war-room, Jira and lifecycle publishes on purpose: a
+    # Placed above the war-room and lifecycle publishes on purpose: a
     # run that will not happen should not announce itself first.
     async with database.AsyncSessionLocal() as db:
         existing_incident = await db.get(models.Incident, incident_id)
@@ -1504,16 +1564,6 @@ async def _run_graph_impl(
     except Exception as war_err:
         logger.debug(f"war-room start skipped: {war_err}")
 
-    # Open a Jira issue for this incident (no-op unless the owning cluster
-    # has Jira configured). Fire-and-forget; never blocks the investigation.
-    try:
-        from sre_agent.integrations.jira import maybe_create_jira_issue
-        asyncio.create_task(
-            maybe_create_jira_issue(session_id, str(cluster_id), alert_name, alert_name, alert_severity)
-        )
-    except Exception as jira_err:
-        logger.debug(f"jira start skipped: {jira_err}")
-
     # Durable lifecycle publish so multi-replica dashboards/Slack resume from
     # the shared bus rather than process-local memory.
     org_id_for_bus: Optional[str] = None
@@ -1573,6 +1623,7 @@ async def _run_graph_impl(
     runtime = None
     root_trace_id = None
     api_key_token = None
+    anchor_model_token = None
     # Keep a safe empty value for startup failures that happen before the
     # graph state is built. Once specialists run, this becomes the source of
     # their durable context-fitting telemetry on both success and failure.
@@ -1585,8 +1636,11 @@ async def _run_graph_impl(
         # can pass it straight to LiteLLM. Task-local via contextvars (never
         # placed into AgentState/metadata, which the checkpointer persists to
         # Postgres/Redis) and reset in the finally below.
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         api_key_token = bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        # And its chosen model, so every routed call (not only the ones handed
+        # an anchor) routes relative to it.
+        anchor_model_token = bind_anchor_model(runtime.context.llm_model)
         
         # Initialize State
         from .agent_state import AgentState, AlertContext
@@ -1660,6 +1714,20 @@ async def _run_graph_impl(
                 # A missing runbook degrades the investigation; an exception
                 # here would cancel it.
                 logger.warning(f"Runbook enrichment skipped: {runbook_err}")
+
+        # The rule's own condition, so a runbook threshold is never mistaken
+        # for the one that fired the alert. Same degrade-don't-raise contract.
+        if not effective_annotations.get("alert_rule"):
+            try:
+                from .context_builder import resolve_alert_rule
+
+                alert_rule = await resolve_alert_rule(
+                    tools, alert_name=alert_name, labels=effective_labels
+                )
+                if alert_rule:
+                    effective_annotations["alert_rule"] = alert_rule
+            except Exception as rule_err:
+                logger.warning(f"Alert rule enrichment skipped: {rule_err}")
 
         try:
             built_alert_context = AlertContext(
@@ -1770,6 +1838,8 @@ async def _run_graph_impl(
                 "cluster_id": str(cluster_id),
                 "incident_id": str(incident_id),
                 "run_id": str(job_id) if job_id else str(incident_id),
+                # The resumed remediation's model calls are accounted to it.
+                "job_id": str(job_id) if job_id else None,
                 "cluster_namespace": runtime.context.namespace,
                 "cluster_environment": runtime.context.environment,
                 "run_manifest_id": run_manifest_id,
@@ -1865,6 +1935,9 @@ async def _run_graph_impl(
             },
             metadata={"incident_id": str(incident_id), "job_id": str(job_id)},
         ) as traced_run:
+            # A refusal left behind by an earlier run of this incident is not
+            # this run's to act on.
+            take_spend_refusal(root_trace_id=root_trace_id, incident_id=str(incident_id))
             async for event in agent_graph.astream(
                 initial_state,
                 config=graph_config,
@@ -1905,6 +1978,10 @@ async def _run_graph_impl(
                     # Merge state — guard against None node_output (failed nodes)
                     if node_output is not None and isinstance(node_output, dict):
                         current_execution_state = {**current_execution_state, **node_output}
+
+                _raise_if_spend_refused(
+                    root_trace_id=root_trace_id, incident_id=incident_id
+                )
 
             # Trace-level output: what an on-call reviewer opens the trace for.
             # Set inside the context manager so it lands on the root observation.
@@ -2137,6 +2214,8 @@ async def _run_graph_impl(
                 )
 
             await db.commit()
+            if job_id and job_is_still_ours:
+                await report_investigation_success(db, job_id, job_status)
 
         if not job_is_still_ours:
             # The same hand-off the pre-flight cancel guard above uses: hand
@@ -2148,7 +2227,7 @@ async def _run_graph_impl(
             # The incident was committed just above, so the investigation's
             # findings are kept; what is refused is only the claim on the job
             # row. Returning normally would additionally let a run that lost
-            # its lease announce this resolution to Jira, Slack and the event
+            # its lease announce this resolution to Slack and the event
             # bus below while the worker that now owns the incident is still
             # working on it.
             from .durable_jobs import DurableJobError
@@ -2163,34 +2242,6 @@ async def _run_graph_impl(
             raise DurableJobError(
                 f"job {job_id} was reclaimed or cancelled before it finished"
             )
-
-        # Transition the incident's linked Jira issue (no-op unless Jira is
-        # configured and an issue was created at open time). On resolve,
-        # attach the deterministically-generated postmortem as a comment.
-        try:
-            from sre_agent.integrations.jira import transition_jira_issue
-
-            jira_comment = None
-            if effective_status == IncidentStatus.RESOLVED:
-                try:
-                    from sre_agent.runbook_generator import generate_runbook_markdown, input_from_act
-
-                    jira_comment = generate_runbook_markdown(
-                        input_from_act(current_execution_state, act_report)
-                    )
-                except Exception as postmortem_err:
-                    logger.debug(f"jira: postmortem generation skipped: {postmortem_err}")
-            if not resolution_already_recorded:
-                asyncio.create_task(
-                    transition_jira_issue(
-                        session_id,
-                        str(cluster_id),
-                        effective_status.value,
-                        jira_comment,
-                    )
-                )
-        except Exception as jira_err:
-            logger.debug(f"jira transition skipped: {jira_err}")
 
         try:
             from .live_events import publish_lifecycle_event
@@ -2222,6 +2273,9 @@ async def _run_graph_impl(
 
     except Exception as e:
         logger.error(f"SaaS Background execution failed: {e}")
+        spend_refusal = _spend_refusal_behind(
+            e, root_trace_id=root_trace_id, incident_id=incident_id
+        )
         failed_model_accounting = None
         failed_trace_completeness = None
         if root_trace_id:
@@ -2316,19 +2370,35 @@ async def _run_graph_impl(
 
         async with database.AsyncSessionLocal() as db:
             try:
-                await crud.create_incident_timeline_event(
-                    db,
-                    incident_id,
-                    event_type="system_event",
-                    speaker_role="system",
-                    title="System",
-                    content=f"Investigation failed: {str(e)}",
-                    payload={
-                        "source": "runtime",
-                        "job_id": str(job_id) if job_id else None,
-                        "error": str(e),
-                    },
-                )
+                if spend_refusal is not None:
+                    await crud.create_incident_timeline_event(
+                        db,
+                        incident_id,
+                        event_type="system_event",
+                        speaker_role="system",
+                        title="Spend rails",
+                        content=f"Investigation stopped: {spend_refusal.headline()}",
+                        payload={
+                            "source": "spend_guard",
+                            "job_id": str(job_id) if job_id else None,
+                            "error": str(e),
+                            "spend": spend_refusal.summary(),
+                        },
+                    )
+                else:
+                    await crud.create_incident_timeline_event(
+                        db,
+                        incident_id,
+                        event_type="system_event",
+                        speaker_role="system",
+                        title="System",
+                        content=f"Investigation failed: {str(e)}",
+                        payload={
+                            "source": "runtime",
+                            "job_id": str(job_id) if job_id else None,
+                            "error": str(e),
+                        },
+                    )
             except Exception as timeline_error:
                 logger.warning(f"Failed to persist incident failure event: {timeline_error}")
         
@@ -2339,7 +2409,11 @@ async def _run_graph_impl(
                 .update()
                 .where(models.Incident.id == incident_id)
                 .values(
-                    summary=f"Investigation Attempt Failed: {str(e)}",
+                    summary=(
+                        f"Investigation stopped by the spend rails: {spend_refusal.headline()}"
+                        if spend_refusal is not None
+                        else f"Investigation Attempt Failed: {str(e)}"
+                    ),
                     status=IncidentStatus.OPEN
                 )
             )
@@ -2356,6 +2430,11 @@ async def _run_graph_impl(
                  error_detail = json.dumps(
                      {
                          "error": str(e),
+                         "spend": (
+                             spend_refusal.summary()
+                             if spend_refusal is not None
+                             else None
+                         ),
                          "model_accounting": failed_model_accounting,
                          "trace_completeness": failed_trace_completeness,
                          "context_fitting": dict(
@@ -2366,8 +2445,10 @@ async def _run_graph_impl(
                          ),
                      }
                  )
+                 # A spend refusal is not retried: the next attempt would be
+                 # refused at its first model call, after burning an attempt.
                  terminal_failure = await record_investigation_job_failure(
-                     db, job_id, error_detail
+                     db, job_id, error_detail, retryable=spend_refusal is None
                  )
 
         # Slack is the only channel this platform has. An investigation that
@@ -2384,9 +2465,13 @@ async def _run_graph_impl(
                     post_to_incident_thread,
                 )
 
-                await post_to_incident_thread(
-                    str(incident_id), investigation_failed_text(str(e))
-                )
+                if spend_refusal is not None:
+                    from .spend_guard import escalation_text
+
+                    failure_notice = escalation_text(spend_refusal)
+                else:
+                    failure_notice = investigation_failed_text(str(e))
+                await post_to_incident_thread(str(incident_id), failure_notice)
             except Exception as slack_error:  # pragma: no cover - defensive
                 logger.warning(
                     "Failed to announce investigation failure in Slack for %s: %s",
@@ -2400,6 +2485,9 @@ async def _run_graph_impl(
         if api_key_token is not None:
             from .model_router import reset_api_key
             reset_api_key(api_key_token)
+        if anchor_model_token is not None:
+            from .model_router import reset_anchor_model
+            reset_anchor_model(anchor_model_token)
 
 @app.post(
     "/webhook/alert",

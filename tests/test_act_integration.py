@@ -35,6 +35,7 @@ try:
         _prepare_approval_node,
         _sandbox_params_ready,
     )
+    from tests.write_bindings import bind_plan
 except Exception as exc:  # pragma: no cover - env-dependent
     pytest.skip(f"full runtime stack unavailable: {exc}", allow_module_level=True)
 
@@ -181,12 +182,12 @@ def _isolate_generated_runbooks(monkeypatch, tmp_path):
     monkeypatch.setenv("RUNBOOKS_DIR", str(tmp_path))
 
 
-def _plan(action_type, target, risk="low", rollback=None):
+def _plan(action_type, target, risk="low", rollback=None, parameters=None):
     return RemediationPlan(
         plan_id="p-int",
         hypothesis="integration test",
         actions=[RemediationAction(action_type=action_type, target=target,
-                                   parameters={"namespace": "demo-app"},
+                                   parameters=parameters or {"namespace": "demo-app"},
                                    safety_check="ok", rollback_plan=rollback)],
         estimated_duration="2m",
         risk_level=risk,
@@ -196,8 +197,11 @@ def _plan(action_type, target, risk="low", rollback=None):
 
 
 def _state(plan, alert):
+    labels = getattr(alert, "labels", None) or {}
     return {
-        "alert_context": alert, "remediation_plan": plan,
+        # As the graph's binding node leaves it: every write bound.
+        "alert_context": alert,
+        "remediation_plan": bind_plan(plan, service=labels.get("service", "")),
         "agent_results": {"metrics_agent": "ok"}, "reflector_analysis": None,
         "incident_id": None, "metadata": {},
     }
@@ -340,7 +344,7 @@ def test_live_act_hands_the_exact_action_batch_to_temporal(monkeypatch):
         actions=[
             RemediationAction(
                 action_type="restart",
-                target="planner prose target",
+                target="inventory-service pods (all replicas)",
                 parameters={"namespace": "demo-app"},
                 safety_check="ok",
             ),
@@ -466,7 +470,12 @@ def test_critical_production_rollback_is_held_for_a_human_not_blocked():
     """
     alert = AlertContext(alert_name="CheckoutHighErrorRate", severity="critical",
                          labels={"service": "checkout-service", "namespace": "demo-app"}, annotations={})
-    plan = _plan("rollback", "checkout-service", risk="high", rollback="redeploy")
+    # Bound, as `rollback_binding` leaves it: an unbound rollback is blocked.
+    bound = {"namespace": "demo-app", "rollback_binding": {
+        "deployment": "checkout-service", "namespace": "demo-app",
+        "to_template_hash": "aaa111", "expected_template_hash": "bbb222"}}
+    plan = _plan("rollback", "checkout-service", risk="high", rollback="redeploy",
+                 parameters=bound)
     report = asyncio.run(_act_gate_node(_state(plan, alert)))["metadata"]["act_report"]
     assert report["aggregate_decision"] == "requires_approval"
     assert len(report["executed"]) == 0

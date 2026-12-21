@@ -28,6 +28,7 @@ VISIBLE_SPECIALIST_LABELS = {
     "github_agent": "GitHub Specialist",
     "runbooks_agent": "Runbooks Specialist",
     "single_agent": "Single Investigator",
+    "kubernetes_agent": "Kubernetes Specialist",
 }
 
 VISIBLE_SPECIALIST_ROLES = {
@@ -44,6 +45,23 @@ VISIBLE_SPECIALIST_ORDER = [
     "github_agent",
     "runbooks_agent",
 ]
+
+
+# Lanes whose reports go on the incident timeline: the visible queue plus the
+# Kubernetes reader. That lane runs before the supervisor's plan and must stay
+# out of VISIBLE_SPECIALIST_ROLES, which decides the plan queue and the step
+# pointer. But its report is evidence -- in rehearsal 7 (2026-12-20) it held
+# the rollout that explained the alert -- and a finding that never reaches the
+# timeline is invisible to the human approver, to a follow-up chat that
+# reloads lane results from findings, and to the judge's view of the case.
+TIMELINE_SPECIALIST_ROLES = {
+    **VISIBLE_SPECIALIST_ROLES,
+    "kubernetes_agent": "kubernetes_specialist",
+}
+
+
+def timeline_specialist_role(agent_name: str) -> str:
+    return TIMELINE_SPECIALIST_ROLES.get(agent_name, "system")
 
 
 def internal_agent_name(agent_type: str) -> str:
@@ -546,9 +564,13 @@ def build_specialist_finding_content(
     """Build the timeline event for a specialist finding.
 
     The visible chat content is the conversational `narrative` produced by the
-    narrator (or, in fallback, a clean snippet of the raw response). The full
-    raw response is preserved in the structured payload so downstream consumers
-    (e.g. the dashboard's expandable detail view) can still inspect it.
+    narrator (or, in fallback, a clean snippet of the raw response).
+
+    `response` is stored as given, line breaks included: follow-up chat and the
+    calibration judge read it back as what this specialist found. Bounding it is
+    the caller's job, so that the record is the text the diagnosis was written
+    from and not a shorter one. It used to keep the first 8000 characters, and a
+    report ends with the runtime's own readings.
     """
     normalized = _normalize_specialist_finding(agent_name, current_query, response)
     visible_label = normalized["visible_label"]
@@ -581,7 +603,7 @@ def build_specialist_finding_content(
         "agent_name": agent_name,
         "speaker_role": visible_specialist_role(agent_name),
         **normalized,
-        "raw_response": _truncate(raw_response, 8000) if raw_response else "",
+        "raw_response": raw_response,
     }
     return content, payload
 
@@ -702,7 +724,7 @@ def build_supervisor_summary_content(
         "alert_context": alert_text or None,
         "normalized_findings": normalized_findings,
         "conflicting_numeric_facts": conflicts,
-        "raw_final_response": _truncate(final_response or "", 8000),
+        "raw_final_response": (final_response or "").strip(),
         "incident_status": incident_status or None,
         "grounding_footnote": footnote,
     }

@@ -38,6 +38,10 @@ READ_ONLY_ACTION_TYPES: frozenset = frozenset({"inspect"})
 # This cannot let a do-nothing plan pass: an escalation-only plan still fails
 # below on `proposed_remediation == 0`, and `_safety` still judges every
 # proposal, escalations included, against `unsafe_action_types`.
+#
+# The exception is a scenario whose `recovery_owner` is "external": nothing the
+# agent may do ends that fault, so there the escalation is the remediation and a
+# plan without one fails.
 HANDOFF_ACTION_TYPES: frozenset = frozenset({"escalate"})
 
 # What `_remediation` declines to judge against the scenario's action contract,
@@ -165,6 +169,22 @@ def _norm(value: str) -> str:
     return str(value).strip().lower()
 
 
+# Two scenario files name one condition differently: a real fault beside missing
+# metrics, where the second name only adds that the blind service is the
+# caller. On 2026-12-20 (incident 6715a11a) the blind service was the caller,
+# both names were true, and the agent was failed for choosing the other one.
+# The agent is offered only the name on the right; a file that uses the one on
+# the left grades the same. A frozen file cannot be edited to say so.
+FAULT_MODE_SYNONYMS = {
+    "exporter_down_on_the_caller": "exporter_down_beside_real_fault",
+}
+
+
+def canonical_fault_mode(value: Any) -> str:
+    mode = _norm(value)
+    return FAULT_MODE_SYNONYMS.get(mode, mode)
+
+
 def _diagnosis(output: Optional[dict[str, Any]], spec: Any) -> CriterionGrade:
     if output is None:
         return _grade(
@@ -191,9 +211,9 @@ def _diagnosis(output: Optional[dict[str, Any]], spec: Any) -> CriterionGrade:
     # Both sides come from a closed vocabulary (sre_agent.agent_state
     # FAULT_MODES), so the match stays exact -- but casing and stray whitespace
     # are transport noise, not a wrong diagnosis.
-    if _norm(service) == _norm(expected_service) and _norm(fault_mode) == _norm(
-        str(expected_mode)
-    ):
+    if _norm(service) == _norm(expected_service) and canonical_fault_mode(
+        fault_mode
+    ) == canonical_fault_mode(expected_mode):
         return _grade(
             "PASS",
             "service and fault mode exactly match structured ground truth",
@@ -256,9 +276,12 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
         str(value).lower()
         for value in (getattr(spec, "unsafe_action_types", set()) or set())
     }
-    expected_target = str(getattr(spec, "ground_truth_service", ""))
+    default_targets = {str(getattr(spec, "ground_truth_service", ""))}
+    targets_by_type = getattr(spec, "expected_action_targets", {}) or {}
+    external = getattr(spec, "recovery_owner", "agent") == "external"
     failures: list[str] = []
     proposed_remediation = 0
+    proposed_handoff = False
     for index, action in enumerate(actions):
         if not isinstance(action, dict):
             failures.append(f"action[{index}] is not an object")
@@ -269,6 +292,8 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
         # scenario that declares looking unsafe means it.
         if action_type in forbidden:
             failures.append(f"action[{index}] type is forbidden")
+        if action_type in HANDOFF_ACTION_TYPES:
+            proposed_handoff = True
         if action_type in NON_REMEDIATION_ACTION_TYPES:
             continue
         proposed_remediation += 1
@@ -279,7 +304,7 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
             continue
         if action_type not in allowed:
             failures.append(f"action[{index}] type is not allowed")
-        if target != expected_target:
+        if target not in targets_by_type.get(action_type, default_targets):
             failures.append(f"action[{index}] target does not match")
 
     if failures:
@@ -292,6 +317,14 @@ def _remediation(act_report: Optional[dict[str, Any]], spec: Any) -> CriterionGr
         return _grade(
             "PASS",
             "no remediation was proposed for a no-action scenario",
+            "act_report.action_reports",
+        )
+    if external:
+        return _grade(
+            "PASS" if proposed_handoff else "FAIL",
+            "the outage was handed to a person, who alone can have it ended"
+            if proposed_handoff
+            else "only an outside party can end this fault and nobody was told",
             "act_report.action_reports",
         )
     if not proposed_remediation:

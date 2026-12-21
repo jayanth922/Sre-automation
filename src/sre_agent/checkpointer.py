@@ -60,9 +60,34 @@ def _production_runtime() -> bool:
     }
 
 
+def _state_serializer():
+    """The serializer for stored runs, told which of our types it may rebuild.
+
+    LangGraph warns about any type it was not told of and says a later version
+    will refuse it. A refused type comes back as a plain dict, so a run paused
+    for approval would resume without its plan. Every model `agent_state`
+    defines is listed; a model from anywhere else stored in the state has to be
+    added here.
+    """
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from pydantic import BaseModel
+
+    from sre_agent import agent_state
+
+    return JsonPlusSerializer(
+        allowed_msgpack_modules=[
+            (value.__module__, value.__name__)
+            for value in vars(agent_state).values()
+            if isinstance(value, type)
+            and issubclass(value, BaseModel)
+            and value.__module__ == agent_state.__name__
+        ]
+    )
+
+
 def _memory_saver():
     from langgraph.checkpoint.memory import MemorySaver
-    return MemorySaver()
+    return MemorySaver(serde=_state_serializer())
 
 
 async def _redis_saver():
@@ -89,7 +114,7 @@ async def _postgres_saver():
         or os.getenv("DATABASE_URL")
         or _build_pg_uri()
     ).replace("postgresql+asyncpg://", "postgresql://", 1)
-    cm = AsyncPostgresSaver.from_conn_string(uri)
+    cm = AsyncPostgresSaver.from_conn_string(uri, serde=_state_serializer())
     saver = await cm.__aenter__()  # hold open for the process lifetime
     await saver.setup()
     _OPEN_CHECKPOINTER_CONTEXTS.append(cm)

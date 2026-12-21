@@ -14,9 +14,8 @@ data:
   # refuses any other value, so a config that offered gemini/groq here was
   # offering a guaranteed CrashLoopBackOff. Set ANTHROPIC_API_KEY in the Secret.
   #
-  # Keep ANTHROPIC_MODEL on the router's ladder (haiku-4-5, sonnet-4-5,
-  # sonnet-5, opus-5) — an off-ladder anchor silently disables per-tier
-  # escalation and falls back to fixed tier defaults.
+  # Keep ANTHROPIC_MODEL in src/sre_agent/model_catalog.py. A retired id is
+  # replaced by its successor; CI fails while a shipped one is near retirement.
   LLM_PROVIDER: "anthropic"
   ANTHROPIC_MODEL: "claude-sonnet-5"
 

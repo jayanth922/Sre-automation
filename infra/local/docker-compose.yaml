@@ -10,7 +10,9 @@ x-env-files: &sentinel-env-files
 
 x-sentinel-api-image: &sentinel-api-image
   platform: linux/amd64
-  image: sentinel/api:local
+  # A release pins every Sentinel image to a CI-built digest
+  # (scripts/deploy/deploy_release.sh); the defaults are local builds.
+  image: ${SENTINEL_API_IMAGE:-sentinel/api:local}
   build:
     context: ../..
     dockerfile: infra/local/Dockerfile
@@ -102,12 +104,17 @@ services:
     container_name: sre-temporal
     hostname: temporal
     profiles: ["local-temporal"]
-    command: server start-dev --ip 0.0.0.0 --db-filename /data/temporal.db
+    # The image runs as temporal (uid 1000). A new named volume takes the
+    # owner of the image directory it is mounted on, so mount it on the
+    # user's own home: mounted on /data (absent from the image) it was
+    # root-owned and the dev server could not create its database
+    # ("unable to open database file", SQLite code 14) on a fresh install.
+    command: server start-dev --ip 0.0.0.0 --db-filename /home/temporal/temporal.db
     ports:
       - "7233:7233"
       - "8233:8233"
     volumes:
-      - temporal_data:/data
+      - temporal_data:/home/temporal
     networks:
       sre-network:
         aliases:
@@ -160,6 +167,19 @@ services:
       # get_skill_store() falls back to an in-process dict that's lost on every
       # restart, silently discarding every skill the agent has ever learned.
       - SKILL_STORE_PATH=/app/data/skills.json
+      # The images a release pinned (scripts/deploy/release.py), so each run
+      # manifest names the builds it ran on, edge servers included. Empty
+      # outside a release, where the manifest claims none.
+      - SENTINEL_API_IMAGE=${SENTINEL_API_IMAGE:-}
+      - SENTINEL_WEB_IMAGE=${SENTINEL_WEB_IMAGE:-}
+      - SENTINEL_EDGE_EXECUTOR_REAL_IMAGE=${SENTINEL_EDGE_EXECUTOR_REAL_IMAGE:-}
+      - SENTINEL_EDGE_GITHUB_EXEC_IMAGE=${SENTINEL_EDGE_GITHUB_EXEC_IMAGE:-}
+      - SENTINEL_EDGE_GITHUB_REAL_IMAGE=${SENTINEL_EDGE_GITHUB_REAL_IMAGE:-}
+      - SENTINEL_EDGE_K8S_REAL_IMAGE=${SENTINEL_EDGE_K8S_REAL_IMAGE:-}
+      - SENTINEL_EDGE_LOKI_REAL_IMAGE=${SENTINEL_EDGE_LOKI_REAL_IMAGE:-}
+      - SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE=${SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE:-}
+      - SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE=${SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE:-}
+      - SENTINEL_EDGE_SANDBOX_REAL_IMAGE=${SENTINEL_EDGE_SANDBOX_REAL_IMAGE:-}
 
     volumes:
       - skill_store_data:/app/data
@@ -254,6 +274,7 @@ services:
     build:
       context: ../../apps/dashboard
       dockerfile: ../../infra/local/Dockerfile.dashboard
+    image: ${SENTINEL_WEB_IMAGE:-sentinel/web:local}
     container_name: sre-dashboard
     # Without this the dashboard is the one service that does not come back
     # after a Codespace resume, and the UI reads as broken when it is not.

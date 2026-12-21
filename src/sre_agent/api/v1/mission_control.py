@@ -21,9 +21,11 @@ from sre_agent.approval_flow import (
     ApprovalValidationError,
     compute_action_hash,
     current_approval_interrupt,
+    record_resumed_run,
+    resume_remediation_config,
     validate_pending_approval,
 )
-from sre_agent.checkpointer import durable_checkpointer_configured, thread_config
+from sre_agent.checkpointer import durable_checkpointer_configured
 from sre_agent.narration_grounding import ground_narration
 # agent_graph will be imported lazily to avoid circular dependency
 
@@ -880,6 +882,29 @@ async def get_incident_agent_metrics(
         **get_recorder().summary(incident_id),
         "model_accounting": model_accounting,
         "trace_completeness": trace_completeness,
+        "spend_ledger": await _incident_spend_ledger(incident_id),
+    }
+
+
+async def _incident_spend_ledger(incident_id: str) -> dict:
+    """What the spend guard holds against this incident, read fail-soft.
+
+    The ledger keeps a call's worst case until the call settles, so a call cut
+    off in flight stays at worst case here while the trace cost above omits
+    it: the true spend lies between the two. Neither figure alone is the
+    record, so both are published.
+    """
+    from sre_agent import spend_guard
+
+    try:
+        reading = await asyncio.to_thread(spend_guard.status, incident_id=incident_id)
+    except Exception as exc:  # the metrics must not fail on the ledger
+        return {"available": False, "error": type(exc).__name__}
+    return {
+        "available": True,
+        "incident_spent_usd": reading.get("incident_spent_usd"),
+        "incident_calls": reading.get("incident_calls"),
+        "basis": "settled_actual_plus_unsettled_worst_case",
     }
 
 
@@ -977,29 +1002,21 @@ async def approve_incident_action(
     from sre_agent import tracing
 
     org_langfuse = runtime.context.org_langfuse_credentials()
-    # Same Langfuse session as the investigation that produced this plan (the
-    # incident id), so the tracing UI shows the whole human-in-the-loop
-    # workflow in order. The trace name matches the Slack path's resume because
-    # it is the same operation — only the trigger tag differs, which is exactly
-    # the dimension you'd want to compare dashboard vs. Slack approvals on.
-    config = thread_config(
-        pending.thread_id,
-        {
-            "metadata": tracing.trace_attributes(
-                "resume-remediation",
-                context=runtime.context,
-                session_id=str(owned_incident.id),
-                user_id=str(user.id),
-                trigger="dashboard-approval",
-                metadata={
-                    "incident_id": str(owned_incident.id),
-                    "approval_request_id": str(pending.id),
-                    "action_hash": pending.action_hash,
-                },
-            ),
-        },
-        org_langfuse=org_langfuse,
-    )
+
+    def resume_config(state_values: Any = None) -> Optional[Dict[str, Any]]:
+        return resume_remediation_config(
+            thread_id=pending.thread_id,
+            context=runtime.context,
+            incident_id=owned_incident.id,
+            approver_user_id=user.id,
+            approval_request_id=pending.id,
+            action_hash=pending.action_hash,
+            state_values=state_values,
+            org_langfuse=org_langfuse,
+            trigger="dashboard-approval",
+        )
+
+    config = resume_config()
     configurable = (config or {}).get("configurable", {})
     if configurable.get("thread_id") != pending.thread_id:
         raise HTTPException(
@@ -1031,6 +1048,9 @@ async def approve_incident_action(
             status_code=409,
             detail="Approval does not match the current graph interrupt",
         )
+    # Remediate under the run identity the plan was proposed under.
+    paused_state = snapshot.values
+    config = resume_config(paused_state)
 
     cas = await db.execute(
         update(models.ApprovalRequest)
@@ -1083,7 +1103,16 @@ async def approve_incident_action(
                     }
                 )
     except Exception as exc:
+        await record_resumed_run(
+            paused_state,
+            approval_request_id=str(pending.id),
+            status="error",
+            error_type=type(exc).__name__,
+        )
         raise HTTPException(status_code=500, detail="Approved action failed to resume") from exc
+    await record_resumed_run(
+        paused_state, approval_request_id=str(pending.id), status="success"
+    )
 
     if isinstance(output, dict):
         from sre_agent.incident_status import (
@@ -1128,6 +1157,7 @@ async def approve_incident_action(
 @router.post("/{incident_id}/mark-resolved")
 async def mark_incident_resolved(
     incident_id: str,
+    request: Optional[schemas.MarkResolvedRequest] = None,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
     owned_incident: models.Incident = Depends(get_owned_incident),
@@ -1146,13 +1176,22 @@ async def mark_incident_resolved(
     it open.
     """
     await require_admin(user)
-    from sre_agent.approval_flow import mark_incident_resolved_by_human
+    from sre_agent.approval_flow import (
+        HARNESS_TEARDOWN_RESOLUTION,
+        mark_incident_resolved_by_human,
+    )
 
+    closed_by = request.closed_by if request is not None else "human"
     await mark_incident_resolved_by_human(
         incident_id=str(owned_incident.id),
         organization_id=str(user.org_id),
         cluster_id=str(owned_incident.cluster_id),
         actor=getattr(user, "email", None),
+        resolution=(
+            HARNESS_TEARDOWN_RESOLUTION
+            if closed_by == "harness_teardown"
+            else "mark_resolved"
+        ),
     )
     await db.refresh(owned_incident)
     return {"status": "RESOLVED", "incident_id": str(owned_incident.id)}

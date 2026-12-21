@@ -29,9 +29,11 @@ const META: Record<Toast["kind"], { tone: string; label: string; icon: string }>
 export function IncidentToasts() {
   const { id } = useParams<{ id: string }>()
   const router = useRouter()
-  const { events } = useLiveStream(undefined, { channel: "incidents" })
+  const { events, received } = useLiveStream(undefined, { channel: "incidents" })
   const [toasts, setToasts] = useState<Toast[]>([])
-  const lastLen = useRef(0)
+  // Only events that arrive after this mounts are news. The shared stream may
+  // already hold history, and its backfill (`replay`) is never announced.
+  const lastSeen = useRef(received)
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   const dismiss = (tid: string) => {
@@ -43,12 +45,10 @@ export function IncidentToasts() {
   }
 
   useEffect(() => {
-    if (events.length <= lastLen.current) {
-      lastLen.current = events.length
-      return
-    }
-    const fresh = events.slice(lastLen.current)
-    lastLen.current = events.length
+    const arrived = received - lastSeen.current
+    lastSeen.current = received
+    if (arrived <= 0) return
+    const fresh = events.filter((ev) => !ev.replay).slice(-arrived)
 
     for (const ev of fresh) {
       const kind = ev.type as Toast["kind"]
@@ -80,7 +80,7 @@ export function IncidentToasts() {
         timers.current[tid] = setTimeout(() => dismiss(tid), 9000)
       }
     }
-  }, [events])
+  }, [events, received])
 
   useEffect(() => {
     const t = timers.current

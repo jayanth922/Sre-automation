@@ -347,3 +347,158 @@ def test_an_unregistered_agent_is_not_promoted_to_teammate():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# --------------------------------------------------------------------------
+# On the timeline, out of the plan queue
+# --------------------------------------------------------------------------
+
+
+def test_the_kubernetes_reader_has_a_timeline_role_but_no_queue_role():
+    """Rehearsal 7 (2026-12-20): the lane read the rollout that explained the
+    alert, and no incident timeline ever showed it. Its report goes on the
+    timeline; the plan queue and step pointer still ignore it."""
+    from sre_agent.incident_timeline import (
+        filter_visible_specialists,
+        timeline_specialist_role,
+        visible_specialist_role,
+    )
+
+    assert timeline_specialist_role("kubernetes_agent") == "kubernetes_specialist"
+    assert visible_specialist_role("kubernetes_agent") == "system"
+    assert filter_visible_specialists(["kubernetes_agent", "logs_agent"]) == ["logs_agent"]
+    assert timeline_specialist_role("logs_agent") == visible_specialist_role("logs_agent")
+    assert timeline_specialist_role("unknown_agent") == "system"
+
+
+def _kubernetes_lane(monkeypatch, report, artifact=None):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    from sre_agent import agent_nodes
+
+    emitted, narrated = [], []
+
+    async def fake_emit(incident_id, **kwargs):
+        emitted.append(kwargs)
+        return None
+
+    async def fake_narrate(*args, **kwargs):
+        narrated.append(kwargs)
+        return "paraphrase"
+
+    async def fake_artifact_metadata(state, **kwargs):
+        return {}, artifact
+
+    monkeypatch.setattr(agent_nodes, "emit_timeline_event", fake_emit)
+    monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", fake_narrate)
+    monkeypatch.setattr(agent_nodes, "_artifact_backed_trace_metadata", fake_artifact_metadata)
+    class _Reports(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    monkeypatch.setattr(
+        agent_nodes,
+        "_create_llm",
+        lambda *a, **k: _Reports(messages=iter([AIMessage(content=report)] * 2)),
+    )
+    node = agent_nodes.BaseAgentNode(
+        name="Kubernetes Infrastructure Agent",
+        description="reads the cluster",
+        tools=[],
+        llm_provider="anthropic",
+    )
+    return node, emitted, narrated
+
+
+def test_the_kubernetes_report_lands_on_the_timeline_without_a_narration_call(monkeypatch):
+    import asyncio
+
+    report = (
+        "Per get_rollout_history: revision 8 (hash 6f7b9c4d5) changed CACHE_TTL "
+        "from 300 to 5 against revision 7 (hash 59d8b4c7f)."
+    )
+    node, emitted, narrated = _kubernetes_lane(monkeypatch, report)
+    asyncio.run(
+        node(
+            {
+                "current_query": "Investigate CartHighLatency",
+                "alert_context": {"alert_name": "CartHighLatency", "labels": {}},
+                "metadata": {"incident_id": "11111111-1111-1111-1111-111111111111"},
+                "agent_results": {},
+            }
+        )
+    )
+
+    assert narrated == []
+    [event] = emitted
+    assert event["event_type"] == "finding"
+    assert event["speaker_role"] == "kubernetes_specialist"
+    assert event["payload"]["agent_name"] == "kubernetes_agent"
+    assert "CACHE_TTL from 300 to 5" in event["payload"]["raw_response"]
+
+
+# --------------------------------------------------------------------------
+# The timeline keeps the report the diagnosis was written from
+# --------------------------------------------------------------------------
+
+_PROBE_LINE = "sum(rate(payment_failures_total[5m])): peak 1.495, latest 1.424"
+
+
+def _long_report(chars):
+    """A report that ends, as the metrics lane's do, in the runtime's reading."""
+    body = "## Errors\n" + "- `http_errors_total` rose\n" * (chars // 27)
+    return f"{body}\nRunbook query probe:\n{_PROBE_LINE}"
+
+
+def _stored_and_read(monkeypatch, report, artifact):
+    """What the timeline stored, and what the graph's state carries on.
+
+    The fake lane calls no tools, so the node adds its own note after the report.
+    """
+    node, emitted, _ = _kubernetes_lane(monkeypatch, report, artifact)
+    out = asyncio.run(
+        node(
+            {
+                "current_query": "Investigate CheckoutHighErrorRate",
+                "alert_context": {"alert_name": "CheckoutHighErrorRate", "labels": {}},
+                "metadata": {"incident_id": "11111111-1111-1111-1111-111111111111"},
+                "agent_results": {},
+            }
+        )
+    )
+    [event] = emitted
+    return event["payload"]["raw_response"], out["agent_results"]["kubernetes_agent"]
+
+
+@pytest.mark.parametrize("chars", [9_000, 30_000])
+def test_the_stored_report_is_the_one_the_diagnosis_read(monkeypatch, chars):
+    """It was cut at 8000 characters, from the end, where the runtime puts its
+    own readings: rehearsals 6 to 8 (2026-12-20) lost them, and a labeller could
+    not find values that the diagnosis had quoted correctly."""
+    stored, read = _stored_and_read(
+        monkeypatch, _long_report(chars), {"sha256": "a" * 64}
+    )
+
+    assert stored == read
+    assert _PROBE_LINE in stored
+    assert ("middle omitted" in stored) is (chars > 12_000)
+    assert len(stored) <= 12_000
+    # Line breaks too: they are how a later brief finds the report's sections.
+    assert stored.startswith("## Errors\n- ")
+
+
+def test_without_an_evidence_artifact_the_timeline_keeps_the_whole_report(monkeypatch):
+    """The omission points at the artifact. With none, this is the only copy."""
+    report = _long_report(30_000)
+    stored, read = _stored_and_read(monkeypatch, report, None)
+
+    assert stored == read
+    assert stored.startswith(report)
+
+
+def test_the_stored_final_response_is_not_cut():
+    final = "## Root cause\n" + "- evidence line\n" * 700 + "Automatic execution is disabled."
+    _, payload = build_supervisor_summary_content(final, {}, "Investigate")
+
+    assert payload["raw_final_response"] == final

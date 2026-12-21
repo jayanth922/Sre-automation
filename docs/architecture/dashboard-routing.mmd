@@ -1,32 +1,29 @@
 graph TB
     subgraph Dashboard["apps/dashboard/"]
-        D1["app/..."]
-        Auth["(auth)/<br/>login<br/>register"]
-        DashL["(dashboard)/<br/>layout + chrome<br/>account menu"]
-        DashR["clusters/{id}/<br/>incidents"]
-        Comp["components/<br/>shadcn primitives<br/>feature components"]
-        Lib["lib/<br/>auth-context<br/>api helper"]
+        Auth["(auth)/<br/>setup · login<br/>register · accept-invite"]
+        DashL["(dashboard)/<br/>layout + rail<br/>incident toasts"]
+        DashR["clusters/{id}/<br/>incidents · services<br/>SLOs · runbooks · audit"]
+        Comp["components/console/<br/>shell + presentation"]
+        Lib["lib/<br/>auth-context (api client)<br/>useLiveStream"]
     end
 
-    subgraph Middleware["Routing & Auth"]
-        MW["middleware.ts<br/>check token cookie<br/>redirect anon users"]
-        Config["next.config.ts<br/>rewrite /api → backend<br/>rewrite /auth → backend"]
+    subgraph Server["Console server (standalone Next.js)"]
+        Proxy["proxy.ts<br/>/api · /auth · /ws → API_URL<br/>refresh cookie gates pages"]
     end
 
     Browser["Browser<br/>localhost:3002 (compose)<br/>localhost:3000 (dev)"]
-    Backend["Backend API<br/>localhost:8080"]
+    Backend["Backend API<br/>API_URL, read per request"]
 
-    Browser --> Auth
-    Auth --> MW
-    MW -->|valid token| DashL
-    MW -->|no token| Auth
+    Browser -->|pages| Proxy
+    Proxy -->|no session| Auth
+    Proxy -->|session| DashL
     DashL --> DashR
     DashL --> Comp
-    Comp --> Lib
-    Lib --> Config
-    Config --> Backend
+    DashR --> Lib
+    Lib -->|"HTTP + WebSocket, same origin"| Proxy
+    Proxy --> Backend
 
     style Dashboard fill:#e3f2fd
-    style Middleware fill:#fff3e0
+    style Server fill:#fff3e0
     style Browser fill:#f3e5f5
     style Backend fill:#fce4ec

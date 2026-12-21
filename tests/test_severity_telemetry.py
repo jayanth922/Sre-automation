@@ -29,6 +29,7 @@ inputs itself rather than hoping the model ran the right query.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict
 
@@ -40,7 +41,12 @@ from sre_agent import metrics_profile as mp
 from sre_agent import severity_telemetry as st
 from sre_agent.act_phase import _walk_metrics, extract_incident_signals
 from sre_agent.agent_state import AlertContext
-from sre_agent.severity_engine import Severity, classify_severity, is_low_severity
+from sre_agent.severity_engine import (
+    IncidentSignals,
+    Severity,
+    classify_severity,
+    is_low_severity,
+)
 
 PROFILE = {
     "service_label": "service",
@@ -286,6 +292,122 @@ async def test_saturation_alone_when_the_cluster_sets_no_slo(prometheus):
     )
     assert out["metrics"]["saturation"] == pytest.approx(0.7)
     assert "slo_burn_rate" not in out["metrics"]
+
+
+# ── The latency objective ────────────────────────────────────────────────────
+LATENCY_PROFILE = {**PROFILE, "latency_slo_seconds": "1", "latency_slo_target": "0.95"}
+
+
+def _measure(profile):
+    return st.measure_severity_signals(
+        prometheus_url="http://prom:9090",
+        metrics_config=json.dumps(profile),
+        service="checkout",
+        namespace="prod",
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"latency_slo_seconds": "fast"},
+        {"latency_slo_seconds": "0"},
+        {"latency_slo_seconds": "inf"},
+        {"latency_slo_target": "95"},
+        {"latency_slo_seconds": ""},
+        {"latency_slo_target": None},
+    ],
+)
+def test_a_broken_or_half_set_latency_objective_is_surfaced(change):
+    with pytest.raises(mp.MetricsProfileMalformed):
+        mp.resolve(json.dumps({**LATENCY_PROFILE, **change}), "prod")
+
+
+@pytest.mark.parametrize(
+    ("seconds", "matcher"), [("1", r'le=~"1|1\\.0"'), ("2.5", r'le=~"2\\.5"')]
+)
+def test_the_bucket_bound_matches_however_the_library_wrote_it(seconds, matcher):
+    c = mp.resolve(json.dumps({**LATENCY_PROFILE, "latency_slo_seconds": seconds}), "prod")
+    assert matcher in mp.q_sev_fast(c, "checkout", "5m", mp.latency_slo(c)[0])
+
+
+@pytest.mark.parametrize(
+    ("slow", "severity"), [(0.70, Severity.SEV3), (0.57, Severity.SEV4)]
+)
+@pytest.mark.asyncio
+async def test_slow_requests_that_never_fail_still_burn_budget(prometheus, slow, severity):
+    """`payment_slow_charges_cascade`, 2026-12-20: 70% of checkouts took over a
+    second when severity was measured, none failed, and a revenue service
+    measured as SEV4. The 57% row, the reading 8 minutes earlier, records where
+    the scoring weights put the line; it is not a claim that SEV4 is right."""
+    prometheus(
+        {
+            'status=~"5.."': None,
+            "_bucket": 2.0 * (1 - slow),
+            "_count": 2.0,
+            "[5m]": 2.0,
+            "cpu_used": 0.05,
+        }
+    )
+    out = await _measure(LATENCY_PROFILE)
+    m = out["metrics"]
+    assert m["error_rate"] == 0.0
+    assert m["slo_burn_rate"] == pytest.approx(slow / 0.05)
+    assert m["slo_breached"] is True
+    assert "over 1s" in out["sources"]["slo_burn_rate"]
+
+    def measured(metrics):
+        signals = IncidentSignals(
+            affected_services=1, user_facing=True, revenue_impacting=True, **metrics
+        )
+        return classify_severity(signals).measured_severity
+
+    assert measured(m) is severity
+    assert measured((await _measure(PROFILE))["metrics"]) is Severity.SEV4
+
+
+@pytest.mark.asyncio
+async def test_the_worse_objective_sets_the_burn_rate(prometheus):
+    prometheus({'status=~"5.."': 1.0, "_bucket": 1.96, "_count": 2.0, "[5m]": 2.0})
+    out = await _measure(LATENCY_PROFILE)
+    assert out["metrics"]["slo_burn_rate"] == pytest.approx(50.0)
+    assert out["sources"]["slo_burn_rate"].startswith("error_rate")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_latency_objective_is_unknown_not_healthy(prometheus):
+    prometheus({'status=~"5.."': None, "_bucket": None, "_count": 2.0, "[5m]": 2.0})
+    metrics = (await _measure(LATENCY_PROFILE))["metrics"]
+    assert metrics["error_rate"] == 0.0
+    assert "slo_burn_rate" not in metrics and "slo_breached" not in metrics
+
+
+def test_the_saturation_examples_read_memory_as_well_as_cpu():
+    """CPU alone calls a service that is about to be OOM-killed nearly idle."""
+    root = Path(__file__).parents[1]
+    example = mp.SEVERITY_EXAMPLES["saturation_query"]
+    meridian = json.loads((root / "examples/meridian/deployment/metrics-config.json").read_text())
+    settings = (root / "apps/dashboard/app/(dashboard)/clusters/[id]/settings/page.tsx").read_text()
+    for query in (example, meridian["saturation_query"]):
+        assert 'resource="cpu"' in query and 'resource="memory"' in query
+        # Without distinct labels `or` keeps only the first ratio.
+        assert '"resource", "cpu"' in query and '"resource", "memory"' in query
+        assert query.startswith("max(")
+        assert query.count("(") == query.count(")")
+    assert example in settings, "the settings page shows a different example"
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_latency_objective_never_hides_an_error_breach(prometheus):
+    prometheus({'status=~"5.."': 1.0, "_bucket": None, "_count": 2.0, "[5m]": 2.0})
+    metrics = (await _measure(LATENCY_PROFILE))["metrics"]
+    assert metrics["slo_breached"] is True
+    assert metrics["slo_burn_rate"] == pytest.approx(50.0)
+
+
+def test_the_meridian_profile_sets_a_latency_objective():
+    path = Path(__file__).parents[1] / "examples/meridian/deployment/metrics-config.json"
+    assert mp.latency_slo(mp.resolve(path.read_text(), "meridian")) == (1.0, 0.95)
 
 
 @pytest.mark.asyncio

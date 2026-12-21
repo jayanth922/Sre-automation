@@ -22,9 +22,11 @@ _NAMESPACE_ARG_TOOLS = frozenset(
         "get_pod_logs",
         "get_deployment_status",
         "get_deployment_spec",
+        "get_rollout_history",
         "restart_deployment",
         "scale_deployment",
         "rollback_deployment",
+        "get_rollout_state",
         "patch_resource_limits",
         "query_logs",
         "get_error_logs",
@@ -73,10 +75,41 @@ class InvestigationQueryScopeError(ValueError):
     """A read was too broad to be useful or economical for one incident."""
 
 
-def _parse_query_time(value: Any, *, now: datetime) -> datetime:
+# The time arguments `_enforce_investigation_query_scope` refuses a call
+# without. The tool wrapper marks them required in the schema the model is
+# given, so the model learns this from the tool definition rather than from a
+# refusal that costs one of its few turns: rehearsal 4 (2026-12-19) spent a
+# metrics turn on `get_metric` without `time` and a GitHub turn on
+# `list_commits` without `since`.
+SCOPED_TIME_ARGUMENTS: Mapping[str, tuple[str, ...]] = {
+    "query_logs": ("start_time", "end_time"),
+    "analyze_log_patterns": ("start_time", "end_time"),
+    "get_error_logs": ("start_time", "end_time"),
+    "get_metric": ("time",),
+    "get_metric_range": ("start_time", "end_time"),
+    "get_golden_signals": ("time",),
+    "list_commits": ("since",),
+}
+
+_MISSING_TIME = (
+    "an explicit time value is required: pass the alert's start time "
+    '(RFC3339 or unix seconds), a relative offset such as "10m", or '
+    '"now" for the current value'
+)
+_MISSING_COMMIT_SINCE = (
+    "list_commits requires `since`: the start of a window of at most three "
+    "hours that ends at the alert (RFC3339, unix seconds, or a relative "
+    'offset such as "2h"). If a window you already read held no commits, '
+    "that is your finding: report it rather than searching again."
+)
+
+
+def _parse_query_time(
+    value: Any, *, now: datetime, missing: str = _MISSING_TIME
+) -> datetime:
     text = str(value or "").strip()
     if not text:
-        raise InvestigationQueryScopeError("an explicit time value is required")
+        raise InvestigationQueryScopeError(missing)
     if text.lower() == "now":
         return now
     relative = _RELATIVE_TIME.fullmatch(text.lower())
@@ -106,9 +139,11 @@ def _require_bounded_window(
     start_key: str = "start_time",
     end_key: str = "end_time",
     max_window: timedelta = MAX_INVESTIGATION_WINDOW,
+    advice: str = "Query the alert window first.",
+    missing_start: str = _MISSING_TIME,
 ) -> None:
     now = datetime.now(timezone.utc)
-    start = _parse_query_time(args.get(start_key), now=now)
+    start = _parse_query_time(args.get(start_key), now=now, missing=missing_start)
     end = _parse_query_time(args.get(end_key), now=now)
     window = end - start
     if window.total_seconds() < 0:
@@ -118,7 +153,7 @@ def _require_bounded_window(
     if window > max_window:
         raise InvestigationQueryScopeError(
             f"{tool_name} window is {window}; maximum incident window is "
-            f"{max_window}. Query the alert window first."
+            f"{max_window}. {advice}"
         )
 
 
@@ -172,12 +207,23 @@ def _enforce_investigation_query_scope(
             )
         _parse_query_time(args.get("time"), now=datetime.now(timezone.utc))
     elif tool_name == "list_commits":
+        # Without an end GitHub reads up to the present, so say that rather
+        # than spend one of the lane's few turns asking for it.
+        args["until"] = args.get("until") or datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         _require_bounded_window(
             tool_name,
             args,
             start_key="since",
             end_key="until",
             max_window=MAX_CODE_CHANGE_WINDOW,
+            advice=(
+                "A wider window is never allowed, so do not ask for one: end it "
+                "at the alert, and if it holds no commits, report that as your "
+                "finding."
+            ),
+            missing_start=_MISSING_COMMIT_SINCE,
         )
         args["limit"] = min(_positive_int(args.get("limit"), 20), 20)
     elif tool_name == "list_pull_requests":
@@ -190,12 +236,16 @@ def _enforce_investigation_query_scope(
         if not (alert_name or runbook_id or (service and incident_type)):
             raise InvestigationQueryScopeError(
                 "search_runbooks requires an exact alert name/runbook id or "
-                "both affected service and incident type"
+                "both affected service and incident type: pass alert_name set to "
+                "the firing alert's name (a free-text query alone is too broad)"
             )
     elif tool_name == "list_pods":
-        if not str(args.get("label_selector") or "").strip():
+        if not any(
+            str(args.get(key) or "").strip() for key in ("label_selector", "pod_ip")
+        ):
             raise InvestigationQueryScopeError(
-                "list_pods requires the affected workload label_selector"
+                "list_pods requires the affected workload label_selector, or "
+                "the pod_ip of a client address to identify"
             )
         args["limit"] = min(_positive_int(args.get("limit"), 50), 50)
     elif tool_name == "list_events":

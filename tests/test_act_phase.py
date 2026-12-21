@@ -7,6 +7,7 @@ doubles that mimic the shape of AgentState / RemediationPlan / RemediationAction
 """
 
 import asyncio
+import json
 import logging
 import sys
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from sre_agent.act_phase import (  # noqa: E402
     verify_live,
 )
 from sre_agent.approval_flow import compute_action_hash  # noqa: E402
+from tests.write_bindings import bind_plan  # noqa: E402
 from sre_agent.execution_context import ExecutionContext  # noqa: E402
 from sre_agent.severity_engine import Severity, classify_severity  # noqa: E402
 from sre_agent.skill_store import InMemorySkillStore  # noqa: E402
@@ -83,6 +85,19 @@ class FakeAction:
     rollback_plan: Optional[str] = None
 
 
+def _bound(deployment: str, namespace: str = "demo-app") -> Dict[str, Any]:
+    """A rollback's parameters once `rollback_binding` has read its history."""
+    return {
+        "namespace": namespace,
+        "rollback_binding": {
+            "deployment": deployment,
+            "namespace": namespace,
+            "to_template_hash": "aaa111",
+            "expected_template_hash": "bbb222",
+        },
+    }
+
+
 @dataclass
 class FakePlan:
     actions: List[FakeAction]
@@ -120,7 +135,8 @@ def _measured_results(**overrides: Any) -> Dict[str, Any]:
 def _state(alert, plan=None, results=None, confidence=0.9):
     return {
         "alert_context": alert,
-        "remediation_plan": plan,
+        # As the graph's binding node leaves it: every write bound.
+        "remediation_plan": bind_plan(plan, service=alert.labels.get("service", "")),
         "reflector_analysis": FakeReflector(confidence),
         "agent_results": results if results is not None else _measured_results(),
         "incident_id": None,
@@ -176,7 +192,7 @@ def test_self_reported_confidence_alone_cannot_authorize_dry_run():
 
 def test_critical_incident_requires_approval():
     alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
-    plan = FakePlan([FakeAction("rollback", "checkout-service", {"namespace": "demo-app"})],
+    plan = FakePlan([FakeAction("rollback", "checkout-service", _bound("checkout-service"))],
                     risk_level="high")
     # Even without fabricating rates from the critical label, measured outage
     # signals keep the plan behind approval.
@@ -232,7 +248,7 @@ def test_mixed_plan_executes_autonomous_holds_the_rest():
     alert = FakeAlert("warning", {"service": "inventory-service", "namespace": "demo-app"})
     plan = FakePlan([
         FakeAction("restart", "inventory-service", {"namespace": "demo-app"}),
-        FakeAction("rollback", "inventory-service", {"namespace": "demo-app"}),
+        FakeAction("rollback", "inventory-service", _bound("inventory-service")),
     ])
     report = _build(_state(alert, plan))
     # One autonomous (restart), one held (a production rollback) → plan needs approval.
@@ -369,7 +385,7 @@ def test_extract_signals_uses_measured_metrics_from_agent_results():
 def test_critical_incident_with_measured_outage_requires_approval():
     alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
     plan = FakePlan(
-        [FakeAction("rollback", "checkout-service", {"namespace": "demo-app"})],
+        [FakeAction("rollback", "checkout-service", _bound("checkout-service"))],
         risk_level="high",
     )
     state = _state(
@@ -408,7 +424,9 @@ def test_report_is_serializable():
     report = _build(_state(alert, plan))
     d = report.to_dict()
     assert isinstance(d, dict) and d["plan_present"] is True
-    assert d["action_reports"][0]["parameters"] == {}
+    assert json.loads(json.dumps(d))["action_reports"][0]["parameters"] == (
+        d["action_reports"][0]["parameters"]
+    )
 
 
 def test_rebuilt_dry_run_report_has_stable_approval_hash():
@@ -530,7 +548,7 @@ def test_approved_live_applies_held_but_never_blocked_actions():
 def test_apply_skill_learning_records_then_proposes():
     store = InMemorySkillStore()
     alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
-    plan = FakePlan([FakeAction("rollback", "checkout-service", {"namespace": "demo-app"},
+    plan = FakePlan([FakeAction("rollback", "checkout-service", _bound("checkout-service"),
                                 rollback_plan="redeploy")], risk_level="high")
 
     # Incident 1: dry-run executed list alone must not become a successful skill.
@@ -847,6 +865,25 @@ def test_an_autonomous_plan_is_not_called_approved_and_refusals_are_not_delivere
     assert "2/3 notification/read-only action(s) delivered [REFUSED]" in text
 
 
+def test_live_outcome_summary_names_a_withheld_fix():
+    payload = _live_payload(
+        aggregate_decision="autonomous",
+        live_results=[{"action_type": "inspect", "status": "EXECUTED"}],
+        action_reports=[
+            {"action_type": "inspect", "decision": "autonomous"},
+            {
+                "action_type": "rollback",
+                "target": "checkout-service",
+                "decision": "blocked",
+                "reason": "blocked: outside this cluster's scope",
+            },
+        ],
+        verification={},
+    )
+    text = live_outcome_summary(payload)
+    assert "1 withheld: `rollback` on checkout-service — blocked: outside" in text
+
+
 def test_live_outcome_summary_falls_back_when_nothing_ran_live():
     payload = _live_payload(live_results=[])
     assert live_outcome_summary(payload) == payload["summary"]
@@ -905,6 +942,48 @@ def test_the_duplicate_is_only_visible_after_targets_are_canonicalized():
     assert requests[0]["action"]["target"] == "inventory-service"
 
 
+def test_a_write_runs_on_the_deployment_the_plan_names_not_the_alerted_one():
+    """Seen live 2026-12-20: a slow payment-service fired CheckoutHighLatency,
+    the approved plan restarted payment-service, and checkout-service was
+    restarted instead because the alert's label replaced the target."""
+    plan = FakePlan(
+        [
+            FakeAction("restart", "payment-service", {"namespace": "demo-app"}),
+            FakeAction("restart", "inventory-service", {"namespace": "demo-app"}),
+        ]
+    )
+
+    requests = _autonomous_requests(plan)
+
+    assert [r["action"]["target"] for r in requests] == [
+        "payment-service",
+        "inventory-service",
+    ]
+
+
+@pytest.mark.parametrize(
+    "target, expected",
+    [
+        ("payment-service", "payment-service"),
+        ("`deployment/payment-service`", "payment-service"),
+        ("demo-app/payment-service", "payment-service"),
+        ("payment-service pods (canary only)", "payment-service"),
+        ("deployment/payment-service (all pods)", "payment-service"),
+        ("inventory-service:process-handler-pods", "inventory-service"),
+        ("the inventory deployment", "inventory-service"),
+        # Prose about some other service is never run on the alerted one.
+        ("the payment deployment", ""),
+        ("the payment-service deployment behind inventory", ""),
+        ("planner prose target", ""),
+        ("", ""),
+    ],
+)
+def test_write_target_names_an_object_or_nothing(target, expected):
+    from sre_agent.executor import write_target
+
+    assert write_target(target, "inventory-service") == expected
+
+
 def test_the_same_action_type_with_different_parameters_is_not_a_duplicate():
     """The contrast that gives the dedup its meaning: identity is the whole
     mutation, not the action type or the target alone."""
@@ -934,7 +1013,7 @@ def test_a_diagnosed_provider_outage_blocks_restart_and_rollback_but_keeps_the_p
     )
     plan = FakePlan([
         FakeAction("restart", "payment-service", {"namespace": "demo-app"}),
-        FakeAction("rollback", "payment-service", {"namespace": "demo-app"}),
+        FakeAction("rollback", "payment-service", _bound("payment-service")),
         FakeAction("escalate", "payment-service", {"namespace": "demo-app"}),
     ])
     state = _state(alert, plan)
@@ -949,6 +1028,35 @@ def test_a_diagnosed_provider_outage_blocks_restart_and_rollback_but_keeps_the_p
     assert "external provider outage" in by_type["restart"]["reason"]
     assert by_type["escalate"]["decision"] == "autonomous"
     assert report.aggregate_decision == "autonomous"
+
+
+def test_a_bad_deploy_rollback_survives_a_plan_that_rules_the_provider_out():
+    # Paid rehearsal, 2026-12-19: the reflector answered `bad_deploy`, the plan
+    # explained why it was not the provider, and the gate blocked the rollback
+    # as a provider outage. Nobody was asked and checkout stayed broken.
+    alert = FakeAlert(
+        "critical", {"service": "checkout-service", "namespace": "demo-app"}
+    )
+    plan = FakePlan([
+        FakeAction("inspect", "checkout-service", {"namespace": "demo-app"}),
+        FakeAction("rollback", "checkout-service", _bound("checkout-service")),
+    ])
+    plan.hypothesis = (
+        "Step 3 is not supported by any observed payment_provider_up=0 value and "
+        "the log-reason signature contradicts a provider outage, so the remedy is "
+        "to roll the deployment back."
+    )
+    state = _state(alert, plan)
+    for reflector in (
+        {"confidence": 0.9, "hypothesis": "Revision 7 is bad.", "fault_mode": "bad_deploy"},
+        # No structured answer: the prose alone has to be read correctly.
+        {"confidence": 0.9, "hypothesis": "Revision 7 is bad."},
+    ):
+        state["reflector_analysis"] = reflector
+        report = _build(state)
+        by_type = {r["action_type"]: r for r in report.action_reports}
+        assert by_type["rollback"]["decision"] == "requires_approval"
+        assert report.aggregate_decision == "requires_approval"
 
 
 def _gated_plan_with_a_page():

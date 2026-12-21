@@ -46,24 +46,35 @@ def _identity(container: str, role: str) -> dict[str, Any]:
         ) from exc
 
 
-def _compare(api: dict[str, Any], worker: dict[str, Any]) -> None:
+def _compare(
+    api: dict[str, Any],
+    worker: dict[str, Any],
+    expect_code_sha: str | None = None,
+) -> None:
     for key in ("code_sha", "fingerprint", "file_count"):
         if api.get(key) != worker.get(key):
             raise RuntimeParityError(
                 f"API/worker runtime mismatch for {key}: "
                 f"api={api.get(key)!r} worker={worker.get(key)!r}"
             )
+    # Agreeing with each other is not enough after a deploy: both must run
+    # the commit that was released.
+    if expect_code_sha is not None and api.get("code_sha") != expect_code_sha:
+        raise RuntimeParityError(
+            f"runtime code_sha={api.get('code_sha')!r}, released {expect_code_sha!r}"
+        )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api-container", default="sre-agent-api")
     parser.add_argument("--worker-container", default="sre-temporal-worker")
-    args = parser.parse_args()
+    parser.add_argument("--expect-code-sha", default=None)
+    args = parser.parse_args(argv)
 
     api = _identity(args.api_container, "api")
     worker = _identity(args.worker_container, "worker")
-    _compare(api, worker)
+    _compare(api, worker, args.expect_code_sha)
     print(
         "runtime parity passed: "
         f"code_sha={api['code_sha']} fingerprint={api['fingerprint']} "

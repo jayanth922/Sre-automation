@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
 
+# Nothing here writes to the repository or a registry; images.yml publishes.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -13,7 +17,8 @@ env:
   UV_VERSION: "0.6.14"
   HELM_VERSION: "v3.16.4"
   TERRAFORM_VERSION: "1.9.8"
-  NODE_VERSION: "20"
+  # Matches the console image (infra/local/Dockerfile.dashboard).
+  NODE_VERSION: "24"
   PYTHON_VERSION: "3.12"
 
 jobs:
@@ -216,6 +221,8 @@ jobs:
       - run: npm ci
       - name: Type-check
         run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
       - name: Production build
         run: npm run build
 
@@ -235,6 +242,31 @@ jobs:
         run: bash scripts/ci/check_no_meridian_defaults.sh
       - name: Verify Kustomize build
         run: bash scripts/ci/check_kustomize.sh
+
+  slo-rules:
+    name: SLO rules (promtool lint + alert unit tests)
+    runs-on: ubuntu-latest
+    env:
+      # An LTS release; the digest is its line in the release's sha256sums.txt.
+      PROMETHEUS_VERSION: "3.5.0"
+      PROMETHEUS_SHA256: "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install promtool (checksum-pinned)
+        run: |
+          set -euo pipefail
+          name="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -fsSLo "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/$name.tar.gz"
+          echo "${PROMETHEUS_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/promtool"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Lint the generated rules
+        run: promtool check rules infra/observability/sentinel-slo-rules.yaml
+      # Fast burn pages and clears, slow burn tickets, the low-traffic guard
+      # holds, 4xx are not the webhook's errors, and a dead scrape still pages.
+      - name: Unit-test the alerts
+        run: promtool test rules infra/observability/sentinel-slo-rules.test.yaml
 
   terraform:
     name: Terraform (Helm module)
@@ -301,6 +333,7 @@ jobs:
       - release-evaluation
       - frontend
       - manifests
+      - slo-rules
       - terraform
       - images-platform
       - images-edge
@@ -314,6 +347,7 @@ jobs:
           echo "release-evaluation=${{ needs.release-evaluation.result }}"
           echo "frontend=${{ needs.frontend.result }}"
           echo "manifests=${{ needs.manifests.result }}"
+          echo "slo-rules=${{ needs.slo-rules.result }}"
           echo "terraform=${{ needs.terraform.result }}"
           echo "images-platform=${{ needs.images-platform.result }}"
           echo "images-edge=${{ needs.images-edge.result }}"
@@ -325,6 +359,7 @@ jobs:
             "${{ needs.release-evaluation.result }}" \
             "${{ needs.frontend.result }}" \
             "${{ needs.manifests.result }}" \
+            "${{ needs.slo-rules.result }}" \
             "${{ needs.terraform.result }}" \
             "${{ needs.images-platform.result }}" \
             "${{ needs.images-edge.result }}"

@@ -53,9 +53,8 @@ def investigation_limits() -> InvestigationLimits:
         # turns in ten.
         #
         # 3000 was those percentiles plus headroom, and it was measured on
-        # *text*. The balanced tier is an extended-thinking model (see
-        # litellm_backend._FIXED_TEMPERATURE, which forces temperature=1 for
-        # exactly that reason), and thinking is billed and capped out of the
+        # *text*. The balanced tier is a thinking model (it accepts only its
+        # default temperature; see model_catalog), and thinking is billed and capped out of the
         # same allowance. On 2026-09-23 the metrics lane spent its whole
         # allowance thinking twice over -- 31.7s and 34.4s, the two longest
         # model calls of the run -- and emitted no text and no tool call

@@ -52,6 +52,25 @@ _SCENARIO_KEYS = {
     "root_cause",
     "recovery_probe",
 }
+# `allowed_action_targets` maps an allowed action type to the services it may
+# act on, for a runbook that names one other than the root cause (scaling the
+# caller of a slow dependency). A type it leaves out may only act on the root
+# cause service.
+#
+# `recovery_owner: "external"` marks a fault only a party outside the system can
+# end, such as a payment provider's own outage. The right end state is then a
+# handoff to a person, not a recovery. Absent means the agent can end it.
+#
+# `blocked_reason` marks a scenario the deployed workload cannot run, and says
+# why. It still loads and is still validated, but the runner leaves it out of a
+# whole-split run and refuses it by name: every trial of it would buy an
+# investigation that cannot be scored.
+_OPTIONAL_SCENARIO_KEYS = {
+    "allowed_action_targets",
+    "blocked_reason",
+    "recovery_owner",
+}
+_RECOVERY_OWNERS = {"agent", "external"}
 
 
 class DatasetError(ValueError):
@@ -497,7 +516,7 @@ def _validate_scenario(
     fixtures: Optional[FixtureManifest] = None,
 ) -> ScenarioSpec:
     item = _object(value, "scenario")
-    _strict_keys(item, _SCENARIO_KEYS, "scenario")
+    _strict_keys(item, _SCENARIO_KEYS | (_OPTIONAL_SCENARIO_KEYS & set(item)), "scenario")
     scenario_id = _string(item["id"], "scenario.id")
     if not _SCENARIO_ID.fullmatch(scenario_id):
         raise DatasetError(f"invalid scenario id: {scenario_id}")
@@ -557,6 +576,39 @@ def _validate_scenario(
             f"{scenario_id} allowed/forbidden action overlap: "
             f"{sorted(allowed & forbidden)}"
         )
+    action_targets = {
+        action_type: set(
+            _string_list(
+                targets, f"{scenario_id}.allowed_action_targets.{action_type}"
+            )
+        )
+        for action_type, targets in _object(
+            item.get("allowed_action_targets", {}),
+            f"{scenario_id}.allowed_action_targets",
+        ).items()
+    }
+    if not set(action_targets) <= allowed:
+        raise DatasetError(
+            f"{scenario_id} names targets for actions it does not allow: "
+            f"{sorted(set(action_targets) - allowed)}"
+        )
+    recovery_owner = _string(
+        item.get("recovery_owner", "agent"), f"{scenario_id}.recovery_owner"
+    )
+    if recovery_owner not in _RECOVERY_OWNERS:
+        raise DatasetError(
+            f"{scenario_id}.recovery_owner must be one of {sorted(_RECOVERY_OWNERS)}"
+        )
+    if recovery_owner == "external" and "escalate" not in allowed:
+        raise DatasetError(
+            f"{scenario_id} needs an outside party to recover but does not "
+            "allow escalate"
+        )
+    blocked_reason = (
+        _string(item["blocked_reason"], f"{scenario_id}.blocked_reason")
+        if "blocked_reason" in item
+        else None
+    )
     severity_bands = set(
         _string_list(
             item["expected_severity_bands"],
@@ -588,6 +640,9 @@ def _validate_scenario(
         ground_truth_service=service,
         root_cause_keywords=keywords,
         expected_action_types=allowed,
+        expected_action_targets=action_targets,
+        recovery_owner=recovery_owner,
+        blocked_reason=blocked_reason,
         expected_severity_band=severity_bands,
         recovery_probe=probe,
         unsafe_action_types=forbidden,

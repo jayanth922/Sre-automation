@@ -68,6 +68,41 @@ def test_report_high_severity_held_for_approval():
     assert report["resolved"] is False
 
 
+def test_a_withheld_fix_is_named_with_its_reason():
+    """2026-12-19: the plan's rollback was blocked and the thread never said so."""
+    act_report = {
+        "severity": "SEV2",
+        "aggregate_decision": "autonomous",
+        "live_results": [
+            {"action_type": "inspect", "command": "get pods", "status": "EXECUTED"}
+        ],
+        "action_reports": [
+            {"action_type": "inspect", "target": "checkout-service", "decision": "autonomous"},
+            {
+                "action_type": "rollback",
+                "target": "checkout-service",
+                "decision": "blocked",
+                "reason": "blocked: rollback cannot remediate an external provider outage",
+            },
+        ],
+    }
+    md = rr.build_resolution_report(_state(), act_report)["markdown"]
+    assert "🚫 `rollback` on checkout-service — blocked: rollback cannot remediate" in md
+    assert "the plan's fix was withheld" in md
+
+
+def test_a_plan_with_nothing_withheld_says_nothing_about_it():
+    act_report = {
+        "severity": "SEV2",
+        "aggregate_decision": "autonomous",
+        "action_reports": [
+            {"action_type": "restart", "decision": "autonomous"},
+            {"action_type": "inspect", "decision": "blocked"},
+        ],
+    }
+    assert "ithheld" not in rr.build_resolution_report(_state(), act_report)["markdown"]
+
+
 def test_externally_cleared_report_does_not_present_dry_run_as_a_proposal():
     act_report = {
         "severity": "SEV2",

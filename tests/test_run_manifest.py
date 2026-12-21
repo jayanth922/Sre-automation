@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -238,3 +239,66 @@ def test_model_migration_runtime_and_api_wire_manifest_contract():
     assert "uv run alembic upgrade head" in ci_source
     assert "ARG SENTINEL_CODE_SHA=unknown" in docker_source
     assert "SENTINEL_CODE_SHA: ${SENTINEL_CODE_SHA:-unknown}" in compose_source
+
+
+def _release_kwargs(tmp_path, monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("SENTINEL_") and name.endswith("_IMAGE"):
+            monkeypatch.delenv(name)
+    return {
+        "execution_context": _context(),
+        "tools": [_Tool()],
+        "incident_id": uuid.UUID(int=3),
+        "job_id": uuid.UUID(int=4),
+        "input_payload": {"alert": "test"},
+        "root_trace_id": "trace-123",
+        "code_sha": "0123456789abcdef",
+        "prompts": _prompt_loader(tmp_path),
+        "created_at": datetime(2026, 12, 18, tzinfo=timezone.utc),
+    }
+
+
+PINNED = "ghcr.io/jayanth922/sentinel-{}@sha256:" + "a" * 64
+
+
+def test_a_release_records_the_images_it_pinned(tmp_path, monkeypatch):
+    kwargs = _release_kwargs(tmp_path, monkeypatch)
+    local = build_run_manifest(**kwargs)
+    monkeypatch.setenv("SENTINEL_API_IMAGE", PINNED.format("api"))
+    monkeypatch.setenv("SENTINEL_EDGE_K8S_REAL_IMAGE", PINNED.format("edge-k8s_real"))
+    released = build_run_manifest(**kwargs)
+
+    # Outside a release no image is claimed, and none is held against the run.
+    assert local.data["provenance"]["images"] == {}
+    assert released.data["provenance"]["images"] == {
+        "SENTINEL_API_IMAGE": PINNED.format("api"),
+        "SENTINEL_EDGE_K8S_REAL_IMAGE": PINNED.format("edge-k8s_real"),
+    }
+    assert not any("image" in reason for reason in released.non_comparable_reasons)
+    assert released.sha256 != local.sha256
+
+
+def test_an_image_named_by_tag_makes_the_run_non_comparable(tmp_path, monkeypatch):
+    kwargs = _release_kwargs(tmp_path, monkeypatch)
+    monkeypatch.setenv("SENTINEL_API_IMAGE", "ghcr.io/jayanth922/sentinel-api:latest")
+    built = build_run_manifest(**kwargs)
+
+    assert not built.comparable
+    assert (
+        "provenance image SENTINEL_API_IMAGE is not pinned by digest"
+        in built.non_comparable_reasons
+    )
+
+
+def test_the_manifest_records_the_rates_each_route_is_priced_at(tmp_path, monkeypatch):
+    built = build_run_manifest(**_release_kwargs(tmp_path, monkeypatch))
+    models = built.data["models"]
+    prices = models["prices"]
+
+    assert set(prices) == {route["model_id"] for route in models["routes"]}
+    for model, price in prices.items():
+        assert price is not None, model
+        assert price["table"], model
+        base = price["tiers"][0]
+        assert base["above_tokens"] is None
+        assert base["input_cost_per_token"] > 0 and base["output_cost_per_token"] > 0

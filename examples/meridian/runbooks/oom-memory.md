@@ -37,7 +37,7 @@ If yes → **Branch B**, both steps. If no → **Branch B**, step 1 only.
 
 ```
 histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="checkout-service"}[5m])))
-sum(rate(http_errors_total{service="checkout-service"}[5m])) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
+(sum(rate(http_errors_total{service="checkout-service"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service="checkout-service"}[5m])), 1)
 ```
 
 Elevated checkout latency alongside a leak is a **second, independent fault** —

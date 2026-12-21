@@ -1,0 +1,13 @@
+{
+  "service_label": "service",
+  "request_metric": "http_requests_total",
+  "status_label": "status",
+  "error_regex": "5..",
+  "latency_histogram": "http_request_duration_seconds",
+  "cpu_query": "avg(rate(process_cpu_seconds_total{namespace=\"meridian\"}[5m])) * 100",
+  "mem_query": "sum(process_resident_memory_bytes{namespace=\"meridian\"}) / (1024*1024*1024)",
+  "saturation_query": "max(label_replace(avg(rate(process_cpu_seconds_total{namespace=\"meridian\",job=\"$service\"}[5m])) / avg(kube_pod_container_resource_limits{namespace=\"meridian\",resource=\"cpu\",container=\"$service\"}), \"resource\", \"cpu\", \"\", \"\") or label_replace(max(process_resident_memory_bytes{namespace=\"meridian\",job=\"$service\"}) / max(kube_pod_container_resource_limits{namespace=\"meridian\",resource=\"memory\",container=\"$service\"}), \"resource\", \"memory\", \"\", \"\"))",
+  "slo_target": "0.99",
+  "latency_slo_seconds": "1",
+  "latency_slo_target": "0.95"
+}

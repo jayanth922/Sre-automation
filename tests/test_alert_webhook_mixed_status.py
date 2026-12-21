@@ -175,7 +175,7 @@ def test_the_condition_is_reconciled_once_every_series_has_cleared(webhook):
     call, store = webhook
     tracking = store.open(
         "[inventory-service] InventorySlowQueries",
-        status=models.IncidentStatus.REMEDIATION_IN_PROGRESS,
+        status=models.IncidentStatus.AWAITING_APPROVAL,
     )
 
     result = call([_alert("resolved", query=f"q-{i}") for i in range(7)])
@@ -225,6 +225,54 @@ def test_a_firing_series_still_opens_an_incident_when_there_is_none(webhook):
     assert result["incidents_created"] == 1
     assert len(store.incidents) == 1
     assert store.reconcile_calls == []
+
+
+# Sentinel's own SLO alerts must never come back in through this webhook: the
+# agent would spend the budget the alert reports on, and an intake outage would
+# page into the intake that is down.
+
+
+def _own_alerts():
+    import yaml
+
+    from sre_agent import self_slis
+
+    rules = yaml.safe_load(self_slis.rules_yaml())
+    return [
+        {
+            "status": "firing",
+            "labels": {"alertname": rule["alert"], **rule["labels"]},
+            "annotations": rule["annotations"],
+            "startsAt": "2026-12-18T09:00:00Z",
+            "endsAt": "",
+        }
+        for group in rules["groups"]
+        for rule in group["rules"]
+        if "alert" in rule
+    ]
+
+
+def test_sentinels_own_alerts_are_acknowledged_and_never_investigated(webhook):
+    call, store = webhook
+    own = _own_alerts()
+
+    result = call(own)
+
+    assert store.incidents == []
+    assert result["ignored_self_alerts"] == len(own)
+    assert result["incidents_created"] == 0
+
+
+def test_a_customer_alert_in_the_same_delivery_is_still_handled(webhook):
+    call, store = webhook
+
+    result = call([_own_alerts()[0], _alert("firing")])
+
+    assert [incident.title for incident in store.incidents] == [
+        "[inventory-service] InventorySlowQueries"
+    ]
+    assert result["ignored_self_alerts"] == 1
+    assert result["received"] == 1
 
 
 if __name__ == "__main__":

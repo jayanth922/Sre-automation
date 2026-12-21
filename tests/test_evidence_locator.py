@@ -168,6 +168,38 @@ def test_one_agreeing_call_among_several_is_enough():
     assert check_case(case, CATALOG).state == "PASS"
 
 
+def test_a_call_the_runtime_made_before_the_first_turn_is_a_recorded_call():
+    """Dev run of 2026-12-20: the runtime had already called get_golden_signals
+    for the metrics specialist, so no transcript turn holds it, and a true
+    citation of its reading was failed as invented."""
+    from sre_agent.agent_nodes import _probe_measurement_note
+    from sre_agent.prompt_guard import wrap_untrusted
+    from sre_agent.runbook_probe import GOLDEN_SIGNALS_PROBE_SOURCE
+
+    note = _probe_measurement_note(
+        wrap_untrusted(
+            GOLDEN_SIGNALS_PROBE_SOURCE,
+            'get_golden_signals(service="checkout-service", time="now")\n'
+            "  traffic_rps=2.322; errors_5xx_rps=1.115",
+        )
+    )
+    case = _case(
+        [
+            'get_golden_signals(service="checkout-service", time="now") — traffic_rps=2.322',
+            "get_golden_signals(service=payment-service) — traffic_rps=9",
+        ],
+        [_transcript(("list_pods", {}))],
+    )
+    catalog = CATALOG | {"get_golden_signals"}
+    assert check_case(case, catalog=catalog).entries[0].state == "UNLOCATABLE"
+
+    case["review_input"]["timeline_events"] = [
+        {"event_type": "finding", "payload": {"raw_response": "Report.\n\n" + note}}
+    ]
+    result = check_case(case, catalog=catalog)
+    assert [e.state for e in result.entries] == ["LOCATED", "UNLOCATABLE"]
+
+
 def test_a_name_outside_the_catalog_is_left_to_the_judge():
     case = _case(
         ["payment_provider_up (service=payment-service) = 0 for 6m"],

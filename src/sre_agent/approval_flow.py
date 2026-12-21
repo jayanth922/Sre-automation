@@ -10,7 +10,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +185,99 @@ _DECISION_MARK = {
 APPROVAL_COMMAND = "approve fix"
 
 
+def _images_text(images: Any) -> str:
+    if not isinstance(images, dict) or not images:
+        return "images unknown"
+    if len(images) == 1:
+        return str(next(iter(images.values())))
+    return ", ".join(f"{name}={image}" for name, image in sorted(images.items()))
+
+
+def _rollback_binding_lines(rep: Dict[str, Any]) -> List[str]:
+    """What a rollback restores, what it replaces, and the command that runs.
+
+    The approver is authorizing a move between two specific templates, not
+    "undo": these are the states the approval hash binds, and the only two in
+    which the rollback will act.
+    """
+    from sre_agent.rollback_binding import bound_rollback, rollback_command
+
+    if str(rep.get("action_type") or "").lower() != "rollback":
+        return []
+    binding = bound_rollback(rep.get("parameters"))
+    if binding is None:
+        return []
+
+    def revision(prefix: str) -> str:
+        number = binding.get(f"{prefix}_revision")
+        label = f"revision {number}, " if number is not None else ""
+        return (
+            f"`{binding[f'{prefix}_template_hash']}` "
+            f"({label}{_images_text(binding.get(f'{prefix}_images'))})"
+        )
+
+    command = str(rep.get("command") or rollback_command(binding))
+    return [
+        f"    ↳ from template {revision('expected')} to {revision('to')}",
+        f"    ↳ runs only while deployment/{binding['deployment']} is still on "
+        f"`{binding['expected_template_hash']}`; any other state is refused as drift",
+        f"    ↳ `{command}`",
+    ]
+
+
+def _precondition_lines(rep: Dict[str, Any]) -> List[str]:
+    """The cluster state a restart, scale, config patch or pod recreation is
+    bound to, and what it overwrites. The approval hash covers exactly this;
+    any other state at execution is refused as drift."""
+    from types import SimpleNamespace
+
+    from sre_agent.executor import _redact_env_value, executor_tool_for_action
+    from sre_agent.write_preconditions import bound_precondition
+
+    parameters = rep.get("parameters")
+    tool = executor_tool_for_action(
+        SimpleNamespace(action_type=str(rep.get("action_type") or "").lower(), parameters=parameters)
+    )
+    binding = bound_precondition(tool, parameters)
+    if binding is None:
+        return []
+
+    def unset(value: Any) -> str:
+        return "unset" if value is None else str(value)
+
+    if tool == "scale_deployment":
+        return [
+            f"    ↳ runs only while deployment/{binding['deployment']} asks for "
+            f"{binding['expected_replicas']} replicas; any other count is refused as drift"
+        ]
+    if tool == "recreate_pod":
+        owner = binding.get("owner") or {}
+        return [
+            f"    ↳ deletes only pod incarnation `{binding['expected_uid']}` "
+            f"({owner.get('kind')}/{owner.get('name')} recreates it); "
+            "a pod already replaced is left alone"
+        ]
+    revision = binding.get("expected_revision")
+    label = f"revision {revision}, " if revision is not None else ""
+    lines = [
+        f"    ↳ runs only while deployment/{binding['deployment']} is on template "
+        f"`{binding['expected_template_hash']}` ({label}"
+        f"{_images_text(binding.get('expected_images'))}); any other is refused as drift"
+    ]
+    if "prior_limits" in binding:
+        overwritten = ", ".join(
+            f"{key} {unset(value)}" for key, value in sorted(binding["prior_limits"].items())
+        )
+        lines.append(f"    ↳ replaces container `{binding['container']}` limits: {overwritten}")
+    if "prior_env" in binding:
+        overwritten = ", ".join(
+            f"{key}={_redact_env_value(key, value) if value is not None else '(unset)'}"
+            for key, value in sorted(binding["prior_env"].items())
+        )
+        lines.append(f"    ↳ replaces container `{binding['container']}` env: {overwritten}")
+    return lines
+
+
 def format_approval_request(
     report_payload: Dict[str, Any],
     expires_at: datetime,
@@ -280,6 +373,8 @@ def format_approval_request(
             f" — {action_decision} ({rep.get('reversibility') or 'unknown'})"
         )
         lines.append(f"{line}: {reason}" if reason else line)
+        lines += _rollback_binding_lines(rep)
+        lines += _precondition_lines(rep)
     if len(reports) > max_actions:
         lines.append(f"… and {len(reports) - max_actions} more.")
 
@@ -323,6 +418,69 @@ def current_approval_interrupt(snapshot: Any) -> Optional[Dict[str, Any]]:
             if isinstance(value, dict) and value.get("type") == "approval_required":
                 return value
     return None
+
+
+# The run identity the investigation's model calls and tool spans carried.
+RUN_IDENTITY_KEYS = ("root_trace_id", "run_manifest_id", "job_id")
+
+
+def resume_remediation_config(
+    *,
+    thread_id: str,
+    context: Any,
+    incident_id: Any,
+    approver_user_id: Any,
+    approval_request_id: Any,
+    action_hash: str,
+    state_values: Any = None,
+    org_langfuse: Optional[Dict[str, Optional[str]]] = None,
+    trigger: str = "slack-approval",
+) -> Optional[Dict[str, Any]]:
+    """The run config that resumes an approved plan on its checkpointed thread.
+
+    Same Langfuse session as the investigation that produced the plan (the
+    incident id), so the tracing UI shows the whole human-in-the-loop workflow
+    in order: investigate → Slack approval → remediate.
+
+    ``state_values`` is the checkpointed state, and its run identity (root
+    trace, run manifest, job) goes into the config: model accounting reads it
+    from there, and ``thread_config`` attaches the trace-evidence callback only
+    when a root trace is present. Without it the resumed half of the run -- the
+    half that writes to the cluster -- accounted every model call as incomplete
+    and recorded none of its model or tool spans.
+
+    Both approval surfaces build their config here, told apart only by
+    ``trigger``. The dashboard used to build its own without the identity, so a
+    run approved there left the resumed half out of its cost and evidence.
+    """
+    from sre_agent import tracing
+    from sre_agent.checkpointer import thread_config
+
+    state_metadata = state_values.get("metadata") if isinstance(state_values, dict) else None
+    identity = {
+        key: str(state_metadata[key])
+        for key in RUN_IDENTITY_KEYS
+        if isinstance(state_metadata, dict) and state_metadata.get(key)
+    }
+    return thread_config(
+        thread_id,
+        {
+            "metadata": tracing.trace_attributes(
+                "resume-remediation",
+                context=context,
+                session_id=str(incident_id),
+                user_id=str(approver_user_id),
+                trigger=trigger,
+                metadata={
+                    **identity,
+                    "incident_id": str(incident_id),
+                    "approval_request_id": str(approval_request_id),
+                    "action_hash": action_hash,
+                },
+            ),
+        },
+        org_langfuse=org_langfuse,
+    )
 
 
 async def create_or_reuse_pending_approval(
@@ -634,8 +792,7 @@ async def acknowledge_incident_resolution(
     """CAS an incident's status PENDING_ACKNOWLEDGMENT -> RESOLVED once a
     human confirms a verified fix actually worked, and fire the same
     side effects the old auto-resolve path used to fire inline (closing the
-    war room, publishing the "resolved" lifecycle event, transitioning any
-    linked Jira issue). Shared by the dashboard's resolve action and Slack's
+    war room and publishing the "resolved" lifecycle event). Shared by the dashboard's resolve action and Slack's
     "acknowledge" command (src/sre_agent/war_room.py) so neither surface can
     race the other into a double resolution.
 
@@ -687,6 +844,10 @@ async def acknowledge_incident_resolution(
     return incident
 
 
+# `resolution` of a close made by the benchmark harness at trial teardown.
+HARNESS_TEARDOWN_RESOLUTION = "harness_teardown"
+
+
 async def fire_resolution_side_effects(
     incident: Any,
     organization_id: str,
@@ -694,6 +855,7 @@ async def fire_resolution_side_effects(
     *,
     actor: Optional[str] = None,
     resolution: str = "mark_resolved",
+    fix_verified: bool = False,
 ) -> None:
     """Human resolution: stop investigation, record it, close communications.
 
@@ -750,7 +912,21 @@ async def fire_resolution_side_effects(
                 incident_id,
                 notify_err,
             )
-        if not notified:
+        # An incident closed before its war room opened has no thread and no
+        # reader who was told it started, so there is no lost notice to raise
+        # (2026-12-21: three cascade siblings closed at teardown logged three
+        # false ERRORs). Same rule as the external-clear path below.
+        has_thread = bool(
+            getattr(incident, "slack_channel", None)
+            and getattr(incident, "slack_thread_ts", None)
+        )
+        if not notified and not has_thread:
+            logger.info(
+                "Incident %s resolved and its investigation cancelled before "
+                "its war room opened; no Slack thread to notify",
+                incident_id,
+            )
+        elif not notified:
             logger.error(
                 "Incident %s resolved and its investigation cancelled, but NO "
                 "Slack notice was delivered to the thread",
@@ -771,9 +947,33 @@ async def fire_resolution_side_effects(
     # own errors, and a failed audit row must not undo a resolution that has
     # already committed.
     who = actor or "A human"
-    if resolution == "acknowledged":
+    speaker_role = "user"
+    if resolution == HARNESS_TEARDOWN_RESOLUTION:
+        # The benchmark harness closing its own trial's incident. It signs in
+        # as an operator account, so without this the row said "Marked
+        # resolved by a human" (rehearsal 5, 2026-12-19, 2bcb326e): a harness
+        # action recorded as human judgement.
+        speaker_role = "system"
+        title = "Closed by the benchmark harness"
+        content = (
+            f"The benchmark harness ({actor or 'unnamed account'}) closed this "
+            "incident at the end of its trial. No human checked it. "
+        ) + (
+            "The agent had already verified its fix."
+            if fix_verified
+            else "The agent had not verified a fix."
+        )
+    elif resolution == "acknowledged":
         title = "Verified fix acknowledged"
         content = f"{who} confirmed the agent's verified fix actually worked."
+    elif fix_verified:
+        # Closed by hand while the agent's own verified fix was waiting to be
+        # acknowledged: a human close, but not one without a verified fix.
+        title = "Marked resolved by a human"
+        content = (
+            f"{who} closed this incident. The agent had already verified its fix "
+            "and was waiting for someone to acknowledge it."
+        )
     else:
         title = "Marked resolved by a human"
         content = (
@@ -788,11 +988,12 @@ async def fire_resolution_side_effects(
     await emit_timeline_event(
         incident_id,
         "incident_resolved",
-        "user",
+        speaker_role,
         title,
         content,
         payload={
             "resolution": resolution,
+            "fix_verified": fix_verified or resolution == "acknowledged",
             "actor": actor,
             "cancelled_jobs": [str(job_id) for job_id in cancelled],
         },
@@ -980,16 +1181,6 @@ async def _finalize_resolution_integrations(
             incident_id,
             publish_err,
         )
-    try:
-        from .integrations.jira import transition_jira_issue
-
-        await transition_jira_issue(
-            incident_id, str(cluster_id), str(models.IncidentStatus.RESOLVED)
-        )
-    except Exception as jira_err:
-        logger.warning(
-            "Could not transition Jira issue for %s: %s", incident_id, jira_err
-        )
 
 
 async def mark_incident_resolved_by_human(
@@ -998,6 +1189,7 @@ async def mark_incident_resolved_by_human(
     organization_id: str,
     cluster_id: str,
     actor: Optional[str] = None,
+    resolution: str = "mark_resolved",
 ) -> Optional[Any]:
     """Close an incident the pipeline itself can never close.
 
@@ -1024,7 +1216,8 @@ async def mark_incident_resolved_by_human(
     now = utc_now()
 
     async with database.AsyncSessionLocal() as db:
-        incident = await db.get(models.Incident, incident_uuid)
+        # Locked, so the status read here is the one this close replaces.
+        incident = await db.get(models.Incident, incident_uuid, with_for_update=True)
         if incident is None or str(incident.cluster_id) != str(cluster_uuid):
             return None
         cluster = await db.get(models.Cluster, cluster_uuid)
@@ -1032,6 +1225,7 @@ async def mark_incident_resolved_by_human(
             return None
         if incident.status == models.IncidentStatus.RESOLVED:
             return incident
+        fix_verified = incident.status == models.IncidentStatus.PENDING_ACKNOWLEDGMENT
 
         cas = await db.execute(
             update(models.Incident)
@@ -1050,7 +1244,12 @@ async def mark_incident_resolved_by_human(
         await db.refresh(incident)
 
     await fire_resolution_side_effects(
-        incident, organization_id, cluster_id, actor=actor
+        incident,
+        organization_id,
+        cluster_id,
+        actor=actor,
+        resolution=resolution,
+        fix_verified=fix_verified,
     )
     return incident
 
@@ -1194,6 +1393,131 @@ async def notify_authorized(
         return False
 
 
+def finish_resumed_run(
+    root_trace_id: str, *, status: str, error_type: Optional[str] = None
+) -> None:
+    """Close the half of a run an approval resumed, as the alert path closed
+    the half before it: success, or the error the resume raised."""
+    from .model_accounting import get_model_accounting_recorder
+    from .trace_evidence import get_run_trace_recorder
+
+    get_model_accounting_recorder().finalize_trace(
+        root_trace_id, status=status, reason=error_type
+    )
+    get_run_trace_recorder().finish_run(
+        root_trace_id, status=status, error_type=error_type
+    )
+
+
+def fold_resumed_run(
+    paused_result: Dict[str, Any],
+    *,
+    root_trace_id: str,
+    approval_request_id: str,
+    status: str,
+    error_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fold the finished resumed half of a run into the job's result, which
+    the investigation persisted when it paused at the approval gate.
+
+    Without this the job's record ends at the approval request: the cluster
+    write, its verification and the runbook writer's model call are missing
+    from its cost and from its trace evidence, which still reports the act
+    path as entered but unfinished.
+
+    When this process still holds every record the paused summary was built
+    from, the whole run is re-summarized in place of it. When it does not -- a
+    restart between pause and approval -- the paused summary is kept and the
+    resumed half is recorded beside it, under ``accounting_scope:
+    "split_at_approval"``, so no cost is overwritten by a smaller one.
+    """
+    from .model_accounting import get_model_accounting_recorder
+    from .trace_evidence import get_run_trace_recorder
+
+    accounting_recorder = get_model_accounting_recorder()
+    trace_recorder = get_run_trace_recorder()
+    model_accounting = accounting_recorder.summary(root_trace_id=root_trace_id)
+    trace_completeness = trace_recorder.summary(
+        root_trace_id=root_trace_id, model_accounting=model_accounting
+    )
+
+    result = dict(paused_result)
+    resumed = {
+        "approval_request_id": str(approval_request_id),
+        "status": status,
+        "error_type": error_type,
+    }
+    if accounting_recorder.continues(
+        paused_result.get("model_accounting"), root_trace_id=root_trace_id
+    ):
+        result["model_accounting"] = model_accounting
+        result["trace_completeness"] = trace_completeness
+        result["accounting_scope"] = "whole_run"
+    else:
+        result["model_accounting_after_approval"] = model_accounting
+        result["trace_completeness_after_approval"] = trace_completeness
+        result["accounting_scope"] = "split_at_approval"
+    result["resumed_after_approval"] = resumed
+    return result
+
+
+async def record_resumed_run(
+    state_values: Any,
+    *,
+    approval_request_id: str,
+    status: str,
+    error_type: Optional[str] = None,
+) -> None:
+    """``finish_resumed_run``, then ``fold_resumed_run`` applied to the run's
+    job row under its lock.
+
+    Never raises: the cluster write already happened, and failing to record
+    its cost must not turn into a failed approval.
+    """
+    from sqlalchemy import select, update
+
+    from backend import database, models
+
+    metadata = state_values.get("metadata") if isinstance(state_values, dict) else None
+    root_trace_id = str((metadata or {}).get("root_trace_id") or "")
+    job_id = (metadata or {}).get("job_id")
+    if not root_trace_id:
+        logger.warning("Resumed run has no root trace; its cost is not recorded")
+        return
+    try:
+        finish_resumed_run(root_trace_id, status=status, error_type=error_type)
+        if not job_id:
+            logger.warning("Resumed run %s has no job to record it on", root_trace_id)
+            return
+        async with database.AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    select(models.Job)
+                    .where(models.Job.id == uuid.UUID(str(job_id)))
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                logger.warning("Job %s of a resumed run is gone", job_id)
+                return
+            paused = json.loads(row.result) if row.result else {}
+            folded = fold_resumed_run(
+                paused if isinstance(paused, dict) else {},
+                root_trace_id=root_trace_id,
+                approval_request_id=approval_request_id,
+                status=status,
+                error_type=error_type,
+            )
+            await db.execute(
+                update(models.Job)
+                .where(models.Job.id == row.id)
+                .values(result=json.dumps(folded))
+            )
+            await db.commit()
+    except Exception:
+        logger.exception("Recording the resumed run on job %s failed", job_id)
+
+
 async def decide_action_approval(
     *,
     approval_request_id: str,
@@ -1272,7 +1596,6 @@ async def decide_action_approval(
         )
 
         from sre_agent.agent_runtime import get_agent_runtime
-        from sre_agent.checkpointer import thread_config
 
         try:
             runtime = await get_agent_runtime(uuid.UUID(str(cluster_id)))
@@ -1282,27 +1605,20 @@ async def decide_action_approval(
         from sre_agent import tracing
 
         org_langfuse = runtime.context.org_langfuse_credentials()
-        # Same Langfuse session as the investigation that produced this plan
-        # (the incident id), so the tracing UI shows the whole human-in-the-loop
-        # workflow in order: investigate → Slack approval → remediate.
-        config = thread_config(
-            pending.thread_id,
-            {
-                "metadata": tracing.trace_attributes(
-                    "resume-remediation",
-                    context=runtime.context,
-                    session_id=str(incident_id),
-                    user_id=str(approver_user_id),
-                    trigger="slack-approval",
-                    metadata={
-                        "incident_id": str(incident_id),
-                        "approval_request_id": str(pending.id),
-                        "action_hash": pending.action_hash,
-                    },
-                ),
-            },
-            org_langfuse=org_langfuse,
-        )
+
+        def resume_config(state_values: Any = None) -> Optional[Dict[str, Any]]:
+            return resume_remediation_config(
+                thread_id=pending.thread_id,
+                context=runtime.context,
+                incident_id=incident_id,
+                approver_user_id=approver_user_id,
+                approval_request_id=pending.id,
+                action_hash=pending.action_hash,
+                state_values=state_values,
+                org_langfuse=org_langfuse,
+            )
+
+        config = resume_config()
         configurable = (config or {}).get("configurable", {})
         if configurable.get("thread_id") != pending.thread_id:
             raise RuntimeError("Durable checkpointing is required for approvals")
@@ -1328,6 +1644,9 @@ async def decide_action_approval(
             or not secrets.compare_digest(current_hash, pending.action_hash)
         ):
             raise ApprovalValidationError("hash_mismatch")
+        # Remediate under the run identity the plan was proposed under.
+        paused_state = snapshot.values
+        config = resume_config(paused_state)
 
         cas = await db.execute(
             update(models.ApprovalRequest)
@@ -1349,6 +1668,7 @@ async def decide_action_approval(
     await notify_authorized(on_authorized, approval_request_id)
 
     from langgraph.types import Command
+
     from .redis_state_store import get_state_store
 
     state_store = get_state_store()
@@ -1405,7 +1725,16 @@ async def decide_action_approval(
             )
     except Exception as exc:
         state_store.set(session_id, {"status": "ERROR", "error": str(exc)}, ttl=3600)
+        await record_resumed_run(
+            paused_state,
+            approval_request_id=str(pending.id),
+            status="error",
+            error_type=type(exc).__name__,
+        )
         raise RuntimeError("Approved action failed to resume") from exc
+    await record_resumed_run(
+        paused_state, approval_request_id=str(pending.id), status="success"
+    )
 
     # Terminal live state. Without this the last thing written is the final
     # node's "RUNNING", so "what's happening right now" keeps answering with a

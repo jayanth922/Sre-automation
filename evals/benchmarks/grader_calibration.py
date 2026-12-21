@@ -12,6 +12,9 @@ from typing import Literal, Optional
 
 RUBRIC_VERSION = "sre-structured-v1"
 CRITERIA = ("causal_chain", "evidence_support")
+# Labels a model made carry this prefix. They are useful as a draft, but the gate
+# measures agreement between people, so one must never stand in for a rater.
+AI_LABELER_PREFIX = "ai-"
 HumanJudgment = Literal["PASS", "FAIL"]
 
 
@@ -115,9 +118,14 @@ def _parse_label(payload: object, line_number: int) -> HumanLabel:
         normalized_rationales[criterion] = _string(
             rationales[criterion], f"{field}.{criterion} rationale"
         )
+    labeler_id = _string(payload["labeler_id"], f"{field}.labeler_id")
+    if labeler_id.lower().startswith(AI_LABELER_PREFIX):
+        raise CalibrationError(
+            f"{field} was labeled by a model ({labeler_id}); only human labels count"
+        )
     return HumanLabel(
         blind_case_id=_string(payload["blind_case_id"], f"{field}.blind_case_id"),
-        labeler_id=_string(payload["labeler_id"], f"{field}.labeler_id"),
+        labeler_id=labeler_id,
         labeled_at=_timestamp(payload["labeled_at"], f"{field}.labeled_at"),
         criterion_labels=normalized_labels,
         rationales=normalized_rationales,

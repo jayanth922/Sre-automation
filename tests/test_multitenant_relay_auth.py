@@ -57,6 +57,15 @@ async def test_build_relay_headers_adds_github_relay_when_pat_present(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_repository_without_a_token_is_still_relayed():
+    """A public repository can be read anonymously, and a server told nothing
+    answers from its own static repository instead."""
+    headers = await relay_auth.build_relay_headers(_context(github_repo="acme/widgets"))
+    assert headers[relay_auth.GITHUB_REPO_HEADER] == "acme/widgets"
+    assert relay_auth.GITHUB_TOKEN_HEADER not in headers
+
+
+@pytest.mark.asyncio
 async def test_build_relay_headers_omits_github_relay_without_repo(monkeypatch):
     monkeypatch.delenv("GITHUB_APP_ID", raising=False)
     monkeypatch.delenv("GITHUB_APP_PRIVATE_KEY", raising=False)

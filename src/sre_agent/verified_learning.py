@@ -4,7 +4,8 @@
 Blocked, dry-run, failed, and unknown outcomes never become successful memory,
 skills, or runbooks. Negative examples are retained with provenance so the system
 can learn what not to repeat, and artifacts can be invalidated when evidence
-reverses.
+reverses. A run that only handed the incident to a person teaches neither: the
+agent changed nothing, so nothing it did was shown to work or to fail.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ OutcomeClass = Literal[
     "failed",
     "unknown",
     "incomplete",
+    "handed_off",
 ]
 ArtifactKind = Literal["memory", "skill", "runbook"]
 _SUCCESS_STATUSES = {"EXECUTED", "OK", "SUCCESS", "REVERT_REQUESTED"}
@@ -192,6 +194,32 @@ def live_failed_actions(live_results: Any = None) -> list[dict[str, Any]]:
     ]
 
 
+def handed_off_only(
+    act_report: Any = None, live_results: Any = None, executed: Any = None
+) -> bool:
+    """Did the plan change nothing and really page a person?
+
+    Every action counts, including those policy blocked or the executor
+    refused: a plan that wanted a change and did not get one is not a handoff.
+    """
+    try:
+        from .executor import NON_MUTATING_ACTIONS, NOTIFY_ONLY_ACTIONS
+    except ImportError:  # loaded by path, with no package
+        from sre_agent.executor import NON_MUTATING_ACTIONS, NOTIFY_ONLY_ACTIONS
+
+    def action_type(action: dict[str, Any]) -> str:
+        return str(action.get("action_type", "") or "").lower()
+
+    planned = _list_actions(_get(act_report, "action_reports"), executed, live_results)
+    if any(action_type(action) not in NON_MUTATING_ACTIONS for action in planned):
+        return False
+    return any(
+        action_type(action) in NOTIFY_ONLY_ACTIONS
+        and str(action.get("status", "") or "").upper() in _SUCCESS_STATUSES
+        for action in _list_actions(live_results)
+    )
+
+
 def assess_learning_eligibility(
     *,
     act_report: Any = None,
@@ -263,6 +291,13 @@ def assess_learning_eligibility(
     elif aggregate in {"blocked", "block"} and not human_approved:
         reasons.append("plan was blocked without human approval")
         outcome = "blocked"
+    elif handed_off_only(act_report, live_results, executed):
+        # Ahead of the dry-run branch for the reason given below: the planning
+        # pass leaves the escalation in `executed` as a dry run. On 2026-12-20
+        # 77219d10 rightly paged a person about a payment provider's outage and
+        # was written up as a negative runbook, which taught the next run not to.
+        reasons.append("the plan changed nothing and handed the incident to a person")
+        outcome = "handed_off"
     elif failed_live and not live:
         # Ordered ahead of the dry-run branch on purpose: the planning pass
         # leaves read-only actions in `executed` on every run, so a live run
@@ -372,6 +407,8 @@ def build_negative_exemplar(
 ) -> NegativeExemplar:
     if eligibility.eligible_for_success:
         raise VerifiedLearningError("verified success is not a negative exemplar")
+    if eligibility.outcome_class == "handed_off":
+        raise VerifiedLearningError("a handoff is not a negative exemplar")
     if not incident_id or not str(incident_id).strip():
         raise VerifiedLearningError("negative exemplars require an incident_id")
     provenance = build_provenance(

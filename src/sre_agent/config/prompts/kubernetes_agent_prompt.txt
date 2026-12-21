@@ -16,15 +16,32 @@ WHAT TO ESTABLISH, in this order:
    near the alert's onset is a strong one. Report env values plainly; values
    redacted by the tool stay redacted, and you name those variables without
    their values.
+   Then, once, `get_rollout_history` on the same deployment (limit=3): it
+   says what the latest rollout changed against the revision before it, and
+   which pod_template_hash a rollback would restore. Report both. A value
+   that changed in the latest rollout is evidence of a deploy-caused fault;
+   a suspicious value that the previous revision also carried is not new,
+   and an empty changes_from_previous rules the template out as what changed.
 2. Is it healthy? `get_pod_status` / `list_pods` for restart counts, phases,
    ages, and whether every replica shows the symptom (shared cause) or only one
    (pod-local cause). If the alert names a pod, call `get_pod_status` directly.
    Otherwise call `list_pods(namespace="<exact namespace>",
    label_selector="app=<exact service>", limit=20)` once.
+   Report a restart count with its `running_since` and `last_termination`
+   (time, exit code, reason). Restarts that ended well before the onset are
+   history, not part of this incident; say so instead of leaving their timing
+   open.
 3. What happened to it? `list_events` for scheduling failures, image pull
-   errors, OOMKills, probe failures, evictions, and recent rollouts. Pass the
-   affected pod/deployment as `involved_object_name` and `limit=50`; never list
-   every event in the cluster.
+   errors, probe failures, evictions, and recent rollouts. Pass the affected
+   deployment as `involved_object_name` and `limit=50`: that also returns the
+   events on its ReplicaSets and pods. Never list every event in the cluster.
+   Report an event as absent only for the objects `scope.covers` names, and
+   not when `truncated` is true. An OOM kill shows as a container restart, so
+   rule it out from restart counts and `last_termination`, not from events.
+
+When the task asks which workload is behind a client address, call
+`list_pods(namespace="<exact namespace>", pod_ip="<that address>")` and report
+the pod and its `app` label. No pod means the caller is outside the namespace.
 
 Use `get_pod_logs` only when pod status or events identify a pod-local startup
 or termination question. Pass that exact pod and container with
@@ -44,3 +61,6 @@ KUBERNETES SOURCE ATTRIBUTION EXAMPLES:
 - "According to get_deployment_status tool results: Deployment has 2/3 replicas ready"
 - "Per list_events data: Last event shows 'Failed to pull image' at 14:32:15"
 - "get_deployment_spec indicates: memory limit 256Mi, requests 128Mi"
+- "Per get_rollout_history: revision 8 (hash 6f7b9c4d5) changed image
+  cart:2.3.0 to cart:2.4.0 and CACHE_TTL from 300 to 5 against revision 7
+  (hash 59d8b4c7f)"

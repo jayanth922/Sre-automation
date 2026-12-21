@@ -51,10 +51,18 @@ from .executor import (
     NON_MUTATING_ACTIONS,
     NOTIFY_ONLY_ACTIONS,
     Executor,
+    build_command,
     live_tool_for_action,
     missing_capability_reason,
+    withheld_mutations,
+    write_target,
 )
-from .mutation_gateway import MutationGateContext, MutationRejected, authorize_and_execute
+from .mutation_gateway import (
+    ESCALATING_REJECTIONS,
+    MutationGateContext,
+    MutationRejected,
+    authorize_and_execute,
+)
 from .policy_gate import (
     AutonomyDecision,
     decide_plan,
@@ -62,6 +70,7 @@ from .policy_gate import (
     diagnosed_memory_leak,
     unfit_remedy_reason,
 )
+from .write_preconditions import addresses_pod
 from .severity_engine import (
     EvidenceLink,
     IncidentSignals,
@@ -543,13 +552,10 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
             source_prefix="platform_telemetry",
         )
 
-    for key, value in measured.items():
-        if value is None:
-            links.append(evidence(key, None, source="missing", unknown=True))
-        elif not any(link.field == key and not link.unknown for link in links):
-            links.append(evidence(key, value, source="alert_labels_or_annotations"))
-
     # Named service from labels is one affected service — not agent_result keys.
+    # Settled before the missing-value pass below, which otherwise recorded
+    # `affected_services` twice in one decision: first "missing", then 1 from
+    # this label (rehearsal 4, 2026-12-19).
     if measured["affected_services"] is None and service:
         measured["affected_services"] = 1
         links.append(
@@ -559,6 +565,12 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
                 source=f"alert_label:service={service}",
             )
         )
+
+    for key, value in measured.items():
+        if value is None:
+            links.append(evidence(key, None, source="missing", unknown=True))
+        elif not any(link.field == key and not link.unknown for link in links):
+            links.append(evidence(key, value, source="alert_labels_or_annotations"))
 
     reflector = _get(state, "reflector_analysis")
     confidence = _as_float(_get(reflector, "confidence"))
@@ -731,8 +743,11 @@ def build_act_report(
         _get(_get(state, "reflector_analysis"), "hypothesis"),
         _get(plan, "hypothesis"),
     )
-    memory_leak = diagnosed_memory_leak(*diagnoses)
-    dependency_outage = diagnosed_dependency_outage(*diagnoses)
+    fault_mode = _get(_get(state, "reflector_analysis"), "fault_mode")
+    memory_leak = diagnosed_memory_leak(*diagnoses, fault_mode=fault_mode)
+    dependency_outage = diagnosed_dependency_outage(
+        *diagnoses, fault_mode=fault_mode
+    )
 
     for action, gd in zip(actions, per_action):
         params = getattr(action, "parameters", None)
@@ -782,7 +797,7 @@ def build_act_report(
         if rep["action_type"].lower() in EXECUTOR_TOOL_MAP and live_tool_for_action(action) is None:
             blocked_no_capability += 1
             rep["decision"] = AutonomyDecision.BLOCKED.value
-            rep["reason"] = missing_capability_reason(rep["action_type"].lower())
+            rep["reason"] = missing_capability_reason(rep["action_type"].lower(), params)
             action_reports.append(rep)
             continue
 
@@ -805,6 +820,10 @@ def build_act_report(
             rep["audit_hash"] = result.audit.get("content_hash")
             rep["rollback_command"] = result.rollback_command
             executed.append(rep)
+        elif rep["action_type"].lower() == "rollback":
+            # A held rollback shows the approver the exact command that will
+            # run, bound hashes and all; the approval hash covers it.
+            rep["command"] = build_command(action)
         action_reports.append(rep)
 
     scope_note = (
@@ -970,14 +989,18 @@ async def execute_autonomous_live(
         approved=approved,
         context=context,
     ):
-        results.append(
-            await execute_live_action_request(
-                request,
-                tool_caller,
-                github_caller=github_caller,
-                context=context,
-            )
+        result = await execute_live_action_request(
+            request,
+            tool_caller,
+            github_caller=github_caller,
+            context=context,
         )
+        results.append(result)
+        if result.get("manual_review_required"):
+            # As the durable workflow does: an unknown outcome or a drifted
+            # deployment invalidates the premise the rest of the plan was
+            # approved on, so nothing after it runs without a human.
+            break
     return results
 
 
@@ -1008,8 +1031,8 @@ def build_live_action_requests(
     environment = str(getattr(context, "environment", "production") or "production")
     risk_score = _plan_risk_score(plan)
 
-    # The Planner's target is display text. The alert's service/app label is
-    # the canonical resource identifier for cluster actions.
+    # The Planner's target may be display text; `write_target` resolves it, and
+    # falls back to the alert's service/app label only for prose about it.
     alert_labels = _get(_get(state, "alert_context"), "labels", {}) or {}
     canonical_service = str(
         alert_labels.get("service") or alert_labels.get("app") or ""
@@ -1055,8 +1078,16 @@ def build_live_action_requests(
             ).encode("utf-8")
         ).hexdigest()
         live_action = action
-        if canonical_service and action_payload["action_type"] in EXECUTOR_TOOL_MAP:
-            live_action = _with_target(action, canonical_service)
+        # A pod recreation keeps the pod it names: no pod is called after its
+        # service, and binding proved this one belongs to it.
+        if (
+            action_payload["action_type"] in EXECUTOR_TOOL_MAP
+            and not addresses_pod(action)
+        ):
+            # Unresolved prose keeps its text: binding refused it already.
+            resolved = write_target(action_payload["target"], canonical_service)
+            if resolved:
+                live_action = _with_target(action, resolved)
 
         # A plan that names the same mutation twice applies it twice. The
         # idempotency key above hashes `action_index`, so two identical actions
@@ -1069,7 +1100,7 @@ def build_live_action_requests(
         # Deduplicating after canonicalization is the point, because that is
         # what creates most of these: two actions the planner wrote against
         # different display text ("inventory-service", "the inventory
-        # deployment") are both rewritten onto the alert's canonical service
+        # deployment") are both resolved to the one deployment they mean
         # just above, and only then are they visibly the same mutation. Doing
         # it here rather than at the gateway also keeps it deterministic --
         # the boundary's answer would depend on a live idempotency store and
@@ -1198,7 +1229,7 @@ async def execute_live_action_request(
             exc.code,
             exc.detail,
         )
-        return {
+        refused = {
             "action_type": action_payload.get("action_type"),
             "target": action_payload.get("target"),
             "status": "REFUSED",
@@ -1206,6 +1237,12 @@ async def execute_live_action_request(
             "detail": f"{exc.code}: {exc.detail}",
             "rejection_code": exc.code,
         }
+        if exc.code in ESCALATING_REJECTIONS:
+            # Nothing was written, but the deployment is not in the state the
+            # rollback was approved against (or could not be shown to be).
+            # Later actions were planned on that state too; stop for a human.
+            refused.update(failure_class=exc.code, manual_review_required=True)
+        return refused
     result = {
         "action_type": res.action_type,
         "target": res.target,
@@ -1240,7 +1277,8 @@ def apply_skill_learning(
     """Self-improving loop: propose prior skills; record only verified successes.
 
     Dry-run, blocked, failed, and unknown outcomes become negative exemplars and
-    never increment successful skill counts. ``store`` is injectable for tests.
+    never increment successful skill counts. A handoff to a person records
+    neither. ``store`` is injectable for tests.
     """
     from .skill_store import (
         get_skill_store,
@@ -1317,12 +1355,29 @@ def apply_skill_learning(
             run_manifest_sha256=run_manifest_sha256,
             config_fingerprint=config_fingerprint,
         )
-    elif incident_id:
+    elif incident_id and eligibility.outcome_class != "handed_off":
         try:
             negative = build_negative_exemplar(
                 eligibility=eligibility,
                 incident_id=str(incident_id),
-                summary=getattr(report, "summary", "") or eligibility.outcome_class,
+                # The report's own summary is the plan-time one; say what ran.
+                summary=live_outcome_summary(
+                    {
+                        key: _get(report, key)
+                        for key in (
+                            "summary", "severity", "aggregate_decision",
+                            "action_reports", "remediation_halted", "live_error",
+                        )
+                    }
+                    | {
+                        "live_results": live_results,
+                        "verification": verification and {
+                            "status": _get(verification, "status", "UNKNOWN"),
+                            "detail": _get(verification, "detail", "no detail"),
+                        },
+                    }
+                )
+                or eligibility.outcome_class,
                 actions=live
                 or list(getattr(report, "executed", None) or [])
                 or list(getattr(report, "action_reports", None) or []),
@@ -1396,6 +1451,9 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
         )
     else:
         parts.append("no mutating actions")
+    withheld = withheld_mutations(report_payload.get("action_reports"))
+    if withheld:
+        parts.append(f" ({len(withheld)} withheld: {'; '.join(withheld)})")
     if others:
         # Counted per status: "3 delivered" when one of the three was refused
         # overstated what reached anyone.

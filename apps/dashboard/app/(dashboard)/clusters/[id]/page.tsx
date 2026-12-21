@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
@@ -31,7 +31,8 @@ interface BudgetRow {
 
 export default function OverviewPage() {
   const { id } = useParams<{ id: string }>()
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const router = useRouter()
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null)
   const [metricsErr, setMetricsErr] = useState(false)
   const [incidents, setIncidents] = useState<Incident[]>([])
@@ -44,7 +45,7 @@ export default function OverviewPage() {
   // Rolling client-side history so the golden signals show a live trend, not just
   // a current value — captures a spike as it happens while you watch.
   const [hist, setHist] = useState<{ errors: number[]; latency: number[]; cpu: number[] }>({ errors: [], latency: [], cpu: [] })
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
     const [m, inc, svc, slos, aud, ana] = await Promise.allSettled([
@@ -102,12 +103,12 @@ export default function OverviewPage() {
   // Refetch the moment an incident opens or resolves, so the open-incident count
   // and the affected service surface without waiting for the interval.
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       const refresh = setTimeout(() => void load(), 0)
       return () => clearTimeout(refresh)
     }
-  }, [events.length, load])
+  }, [received, load])
 
   const openIncidents = incidents.filter((i) => i.status !== "resolved")
   const freshness = useFreshness(updatedAt)
@@ -197,7 +198,7 @@ export default function OverviewPage() {
               </thead>
               <tbody>
                 {services.map((s) => (
-                  <tr key={s.name} className="click" onClick={() => (window.location.href = `/clusters/${id}/services/${s.name}`)}>
+                  <tr key={s.name} className="click" onClick={() => router.push(`/clusters/${id}/services/${encodeURIComponent(s.name)}`)}>
                     <td className="l">
                       <div className="sx-statc">
                         <span className={`sx-sq ${s.status}`} />

@@ -21,6 +21,10 @@ agent cites `{service="x"} |= "y"` for a call that also matched
 `namespace="meridian"`, and whether that is the same query is a reading, not a
 string comparison. A call that differs only there leaves the entry
 UNCHECKABLE. A timestamp without a zone is read as UTC, as the MCP servers do.
+
+The runtime calls some tools itself before a specialist's first turn. Those
+calls are in no transcript turn, only in the note the runtime appends to the
+specialist's finding, so they are read from there.
 """
 
 from __future__ import annotations
@@ -44,6 +48,13 @@ _MCP_SERVERS = Path(__file__).resolve().parents[2] / "services" / "edge_mcp_serv
 _REGISTERED = re.compile(r"@mcp\.tool\([^)]*\)\s*\n\s*(?:async\s+)?def\s+(\w+)")
 # Free-text query arguments of the catalogued tools (Loki, Prometheus, Notion).
 QUERY_TEXT_ARGS = frozenset({"logql", "query", "pattern"})
+
+# `agent_nodes._probe_measurement_note`'s header line, then the call it made.
+_RUNTIME_CALL = re.compile(
+    r"^[^\n]+ -- measured by the runtime before this lane's first turn, [^\n]*:\n"
+    r"([^\n]+)",
+    re.MULTILINE,
+)
 
 
 def transcripts_complete(review_input: Mapping[str, Any]) -> bool:
@@ -206,6 +217,23 @@ def tool_calls(transcripts: Sequence[Mapping[str, Any]]) -> list[tuple[str, dict
     return calls
 
 
+def runtime_calls(events: Sequence[Any]) -> list[tuple[str, dict]]:
+    """Every (name, args) the runtime called before a lane's first turn."""
+    calls = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("event_type") != "finding":
+            continue
+        payload = event.get("payload")
+        response = payload.get("raw_response") if isinstance(payload, dict) else None
+        if not isinstance(response, str):
+            continue
+        for line in _RUNTIME_CALL.findall(response):
+            ref = parse_reference(line)
+            if ref is not None:
+                calls.append((ref.tool, dict(ref.args)))
+    return calls
+
+
 def check_entry(
     index: int,
     entry: Any,
@@ -269,7 +297,9 @@ def check_case(
         )
         return CaseCheck("UNCHECKABLE", entries, "no transcripts attached")
     complete = transcripts_complete(review_input)
-    calls = tool_calls(transcripts)
+    calls = tool_calls(transcripts) + runtime_calls(
+        review_input.get("timeline_events") or []
+    )
     entries = tuple(
         check_entry(i, entry, calls, transcripts_complete=complete, catalog=catalog)
         for i, entry in enumerate(evidence)

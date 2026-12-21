@@ -153,6 +153,11 @@ class ContextBuilder:
             enriched_annotations["pod_status_context"] = pod_status_info
         if runbook_info:
             enriched_annotations["runbook_context"] = runbook_info
+        alert_rule = await resolve_alert_rule(
+            self.tools, alert_name=alert_name, labels=labels
+        )
+        if alert_rule:
+            enriched_annotations["alert_rule"] = alert_rule
 
         # Create enriched AlertContext
         enriched_context = AlertContext(
@@ -294,6 +299,70 @@ class ContextBuilder:
             return "deployment"
         else:
             return "performance"  # Default
+
+
+ALERT_RULE_MAX_CHARS = 600
+
+
+def _rule_matches_alert(rule: Dict[str, Any], labels: Dict[str, Any]) -> bool:
+    """A rule raised this alert only if every label it sets is on the alert."""
+    rule_labels = rule.get("labels") if isinstance(rule.get("labels"), dict) else {}
+    return all(str(labels.get(key)) == str(value) for key, value in rule_labels.items())
+
+
+def render_alert_rule(raw: Any, labels: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """One line saying what fired the alert, from a ``get_alert_rule`` result.
+
+    None when the answer is an error, names no rule, or names several rules
+    that disagree: a guessed condition presented as the alert's would be worse
+    than none.
+    """
+    from .runbook_brief import _coerce_json
+
+    payload = _coerce_json(raw)
+    if not isinstance(payload, dict) or payload.get("error"):
+        return None
+    rules = [rule for rule in payload.get("rules") or [] if isinstance(rule, dict)]
+    matching = [rule for rule in rules if _rule_matches_alert(rule, labels or {})]
+    conditions = {
+        (" ".join(str(rule.get("expr") or "").split()), str(rule.get("for") or "0s"))
+        for rule in matching
+        if rule.get("expr")
+    }
+    if len(conditions) != 1:
+        return None
+    expr, hold = conditions.pop()
+    held = "as soon as it holds" if hold in ("0s", "") else f"once it has held for {hold}"
+    line = f"fires {held}: {expr}"
+    if len(line) > ALERT_RULE_MAX_CHARS:
+        line = line[: ALERT_RULE_MAX_CHARS - 1] + "…"
+    return line
+
+
+async def resolve_alert_rule(
+    tools: List[BaseTool],
+    *,
+    alert_name: str,
+    labels: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """The alert rule's own condition, so nobody has to infer it.
+
+    Without it the agent knew the alert only by name and a templated
+    description, and the runbook's thresholds were the only numbers in sight.
+    Three of five rehearsal diagnoses (2026-12-19) credited the runbook's 0.45
+    with firing CheckoutHighErrorRate; the rule fires above 0.10, and the alert
+    went off at 37-42%, before the ratio ever reached 0.45.
+    """
+    builder = ContextBuilder(tools)
+    tool = builder._find_tool("get_alert_rule")
+    if tool is None or not alert_name:
+        return None
+    try:
+        raw = await builder._call_tool(tool, {"alert_name": alert_name})
+    except Exception as exc:
+        logger.warning(f"⚠️ ContextBuilder: get_alert_rule failed: {exc}")
+        return None
+    return render_alert_rule(raw, labels)
 
 
 async def resolve_runbook_context(

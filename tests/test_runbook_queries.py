@@ -198,3 +198,34 @@ def test_the_real_meridian_runbook_offers_the_histogram_the_oracle_probes():
     # And it comes first: the specialist reads top-down under a turn budget.
     assert "db_query_duration_seconds_bucket" in queries[0]
     assert all("<" not in query for query in queries)
+
+
+def test_no_meridian_runbook_reads_a_healthy_service_as_unmeasured():
+    """An error counter has no series until the first error.
+
+    In rehearsal 8 the specialist ran the runbook's payment-service ratio as
+    written, got nothing back from a service answering every request, and the
+    diagnosis carried "payment-service health is unmeasured".
+    """
+    runbooks = sorted((REPO_ROOT / "examples/meridian/runbooks").glob("*.md"))
+    checked = 0
+    for path in runbooks:
+        for line in path.read_text().splitlines():
+            if "rate(http_errors_total" not in line:
+                continue
+            checked += 1
+            assert "or vector(0))" in line, f"{path.name}: {line}"
+            # The request series is what proves the service is being scraped,
+            # so it must never be defaulted to zero as well.
+            requests = line.split("or vector(0))", 1)[1]
+            assert "http_requests_total" in requests, f"{path.name}: {line}"
+            assert "vector(0)" not in requests, f"{path.name}: {line}"
+    assert checked == 9
+
+    handed_over = extract_promql(
+        (REPO_ROOT / "examples/meridian/runbooks/high-latency.md").read_text()
+    )
+    assert any(
+        q.startswith("(sum(rate(http_errors_total") and q.endswith(", 1)")
+        for q in handed_over
+    )

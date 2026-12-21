@@ -31,6 +31,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 BENCHMARKS = Path(__file__).resolve().parents[1] / "evals" / "benchmarks"
@@ -147,8 +148,78 @@ def test_the_precondition_never_raises_into_the_trial(runner):
         {"type": "CORRELATED_ALERT_FOLDED"},
     ],
 )
-def test_a_fold_during_the_trial_is_counted(runner, event):
-    assert runner._folded_alert_count([event]) == 1
+def test_a_fold_that_names_no_alert_counts_as_foreign(runner, event):
+    assert runner._split_folded_alerts([event], set()) == (0, 1)
+
+
+def _fold(alertname, service="payment-service"):
+    return {
+        "event_type": "correlated_alert_folded",
+        "payload": {"labels": {"alertname": alertname, "service": service}},
+    }
+
+
+def test_the_scenarios_own_second_alert_is_not_contamination(runner):
+    """Rerun 2026-12-20: a provider outage also trips the error-rate rules."""
+    events = [
+        _fold("PaymentServiceHighErrorRate"),
+        _fold("PaymentServiceUnhandledErrors"),
+    ]
+    assert runner._split_folded_alerts(events, set()) == (2, 0)
+
+
+def test_an_alert_already_active_before_the_fault_is_contamination(runner):
+    before = {("PaymentServiceHighErrorRate", "payment-service")}
+    events = [
+        _fold("PaymentServiceHighErrorRate"),
+        _fold("PaymentServiceHighErrorRate", service="checkout-service"),
+    ]
+    assert runner._split_folded_alerts(events, before) == (1, 1)
+
+
+def test_unreadable_alerts_clear_no_fold(runner):
+    events = [_fold("PaymentServiceHighErrorRate")]
+    assert runner._split_folded_alerts(events, None) == (0, 1)
+
+
+class _Alerts:
+    def __init__(self, body):
+        self.body = body
+
+    async def get(self, *_args, **_kwargs):
+        if isinstance(self.body, Exception):
+            raise self.body
+        return httpx.Response(
+            200, json=self.body, request=httpx.Request("GET", "http://prometheus")
+        )
+
+
+def test_active_alerts_are_read_by_name_and_service(runner):
+    body = {
+        "status": "success",
+        "data": {
+            "resultType": "vector",
+            "result": [
+                {
+                    "metric": {
+                        "__name__": "ALERTS",
+                        "alertname": "CheckoutHighLatency",
+                        "alertstate": "pending",
+                        "service": "checkout-service",
+                    },
+                    "value": [1, "1"],
+                }
+            ],
+        },
+    }
+    assert asyncio.run(runner._active_alerts(_Alerts(body))) == {
+        ("CheckoutHighLatency", "checkout-service")
+    }
+
+
+@pytest.mark.parametrize("body", [RuntimeError("down"), {"status": "error"}, {}])
+def test_a_failed_alert_read_is_unknown_not_empty(runner, body):
+    assert asyncio.run(runner._active_alerts(_Alerts(body))) is None
 
 
 def test_an_ordinary_timeline_is_not_mistaken_for_a_fold(runner):
@@ -160,9 +231,9 @@ def test_an_ordinary_timeline_is_not_mistaken_for_a_fold(runner):
         None,
     ]
 
-    assert runner._folded_alert_count(events) == 0
-    assert runner._folded_alert_count([]) == 0
-    assert runner._folded_alert_count(None) == 0
+    assert runner._split_folded_alerts(events, set()) == (0, 0)
+    assert runner._split_folded_alerts([], set()) == (0, 0)
+    assert runner._split_folded_alerts(None, None) == (0, 0)
 
 
 def test_contamination_reaches_the_trial_record(runner, monkeypatch):
@@ -210,3 +281,65 @@ def test_contamination_reaches_the_trial_record(runner, monkeypatch):
     assert "cross_scenario_fold" in captured["failure_categories"]
     # And the cost is no longer collateral damage of the span tree (#73).
     assert captured["cost_usd"] == 0.5
+
+
+# --- learned memory crossing the boundary -----------------------------------
+
+
+def _flagged(runner, monkeypatch, manifest):
+    async def fetch(*_args):
+        if isinstance(manifest, Exception):
+            raise manifest
+        return manifest
+
+    monkeypatch.setattr(runner, "_fetch_run_manifest", fetch)
+    meta = {"incident_id": "inc-2"}
+    asyncio.run(runner._flag_shared_memory(None, None, _Creds(), meta))
+    return meta
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [{"runtime": {"learned_memory_writes": True}}, {"runtime": {}}, None, RuntimeError("503")],
+)
+def test_a_trial_that_could_recall_an_earlier_one_says_so(runner, monkeypatch, manifest):
+    meta = _flagged(runner, monkeypatch, manifest)
+    assert meta["extra_categories"] == ["shared_learned_memory"]
+    assert "not independent" in meta["notes"][-1]
+
+
+def test_frozen_learning_keeps_trials_independent(runner, monkeypatch):
+    meta = _flagged(runner, monkeypatch, {"runtime": {"learned_memory_writes": False}})
+    assert meta == {"incident_id": "inc-2"}
+
+
+def test_only_trials_after_the_first_can_share_memory(runner, monkeypatch):
+    asked, recorded = [], []
+
+    async def trial(*args):
+        args[-1]["incident_id"] = f"inc-{len(recorded) + 1}"
+        return None, "", {}, 0
+
+    async def fetch(_client, _jwt, incident_id, _creds):
+        asked.append(incident_id)
+        return {"runtime": {"learned_memory_writes": True}}
+
+    async def no_wait(*_args):
+        return None
+
+    monkeypatch.setattr(runner, "_run_trial", trial)
+    monkeypatch.setattr(runner, "_fetch_run_manifest", fetch)
+    monkeypatch.setattr(runner, "_verify_declared_fingerprint", no_wait)
+    monkeypatch.setattr(runner.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(
+        runner, "_record_statistical_trial", lambda *a, **k: recorded.append(k["extra_categories"])
+    )
+    monkeypatch.setattr(runner, "_record_confidence_observations", lambda *a, **k: None)
+    spec = type("Spec", (), {"name": "s"})()
+    asyncio.run(
+        runner._run_schedule(
+            None, None, None, None, None, [("s", 1), ("s", 2)], {"s": spec}, []
+        )
+    )
+    assert asked == ["inc-2"]
+    assert recorded == [(), ("shared_learned_memory",)]

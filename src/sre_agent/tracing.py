@@ -107,6 +107,8 @@ _DEFAULT_LANGFUSE_HOST = "https://cloud.langfuse.com"
 _MAX_METADATA_VALUE = 200
 _SPECIALIST_ROLE_METADATA_KEY = "sentinel.specialist_role"
 _STABLE_SPECIALIST_ROLE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# The node `langchain.agents.create_agent` runs each model turn as.
+_SPECIALIST_MODEL_NODE = "model"
 
 
 def _specialist_chain_name_override(
@@ -115,17 +117,17 @@ def _specialist_chain_name_override(
     metadata: Optional[Dict[str, Any]],
     kwargs: Dict[str, Any],
 ) -> Optional[str]:
-    """Give LangGraph's hard-coded ``agent`` node a concrete trace name.
+    """Give the agent framework's hard-coded ``model`` node a concrete trace name.
 
-    ``create_react_agent(name=...)`` names the compiled specialist graph, but
-    LangGraph still calls every internal model-loop node ``agent``. Langfuse
+    ``create_agent(name=...)`` names the compiled specialist graph, but every
+    specialist's model loop is still a node called ``model``. Langfuse
     consequently renders each reasoning turn as the same generic Agent Graph
     node. The invocation carries a code-owned, low-cardinality specialist role;
     use it only for that exact internal node and leave all other framework
     observation names unchanged.
     """
     current = handler.get_langchain_run_name(serialized, **kwargs)
-    if current != "agent" or not metadata:
+    if current != _SPECIALIST_MODEL_NODE or not metadata:
         return None
     role = str(metadata.get(_SPECIALIST_ROLE_METADATA_KEY) or "")
     if not _STABLE_SPECIALIST_ROLE.fullmatch(role):

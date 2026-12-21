@@ -18,9 +18,10 @@ interface ConnCheck {
 // Mirrors backend examples (src/sre_agent/metrics_profile.EXAMPLES and
 // SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The first 7
 // fields are required: Prometheus-backed queries refuse to run for this
-// cluster until every one is set explicitly. The last 2 are optional and
-// feed the severity engine; leaving them unset is safe, it just means every
-// remediation plan needs a human.
+// cluster until every one is set explicitly. The rest are optional and
+// feed the severity engine. Leaving the saturation query or the availability
+// target unset is safe, it just means every remediation plan needs a human.
+// The two latency fields are set together or not at all.
 const METRIC_FIELDS: {
   key: string
   label: string
@@ -39,10 +40,10 @@ const METRIC_FIELDS: {
   {
     key: "saturation_query",
     label: "Saturation ratio query (optional)",
-    def: 'avg(rate(process_cpu_seconds_total{job="$service"}[5m])) / avg(kube_pod_container_resource_limits{resource="cpu",container="$service"})',
+    def: 'max(label_replace(avg(rate(process_cpu_seconds_total{job="$service"}[5m])) / avg(kube_pod_container_resource_limits{resource="cpu",container="$service"}), "resource", "cpu", "", "") or label_replace(max(process_resident_memory_bytes{job="$service"}) / max(kube_pod_container_resource_limits{resource="memory",container="$service"}), "resource", "memory", "", ""))',
     kind: "input",
     optional: true,
-    help: "Must return 0.0–1.0, not a percentage. $service is replaced with the alerting service's name, so the reading describes that service rather than a cluster-wide average. Separate from the CPU query above, whose unit is yours to choose.",
+    help: "Must return 0.0–1.0, not a percentage. $service is replaced with the alerting service's name, so the reading describes that service rather than a cluster-wide average. The example takes the larger of CPU and memory use. Separate from the CPU query above, whose unit is yours to choose.",
   },
   {
     key: "slo_target",
@@ -51,6 +52,22 @@ const METRIC_FIELDS: {
     kind: "input",
     optional: true,
     help: "A fraction between 0 and 1. The error budget is 1 − this, and the burn rate is measured against it.",
+  },
+  {
+    key: "latency_slo_seconds",
+    label: "Latency SLO threshold in seconds (optional)",
+    def: "1",
+    kind: "input",
+    optional: true,
+    help: "Must be one of the latency histogram's own bucket bounds. Without a latency SLO, a service that is slow but never fails is rated as healthy. Set it together with the target below.",
+  },
+  {
+    key: "latency_slo_target",
+    label: "Latency SLO target (optional)",
+    def: "0.95",
+    kind: "input",
+    optional: true,
+    help: "The fraction of requests, between 0 and 1, that must finish within the threshold above.",
   },
 ]
 
@@ -207,8 +224,10 @@ export default function SettingsPage() {
         github_token: endpoints.github_token || undefined,
         k8s_api_server: endpoints.k8s_api_server || undefined,
         k8s_token: endpoints.k8s_token || undefined,
-        notion_database_id: endpoints.notion_database_id || undefined,
-        notion_api_key: endpoints.notion_api_key || undefined,
+        // Sent blank so it can be cleared, but only once the saved value has
+        // loaded: before that, blank means "not read yet".
+        notion_database_id: cluster ? endpoints.notion_database_id.trim() : undefined,
+        notion_api_key: endpoints.notion_api_key.trim() || undefined,
         metrics_config: cleanMetrics,
         // Sent even when blank so they can be cleared: namespace reverts to
         // whole-cluster, llm_provider/model/base_url revert to "not configured"
@@ -322,6 +341,7 @@ export default function SettingsPage() {
                 <input
                   id="set-gh-token"
                   type="password"
+                  autoComplete="new-password"
                   className="sx-input sx-mono"
                   style={{ fontSize: 12 }}
                   placeholder={cluster?.github_repo ? "•••••••••••••••• (already set — leave blank to keep)" : "ghp_… (repo scope)"}
@@ -348,6 +368,7 @@ export default function SettingsPage() {
                 <input
                   id="set-k8s-token"
                   type="password"
+                  autoComplete="new-password"
                   className="sx-input sx-mono"
                   style={{ fontSize: 12 }}
                   placeholder={cluster?.k8s_api_server ? "•••••••••••••••• (already set — leave blank to keep)" : "service account bearer token"}
@@ -425,11 +446,11 @@ export default function SettingsPage() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
               <div>
                 <label className="sx-label" htmlFor="set-notion-db">Notion database ID</label>
-                <input id="set-notion-db" className="sx-input sx-mono" style={{ fontSize: 12 }} placeholder="32-char database id" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} />
+                <input id="set-notion-db" className="sx-input sx-mono" style={{ fontSize: 12 }} autoComplete="off" placeholder="32-char database id" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} />
               </div>
               <div>
                 <label className="sx-label" htmlFor="set-notion-key">Notion integration token</label>
-                <input id="set-notion-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" placeholder={cluster?.notion_database_id ? "•••••• (set — leave blank to keep)" : "secret_..."} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} />
+                <input id="set-notion-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.notion_database_id ? "•••••• (set — leave blank to keep)" : "ntn_…"} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} />
               </div>
             </div>
 
@@ -446,6 +467,7 @@ export default function SettingsPage() {
             <div style={{ display: "flex", gap: 8, marginTop: 10, maxWidth: 420 }}>
               <input
                 type="password"
+                autoComplete="new-password"
                 className="sx-input sx-mono"
                 style={{ fontSize: 12 }}
                 placeholder="xoxb-…"
@@ -489,7 +511,7 @@ export default function SettingsPage() {
             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, maxWidth: 420 }}>
               <div>
                 <label className="sx-label" htmlFor="set-llm-key">API key</label>
-                <input id="set-llm-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" placeholder={cluster?.llm_provider ? "•••••• (set — leave blank to keep)" : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} />
+                <input id="set-llm-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.llm_provider ? "•••••• (set — leave blank to keep)" : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} />
               </div>
               <div>
                 <label className="sx-label" htmlFor="set-llm-url">Base URL (self-hosted / proxy)</label>

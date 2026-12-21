@@ -24,10 +24,13 @@ provider path applies, so no specialist call has ever had one.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
 
 from sre_agent import agent_nodes
@@ -40,9 +43,16 @@ from sre_agent.agent_nodes import (
     _specialist_recursion_limit,
     _turn_headroom_seconds,
 )
+from sre_agent.agent_state import CALL_NOT_RUN
 from sre_agent.constants import SREConstants
 from sre_agent.investigation_limits import investigation_limits
+from sre_agent.mcp_tool_wrapper import ToolError, ToolExecutionError
 from sre_agent.narrative import build_specialist_task_brief
+from sre_agent.specialist_middleware import (
+    FINAL_TURN_NOTICE,
+    FinalTurnMiddleware,
+    final_turn_signal,
+)
 
 RUNBOOK = """
 ## Remediation
@@ -57,7 +67,11 @@ histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=
 
 def _tool_message(name, content, *, status="success"):
     return SimpleNamespace(
-        tool_call_id=f"call-{name}", name=name, content=content, status=status
+        tool_call_id=f"call-{name}",
+        name=name,
+        content=content,
+        status=status,
+        additional_kwargs={},
     )
 
 
@@ -101,10 +115,33 @@ def test_an_empty_tool_result_is_reported_as_empty_not_omitted():
     assert "(empty result)" in digest
 
 
+def test_the_digest_says_what_each_result_answers():
+    """A number is evidence only beside its query, and an MCP result's
+    envelope is not part of what it says."""
+    digest = _partial_evidence_digest(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_metric",
+                        "args": {"query": "min(payment_provider_up)", "time": None},
+                        "id": "call-get_metric",
+                    }
+                ],
+            ),
+            _tool_message("get_metric", [{"type": "text", "text": '{"value": "1"}'}]),
+        ]
+    )
+
+    assert '`get_metric` (query=min(payment_provider_up)): {"value": "1"}' in digest
+
+
 def test_a_long_tool_result_is_truncated_rather_than_dropped():
     digest = _partial_evidence_digest([_tool_message("query_logs", "x" * 5000)])
 
-    assert "truncated" in digest
+    # The cut says it is a cut, so a missing tail is not read as absent.
+    assert "cut here for space" in digest
     assert len(digest) < 1200
 
 
@@ -406,21 +443,226 @@ def test_an_explicit_ceiling_reaches_the_litellm_transport(monkeypatch):
 
 
 def test_the_step_backstop_outlives_the_turn_budget_it_backs():
-    """Defect 3: the old backstop was `turns * 2 + 2`, and tripped first.
+    """Defect 3: the backstop must trip after the turn budget, never before.
 
-    `create_react_agent` is built here with a `pre_model_hook` node, so one
-    tool round costs three LangGraph steps (hook, agent, tools) and T model
-    turns need `3T - 1`. At six turns the old formula allowed 14 steps
-    against the 17 the budget was meant to buy: the graceful turn counter
-    could never fire, and the logs lane died mid-round instead.
+    `create_agent` costs two LangGraph steps per tool round (model, tools):
+    the context budget and the tool-error handling wrap those calls instead
+    of adding nodes, so T model turns need `2T - 1` steps. Under
+    `create_react_agent` the budget was a `pre_model_hook` node, a round cost
+    three, and the old `turns * 2 + 2` allowed 14 steps against the 17 that
+    six turns needed: the graceful turn counter could never fire, and the
+    logs lane died mid-round instead.
     """
     turns = investigation_limits().specialist_model_turns
 
-    assert _REACT_STEPS_PER_TURN == 3
-    assert _specialist_recursion_limit(turns) >= turns * 3 - 1
-    assert _specialist_recursion_limit(turns) > turns * 2 + 2
+    assert _REACT_STEPS_PER_TURN == 2
+    assert _specialist_recursion_limit(turns) >= turns * 2 - 1
     # Still a backstop: it must not be so loose that a runaway lane is free.
-    assert _specialist_recursion_limit(turns) <= turns * 3 + 2
+    assert _specialist_recursion_limit(turns) <= turns * 2 + 2
+
+
+class _NeverStopsInvestigating(GenericFakeChatModel):
+    """Every turn asks for another tool call: the lane that needs a backstop."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+@tool
+def probe_cluster() -> str:
+    """Read one more thing about the cluster."""
+    return "ok"
+
+
+def test_the_real_specialist_graph_reaches_the_turn_budget_before_the_backstop(
+    monkeypatch,
+):
+    """The formula above is only as right as the steps-per-turn it assumes.
+
+    This builds the specialist exactly as production does -- every middleware
+    in place -- around a model that never stops calling tools, and counts the
+    model turns the graph allows under the backstop. If a framework upgrade or
+    a new middleware hook adds a node per round, the count falls below the
+    turn budget and this fails, instead of a paid trial losing a lane to
+    `GraphRecursionError`.
+    """
+    turns = investigation_limits().specialist_model_turns
+    replies = (
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "probe_cluster", "args": {}, "id": f"call-{i}"}],
+        )
+        for i in itertools.count()
+    )
+    monkeypatch.setattr(
+        agent_nodes,
+        "_create_llm",
+        lambda *a, **k: _NeverStopsInvestigating(messages=replies),
+    )
+    node = agent_nodes.BaseAgentNode(
+        name="logs",
+        description="logs",
+        tools=[probe_cluster],
+        llm_provider="anthropic",
+    )
+    assert set(node.agent.get_graph().nodes) == {
+        "__start__",
+        "model",
+        "tools",
+        "__end__",
+    }
+
+    model_turns = 0
+
+    async def _run() -> None:
+        nonlocal model_turns
+        async for chunk in node.agent.astream(
+            {"messages": [HumanMessage("investigate")]},
+            config={"recursion_limit": _specialist_recursion_limit(turns)},
+        ):
+            model_turns += "model" in chunk
+
+    with pytest.raises(GraphRecursionError):
+        asyncio.run(_run())
+    assert turns <= model_turns <= turns + 1
+
+
+class _RecordsPrompts(_NeverStopsInvestigating):
+    """Asks for a tool every turn, and reports once it is told to stop."""
+
+    def _generate(self, messages, *args, **kwargs):
+        _PROMPTS.append([str(message.content) for message in messages])
+        return super()._generate(messages, *args, **kwargs)
+
+
+_PROMPTS: list = []
+
+
+def _real_lane(monkeypatch, replies):
+    """The logs lane as production builds it, around a scripted model."""
+    _PROMPTS.clear()
+
+    async def fake_artifact_metadata(state, **kwargs):
+        return {}, None
+
+    async def fake_emit(*args, **kwargs):
+        return None
+
+    async def fake_narrate(*args, **kwargs):
+        return "a teammate-sounding paraphrase"
+
+    monkeypatch.setattr(agent_nodes, "narrate_specialist_finding", fake_narrate)
+    monkeypatch.setattr(
+        agent_nodes, "_create_llm", lambda *a, **k: _RecordsPrompts(messages=replies)
+    )
+    monkeypatch.setattr(
+        agent_nodes, "_artifact_backed_trace_metadata", fake_artifact_metadata
+    )
+    monkeypatch.setattr(agent_nodes, "emit_timeline_event", fake_emit)
+    return agent_nodes.BaseAgentNode(
+        name="Application Logs Agent",
+        description="reads logs",
+        tools=[probe_cluster, read_pod],
+        llm_provider="anthropic",
+    )
+
+
+@tool
+def read_pod(pod: str) -> str:
+    """Read one pod."""
+    raise ToolExecutionError(
+        ToolError(
+            tool_name="read_pod",
+            error_message=f"{pod}: connection refused",
+            retry_count=3,
+        )
+    )
+
+
+def _asks(name, args, number):
+    return AIMessage(
+        content="", tool_calls=[{"name": name, "args": args, "id": f"call-{number}"}]
+    )
+
+
+def test_a_lane_is_told_when_it_is_on_its_last_turn(monkeypatch):
+    """2026-12-19: three specialists spent their last turn asking for a tool
+    round the limit then dropped, and ended with readings they never reported.
+    Nothing had told them it was the last one."""
+    turns = investigation_limits().specialist_model_turns
+    replies = itertools.chain(
+        (_asks("probe_cluster", {}, i) for i in range(turns - 1)),
+        [AIMessage(content="payment_provider_up was 1 at 08:41.")],
+    )
+
+    result = _run_lane(_real_lane(monkeypatch, replies))
+
+    told = [any(FINAL_TURN_NOTICE in text for text in prompt) for prompt in _PROMPTS]
+    assert told == [False] * (turns - 1) + [True]
+    assert "payment_provider_up was 1" in result["agent_results"]["logs_agent"]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["turns"] == turns and budget["exhausted"] is False
+
+
+def test_two_lanes_sharing_a_graph_do_not_share_the_last_turn(monkeypatch):
+    """One graph serves every incident. The notice belongs to a run."""
+    middleware = FinalTurnMiddleware()
+    request = SimpleNamespace(
+        messages=["q"], override=lambda messages: SimpleNamespace(messages=messages)
+    )
+
+    async def lane(final):
+        with final_turn_signal(lambda: final):
+            await asyncio.sleep(0)
+
+            async def handler(seen):
+                return len(seen.messages)
+
+            return await middleware.awrap_model_call(request, handler)
+
+    async def both():
+        return await asyncio.gather(lane(True), lane(False))
+
+    assert asyncio.run(both()) == [2, 1]
+
+
+def test_a_call_that_never_ran_says_nothing_about_the_tool(monkeypatch):
+    """A mistyped argument is the model's slip. Counted as a tool failure it
+    marked a working specialist dead, and it was never asked again."""
+    lane = _real_lane(
+        monkeypatch,
+        iter(
+            [
+                _asks("read_pod", {"name": "checkout-1"}, 1),
+                AIMessage(content="I could not read the pod."),
+            ]
+        ),
+    )
+    result = _run_lane(lane)
+
+    failures = result["agent_tool_failures"]["logs_agent"]
+    assert [item.get("kind") for item in failures] == [CALL_NOT_RUN]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is False
+
+
+def test_a_tool_that_ran_and_failed_still_counts(monkeypatch):
+    lane = _real_lane(
+        monkeypatch,
+        iter(
+            [
+                _asks("read_pod", {"name": "checkout-1"}, 1),
+                _asks("read_pod", {"pod": "checkout-1"}, 2),
+                AIMessage(content="I could not read the pod."),
+            ]
+        ),
+    )
+    result = _run_lane(lane)
+
+    kinds = [item.get("kind") for item in result["agent_tool_failures"]["logs_agent"]]
+    assert kinds == [CALL_NOT_RUN, None]
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is True
 
 
 def test_the_backstop_never_degenerates_on_a_pathological_budget():
@@ -451,7 +693,7 @@ def recursion_capped_lane(monkeypatch):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -497,6 +739,38 @@ def test_the_step_ceiling_is_recorded_as_its_own_cut_short_reason(
     assert budgets["cut_short"] == "recursion_limit"
 
 
+@pytest.mark.parametrize(
+    "statuses, all_failed",
+    [
+        (["error", "error"], True),
+        # One answer is enough to make another look worth paying for.
+        (["error", "success"], False),
+        (["success"], False),
+        # It never asked a tool, so nothing is known about whether they work.
+        ([], False),
+    ],
+)
+def test_a_lane_records_when_every_tool_call_it_made_failed(
+    monkeypatch, recursion_capped_lane, statuses, all_failed
+):
+    async def stream(payload, config=None):
+        for number, status in enumerate(statuses):
+            yield {
+                "tools": {
+                    "messages": [
+                        _tool_message(f"tool_{number}", "GitHub client not initialized", status=status)
+                    ]
+                }
+            }
+        yield {"model": {"messages": [_ai_message("Findings.")]}}
+
+    recursion_capped_lane.agent.astream = stream
+    result = _run_lane(recursion_capped_lane)
+
+    budget = result["metadata"]["specialist_turn_budgets"]["logs_agent"]
+    assert budget["all_tools_failed"] is all_failed
+
+
 # --- the whole lane, through the timeout that started this ------------------
 
 
@@ -533,7 +807,7 @@ def timed_out_lane(monkeypatch):
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=fake_astream),
     )
     monkeypatch.setattr(
@@ -629,7 +903,7 @@ def _no_tool_lane(
     monkeypatch.setattr(agent_nodes, "_create_llm", lambda *a, **k: object())
     monkeypatch.setattr(
         agent_nodes,
-        "create_react_agent",
+        "create_agent",
         lambda model, tools, **kwargs: SimpleNamespace(astream=streams),
     )
     monkeypatch.setattr(
@@ -657,7 +931,7 @@ def preamble_only_lane(monkeypatch):
 
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
-        yield {"agent": {"messages": [AIMessage(content="I'll verify current")]}}
+        yield {"model": {"messages": [AIMessage(content="I'll verify current")]}}
 
     return _no_tool_lane(monkeypatch, streams=fake_astream, narrated=narrated), seen, narrated
 
@@ -670,10 +944,10 @@ def answers_on_retry_lane(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         if len(seen) == 1:
-            yield {"agent": {"messages": [AIMessage(content="I'll verify current")]}}
+            yield {"model": {"messages": [AIMessage(content="I'll verify current")]}}
             return
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="checking the histogram",
@@ -690,7 +964,7 @@ def answers_on_retry_lane(monkeypatch):
             }
         }
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(content="db p90 peaked at 1.591s, over the 1.0s threshold")
                 ]
@@ -708,7 +982,7 @@ def tool_calling_lane(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content="looking",
@@ -718,7 +992,7 @@ def tool_calling_lane(monkeypatch):
             }
         }
         yield {"tools": {"messages": [_tool_message("query_logs", "db_pool_exhausted")]}}
-        yield {"agent": {"messages": [AIMessage(content="the pool is exhausted")]}}
+        yield {"model": {"messages": [AIMessage(content="the pool is exhausted")]}}
 
     return _no_tool_lane(monkeypatch, streams=fake_astream, narrated=narrated), seen, narrated
 
@@ -827,7 +1101,7 @@ def runbook_lane_answering_from_the_brief(monkeypatch):
     async def fake_astream(payload, config=None):
         seen.append([str(getattr(m, "content", m)) for m in payload["messages"]])
         yield {
-            "agent": {
+            "model": {
                 "messages": [
                     AIMessage(
                         content=(
@@ -900,3 +1174,27 @@ def test_another_lane_handed_the_same_runbook_is_still_retried(
 
     assert len(seen) == 2
     assert budgets["cut_short"] == "no_tool_calls"
+
+
+def test_a_call_our_policy_refused_is_not_logged_as_a_tool_failure():
+    """Rehearsal 4 (2026-12-19): every scope refusal was logged at WARNING as
+    a "Real tool failure", which reads as a broken Prometheus or GitHub when
+    nothing outside the agent had failed."""
+    import logging
+
+    level, line = agent_nodes.tool_failure_log_line(
+        "Metrics Agent",
+        "get_metric",
+        "toolu_1",
+        "an explicit time value is required",
+        call_not_run=True,
+    )
+    assert level == logging.INFO
+    assert "Real tool failure" not in line
+    assert "refused before it ran: get_metric (id: toolu_1)" in line
+
+    level, line = agent_nodes.tool_failure_log_line(
+        "Metrics Agent", "get_metric", "toolu_2", "connection reset", call_not_run=False
+    )
+    assert level == logging.WARNING
+    assert "Real tool failure: get_metric (id: toolu_2): connection reset" in line

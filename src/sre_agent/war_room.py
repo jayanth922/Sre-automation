@@ -638,6 +638,9 @@ async def _mark_resolved_for_incident(
     incident = authorized["incident"]
     cluster = authorized["cluster"]
     approver = authorized["approver"]
+    # Read before the close overwrites it.
+    status = getattr(incident, "status", None)
+    fix_verified = getattr(status, "value", status) == "pending_acknowledgment"
 
     resolved = await mark_incident_resolved_by_human(
         incident_id=incident_id,
@@ -651,9 +654,11 @@ async def _mark_resolved_for_incident(
     return {
         "mode": "resolve_decision",
         "status": "ok",
-        "message": (
-            f"✅ Incident marked resolved by {approver.email}. "
-            "The agent did not verify a fix — this is your call that it's handled."
+        "message": f"✅ Incident marked resolved by {approver.email}. "
+        + (
+            "The agent had already verified its fix, so this also acknowledges it."
+            if fix_verified
+            else "The agent did not verify a fix — this is your call that it's handled."
         ),
     }
 

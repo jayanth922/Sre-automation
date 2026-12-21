@@ -8,6 +8,7 @@ operations through the Model Context Protocol.
 """
 
 import asyncio
+import ipaddress
 import logging
 import os
 import time
@@ -17,9 +18,15 @@ from typing import Any, Dict, List, Optional
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from spec_view import format_container_spec
+from spec_view import (
+    format_container_spec,
+    format_restarts,
+    format_rollout_history,
+    owned_replica_set_names,
+    select_events,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -187,7 +194,7 @@ def _format_pod_entry(pod) -> Dict[str, Any]:
             {
                 "name": status.name,
                 "ready": status.ready,
-                "restart_count": status.restart_count,
+                **format_restarts(status),
                 "image": getattr(status, "image", None),
                 "image_id": getattr(status, "image_id", None),
             }
@@ -290,6 +297,16 @@ def _format_network_policy_entry(policy) -> Dict[str, Any]:
 def _format_event_entry(event) -> Dict[str, Any]:
     involved_object = getattr(event, "involved_object", None) or getattr(event, "regarding", None)
     source = getattr(event, "source", None)
+    # The scheduler fills event_time and series instead of first/last_timestamp;
+    # kubectl falls back the same way.
+    event_time = getattr(event, "event_time", None)
+    series = getattr(event, "series", None)
+    first_seen = getattr(event, "first_timestamp", None) or event_time
+    last_seen = (
+        getattr(event, "last_timestamp", None)
+        or getattr(series, "last_observed_time", None)
+        or event_time
+    )
     return {
         "name": getattr(event.metadata, "name", None),
         "namespace": getattr(event.metadata, "namespace", None),
@@ -297,12 +314,8 @@ def _format_event_entry(event) -> Dict[str, Any]:
         "reason": getattr(event, "reason", None),
         "message": getattr(event, "message", None),
         "count": getattr(event, "count", None),
-        "first_timestamp": getattr(event, "first_timestamp", None).isoformat()
-        if getattr(event, "first_timestamp", None)
-        else None,
-        "last_timestamp": getattr(event, "last_timestamp", None).isoformat()
-        if getattr(event, "last_timestamp", None)
-        else None,
+        "first_timestamp": first_seen.isoformat() if first_seen else None,
+        "last_timestamp": last_seen.isoformat() if last_seen else None,
         "involved_object": {
             "kind": getattr(involved_object, "kind", None),
             "name": getattr(involved_object, "name", None),
@@ -449,6 +462,13 @@ class GetDeploymentSpecParams(BaseModel):
     )
 
 
+class GetRolloutHistoryParams(BaseModel):
+    """Parameters for get_rollout_history tool."""
+    deployment_name: str = Field(..., description="Name of the deployment")
+    namespace: str = Field(default="default", description="Kubernetes namespace")
+    limit: int = Field(default=5, ge=1, le=10, description="Newest revisions to return")
+
+
 class GetNodeStatusParams(BaseModel):
     """Parameters for get_node_status tool."""
     node_name: Optional[str] = Field(None, description="Specific node name (optional)")
@@ -467,7 +487,16 @@ class ListPodsParams(BaseModel):
         None, description="Namespace to filter by, or omit for all namespaces"
     )
     label_selector: Optional[str] = Field(None, description="Label selector to filter pods")
+    pod_ip: Optional[str] = Field(
+        None, description="Return only the pod that has this IP address"
+    )
     limit: int = Field(default=200, ge=1, le=2000, description="Maximum number of pods to return")
+
+    @field_validator("pod_ip")
+    @classmethod
+    def _one_address(cls, value: Optional[str]) -> Optional[str]:
+        # It goes into a field selector, where a comma would add a clause.
+        return str(ipaddress.ip_address(value.strip())) if value else None
 
 
 class ListServicesParams(BaseModel):
@@ -506,7 +535,11 @@ class ListEventsParams(BaseModel):
         None, description="Namespace to filter by, or omit for all namespaces"
     )
     involved_object_name: Optional[str] = Field(
-        None, description="Only return events tied to a specific resource name"
+        None,
+        description=(
+            "Only return events about this resource. A Deployment's name also "
+            "returns events on its ReplicaSets and pods"
+        ),
     )
     limit: int = Field(default=200, ge=1, le=2000, description="Maximum number of events to return")
 
@@ -563,7 +596,7 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
                 {
                     "name": cs.name,
                     "ready": cs.ready,
-                    "restart_count": cs.restart_count,
+                    **format_restarts(cs),
                     "state": {
                         "running": cs.state.running is not None,
                         "waiting": (
@@ -723,6 +756,46 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
     return json.dumps(result, separators=(",", ":"), default=str)
 
 
+async def _read_deployment_and_replica_sets(apps_v1, name: str, namespace: str):
+    """A Deployment and the ReplicaSets its selector lists.
+
+    Ownership, not the selector, decides membership (``_owned_by`` checks it),
+    so a selector with only matchExpressions lists the namespace's ReplicaSets
+    and lets ownership filter them.
+    """
+    deployment = await asyncio.to_thread(apps_v1.read_namespaced_deployment, name, namespace)
+    selector = getattr(deployment.spec.selector, "match_labels", None) or {}
+    label_selector = ",".join(f"{key}={value}" for key, value in sorted(selector.items()))
+    replica_sets = await asyncio.to_thread(
+        apps_v1.list_namespaced_replica_set,
+        namespace,
+        label_selector=label_selector or None,
+    )
+    return deployment, replica_sets.items or []
+
+
+async def handle_get_rollout_history(params: GetRolloutHistoryParams) -> str:
+    """A deployment's retained revisions and what each rollout changed."""
+    logger.info(
+        f"Getting rollout history: {params.deployment_name} in namespace {params.namespace}"
+    )
+
+    apps_v1 = get_apps_v1_api()
+    if not apps_v1:
+        return "Error: Kubernetes client not initialized."
+
+    try:
+        deployment, replica_sets = await _read_deployment_and_replica_sets(
+            apps_v1, params.deployment_name, params.namespace
+        )
+    except Exception as e:
+        logger.error(f"Error getting rollout history: {e}")
+        return f"Error getting rollout history: {e}"
+
+    result = format_rollout_history(deployment, replica_sets, params.limit)
+    return json.dumps(result, separators=(",", ":"), default=str)
+
+
 async def handle_get_node_status(params: GetNodeStatusParams) -> str:
     """Get node status using Kubernetes API."""
     
@@ -789,24 +862,25 @@ async def handle_list_namespaces(params: ListNamespacesParams) -> str:
 async def handle_list_pods(params: ListPodsParams) -> str:
     """List pods in the cluster."""
     logger.info(
-        f"Listing pods (namespace: {params.namespace!r}, label_selector: {params.label_selector!r}, limit: {params.limit})"
+        f"Listing pods (namespace: {params.namespace!r}, label_selector: {params.label_selector!r}, "
+        f"pod_ip: {params.pod_ip!r}, limit: {params.limit})"
     )
 
     api = get_k8s_api()
     if not api:
         return "Error: Kubernetes client not initialized."
 
+    filters: Dict[str, Any] = {"label_selector": params.label_selector}
+    if params.pod_ip:
+        filters["field_selector"] = f"status.podIP={params.pod_ip}"
     try:
         if params.namespace:
             pod_list = await asyncio.to_thread(
-                api.list_namespaced_pod,
-                params.namespace,
-                label_selector=params.label_selector,
+                api.list_namespaced_pod, params.namespace, **filters
             )
         else:
             pod_list = await asyncio.to_thread(
-                api.list_pod_for_all_namespaces,
-                label_selector=params.label_selector,
+                api.list_pod_for_all_namespaces, **filters
             )
 
         pods = [_format_pod_entry(pod) for pod in pod_list.items[: params.limit]]
@@ -913,6 +987,30 @@ async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str
         return f"Error listing network policies: {e}"
 
 
+async def _replica_sets_named_for(
+    name: Optional[str], namespace: Optional[str]
+) -> tuple[Optional[List[str]], Optional[str]]:
+    """(ReplicaSet names if ``name`` is a Deployment, why that could not be read)."""
+    if not name:
+        return None, None
+    if not namespace:
+        return None, "no namespace was given"
+    apps_v1 = get_apps_v1_api()
+    if not apps_v1:
+        return None, "Kubernetes client not initialized"
+    try:
+        deployment, replica_sets = await _read_deployment_and_replica_sets(
+            apps_v1, name, namespace
+        )
+    except Exception as e:
+        status = getattr(e, "status", None)
+        if status == 404:
+            return None, None
+        logger.error(f"Error reading deployment {name} for its events: {e}")
+        return None, f"{type(e).__name__}, status {status}"
+    return owned_replica_set_names(deployment, replica_sets), None
+
+
 async def handle_list_events(params: ListEventsParams) -> str:
     """List recent Kubernetes events."""
     logger.info(
@@ -930,18 +1028,20 @@ async def handle_list_events(params: ListEventsParams) -> str:
             event_list = await asyncio.to_thread(api.list_event_for_all_namespaces)
 
         events = [_format_event_entry(event) for event in event_list.items]
-        if params.involved_object_name:
-            events = [
-                event
-                for event in events
-                if event["involved_object"]["name"] == params.involved_object_name
-            ]
-
-        events = events[: params.limit]
+        # Read after the events: a rollout in between adds a ReplicaSet whose
+        # events are not in the list yet, rather than losing one whose are.
+        replica_sets, lookup_error = await _replica_sets_named_for(
+            params.involved_object_name, params.namespace
+        )
+        result = select_events(
+            events,
+            params.involved_object_name,
+            params.limit,
+            replica_sets=replica_sets,
+            lookup_error=lookup_error,
+        )
         return json.dumps(
-            {"count": len(events), "namespace": params.namespace, "events": events},
-            separators=(",", ":"),
-            default=str,
+            {"namespace": params.namespace, **result}, separators=(",", ":"), default=str
         )
     except Exception as e:
         logger.error(f"Error listing events: {e}")
@@ -1033,7 +1133,8 @@ async def check_k8s_health() -> str:
 
 @mcp.tool()
 async def get_pod_status(pod_name: str, namespace: str = "default") -> str:
-    """Get the status of a Kubernetes pod. Returns pod phase, conditions, and container statuses."""
+    """Get the status of a Kubernetes pod. Returns pod phase, conditions, and container statuses,
+    including when each container last started and how its previous run ended."""
     return await handle_get_pod_status(GetPodStatusParams(pod_name=pod_name, namespace=namespace))
 
 
@@ -1044,9 +1145,11 @@ async def list_namespaces(limit: int = 100) -> str:
 
 
 @mcp.tool()
-async def list_pods(namespace: str = None, label_selector: str = None, limit: int = 200) -> str:
-    """List pods in the cluster."""
-    return await handle_list_pods(ListPodsParams(namespace=namespace, label_selector=label_selector, limit=limit))
+async def list_pods(namespace: str = None, label_selector: str = None, pod_ip: str = None, limit: int = 200) -> str:
+    """List pods in the cluster. Pass pod_ip to find the pod behind a client address."""
+    return await handle_list_pods(
+        ListPodsParams(namespace=namespace, label_selector=label_selector, pod_ip=pod_ip, limit=limit)
+    )
 
 
 @mcp.tool()
@@ -1071,7 +1174,14 @@ async def list_network_policies(namespace: str = None, label_selector: str = Non
 
 @mcp.tool()
 async def list_events(namespace: str = None, involved_object_name: str = None, limit: int = 200) -> str:
-    """List Kubernetes events in the cluster."""
+    """List Kubernetes events, newest first.
+
+    Pass a Deployment's name as `involved_object_name` to get the events on it,
+    its ReplicaSets and its pods, including pods that are gone. Probe failures,
+    image-pull errors and evictions are recorded on the pod. `scope.covers` in
+    the result says which objects were searched: never report an event as absent
+    for anything else, or when `truncated` is true.
+    """
     return await handle_list_events(
         ListEventsParams(namespace=namespace, involved_object_name=involved_object_name, limit=limit)
     )
@@ -1133,6 +1243,27 @@ async def get_deployment_spec(
     return await handle_get_deployment_spec(
         GetDeploymentSpecParams(
             deployment_name=deployment_name, namespace=namespace, container=container
+        )
+    )
+
+
+@mcp.tool()
+async def get_rollout_history(
+    deployment_name: str, namespace: str = "default", limit: int = 5
+) -> str:
+    """Read a deployment's rollout history: each retained revision and what it changed.
+
+    Newest first. Each revision gives its ReplicaSet, pod-template-hash, creation
+    time, images, and changes_from_previous: the image, env and resource changes
+    against the revision before it. This answers what `get_deployment_spec`
+    cannot: whether a suspicious value arrived with the latest rollout or was
+    already there, and what a rollback would restore. Values are DECLARED pod
+    template values, redacted as in `get_deployment_spec`; ConfigMap/Secret
+    sourced entries are reported by source, never resolved.
+    """
+    return await handle_get_rollout_history(
+        GetRolloutHistoryParams(
+            deployment_name=deployment_name, namespace=namespace, limit=limit
         )
     )
 

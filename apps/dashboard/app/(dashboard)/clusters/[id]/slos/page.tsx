@@ -19,12 +19,12 @@ interface Row {
 
 export default function SlosPage() {
   const { id } = useParams<{ id: string }>()
-  const { events, connected } = useLiveStream(undefined, { channel: "incidents" })
+  const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
-  const lastLen = useRef(0)
+  const lastSeen = useRef(received)
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState(emptyForm)
@@ -68,11 +68,11 @@ export default function SlosPage() {
   // A firing/clearing incident often coincides with an error-budget change —
   // refresh burn rates immediately rather than on the next 20s tick.
   useEffect(() => {
-    if (events.length && events.length !== lastLen.current) {
-      lastLen.current = events.length
+    if (received !== lastSeen.current) {
+      lastSeen.current = received
       load()
     }
-  }, [events.length, load])
+  }, [received, load])
 
   const freshness = useFreshness(updatedAt)
 

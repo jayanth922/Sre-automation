@@ -1,7 +1,8 @@
 # Calibrated judge for `causal_chain` and `evidence_support`
 
-Status: design, free work only. No judge exists; both criteria stay
-`REQUIRES_CALIBRATION` until the gate in section 5 is met.
+Status: an uncalibrated judge harness exists (`benchmarks.diagnosis_judge`)
+and has never been run against a model. Nothing reads its output; both criteria
+stay `REQUIRES_CALIBRATION` until the gate in section 5 is met.
 
 ## 1. Why the criteria never resolve
 
@@ -83,7 +84,8 @@ every call to it disagrees on a named argument; prose references, unknown names
 and cases with missing transcripts are `UNCHECKABLE` and stay with the judge.
 Query text (`logql`, `query`, `pattern`) never decides a verdict -- the agent
 abbreviates the LogQL it ran -- and a timestamp without a zone is UTC, as the
-MCP servers read it. Its results are kept out of `review.jsonl` so they cannot
+MCP servers read it. A call the runtime made before the specialist's first turn
+counts as a tool call; it is read from the note the runtime adds to the finding. Its results are kept out of `review.jsonl` so they cannot
 bias labellers.
 
 2026-10-16, rebuilt set: 11 `PASS`, 0 `FAIL`, 14 `UNCHECKABLE`; 48 entries
@@ -141,8 +143,62 @@ cannot read, so those 16 test the judge alone.
 
 ## 6. Next steps
 
-1. Label the 25 rebuilt cases (two blind passes), adjudicate, freeze. Free.
+0. 2026-12-20: there are no human labellers, so the section 5 gate stays
+   unmet and batches B and C below are cancelled. The judge is measured on
+   the perturbed copies instead (DECISIONS.md, "With no human labellers, the
+   judge is tested on planted errors").
+1. Label the cases (two blind passes), adjudicate, freeze. Free.
+   2026-12-19: the 2026-10-16 set is lost: `reports/` is untracked, and its
+   18 grade files and transcripts survive nowhere. A rebuild from the grades
+   that remain gives 2 real cases (the 2026-09-21 smoke run, whose 10
+   transcripts are gone with its database, and the 2026-12-19 rehearsal, all 9
+   attached) and 7 perturbed copies, with a labelling page
+   (`benchmarks.label_sheet`). Reaching the 20-case gate needs at least 18
+   more real graded runs. Keep the blind key and private map outside `reports/`
+   as well, or a lost checkout loses the case ids again.
+   Later the same day a second rehearsal made it 3 real cases. Claude Opus 5.5
+   drafted labels for them in a separate `ai-labels-*` file: FAIL on both
+   criteria in all three. They are a draft, not calibration data: the model knew
+   the outcomes and shares the agent's family, so the gate refuses `ai-` raters.
+   Labels that all fail cannot measure agreement either; the set needs passes.
+   2026-12-20: 9 real cases, of which 8 can be labelled: the 2026-09-21 smoke
+   run's transcripts are gone, so its evidence cannot be checked. Plan for the
+   other 12, in three batches with no alert repeated inside a batch, so one
+   trial's learned runbook does not answer the next. Holdout is left out, since
+   each batch's bugs get fixed. Memory runs last: only a restart clears it.
+   - A (dev): `inventory_slow_queries`, `checkout_db_connection_errors`,
+     `payment_slow_charges_cascade`, `payment_outage_with_checkout_telemetry_gap`.
+   - B (train): `payment_charge_error_spike`, `checkout_high_latency`,
+     `inventory_subthreshold_slow_queries`,
+     `checkout_exporter_down_no_service_fault`.
+   - C (train): `payment_errors_and_slow_charges`,
+     `checkout_payment_failure_spike`, `payment_subthreshold_slow_charges`,
+     `checkout_leak_and_latency`.
+   - Spares: `checkout_errors_and_latency` (dev), `payment_dependency_cascade`
+     (train).
+   Price: the eight rehearsals averaged $1.33 (0.99-1.67), so about $5.33 a
+   batch and $16 in all; at the $3 incident cap, $12 and $36. After A, stop if
+   no case looks like an `evidence_support` PASS: more would not help.
+   Batch A ran 2026-12-20 for $3.88. The first two recovered. The third did
+   not: our dispatch restarted checkout instead of the payment service the
+   agent had named and the harness had approved (DECISIONS.md, "A write runs on
+   the deployment its plan names"). The fourth was stopped before it started,
+   because the second trial's scale-up had not been undone. All three records
+   are comparable and labellable: 12 real cases, 11 labellable. AI drafts read
+   `causal_chain` 6 PASS, 6 FAIL and `evidence_support` 2 PASS, 10 FAIL. One
+   new case is an `evidence_support` PASS, so the stop rule lets B go ahead.
+   20 labellable cases now need 9 more runs: B, C, and
+   `payment_outage_with_checkout_telemetry_gap` again. At batch A's average of
+   $1.29 that is about $12; at the $3 cap, $27.
 2. Done 2026-10-16: perturbation generator, `locatable` pre-check and judge
    view, run on the real set (sections 2-4).
-3. Judge harness and metrics, verified against a stub judge. Free.
-4. Price one judge pass over the frozen set and ask before spending.
+3. Done 2026-12-20: `benchmarks.diagnosis_judge`, tested with a stub judge
+   only. The model answers the section 3 checks per link and per entry; code
+   derives the verdicts, so a check it cannot decide is an abstention. A
+   planted error counts as caught only when the judge fails that link or entry
+   in the copy and not in its source. `run` needs `--max-usd` and reserves each
+   call's worst case first. Missing: the three-sample abstention of section 5.
+4. Price one judge pass and ask before spending. One pass over the 55 copies
+   and 12 real cases on `claude-opus-5-5` is estimated at $13,
+   $51 at worst (token counts are estimated from characters, not measured);
+   `--max-usd` is the hard limit.

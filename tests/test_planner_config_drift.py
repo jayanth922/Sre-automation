@@ -34,6 +34,7 @@ import inspect
 from sre_agent import graph_builder
 from sre_agent.agent_state import RemediationAction
 from sre_agent.executor import EXECUTOR_TOOL_MAP, build_rollback_command
+from tests.write_bindings import TEMPLATE_HASH, bound
 
 
 def _planner_rules() -> str:
@@ -72,15 +73,17 @@ def test_the_advice_is_reachable_as_an_action_the_executor_can_run():
 def test_restart_is_reversible_so_policy_can_clear_it_unattended():
     """PolicyGate's autonomous path needs a reversible action. A restart that
     reported no inverse would be held for approval and seed nothing, which is
-    the same dead end by another route."""
+    the same dead end by another route. Its inverse is a rollback to the
+    template it was bound to, never an undo to whatever revision is previous."""
     action = RemediationAction(
         action_type="restart",
         target="checkout-service",
-        parameters={"namespace": "meridian"},
+        parameters=bound("restart", "checkout-service", {"namespace": "meridian"}),
         safety_check="Reversible.",
     )
     assert build_rollback_command(action) == (
-        "kubectl rollout undo deployment/checkout-service -n meridian"
+        f"sentinel rollback deployment/checkout-service -n meridian --to-template={TEMPLATE_HASH} "
+        "--expect-template=<the template this write creates>"
     )
 
 

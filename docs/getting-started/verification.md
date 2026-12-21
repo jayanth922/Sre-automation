@@ -4,7 +4,7 @@
 
 - Docker with Compose
 - Python 3.12 or newer and `uv`
-- Node 20 or newer
+- Node 24 or newer
 - `kubectl`, Helm, and Terraform only for their respective deployment checks
 
 Anthropic is the supported model provider. A key is not required to boot the

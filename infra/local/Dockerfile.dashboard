@@ -1,32 +1,43 @@
 # =============================================================================
-# Platform Dashboard — Next.js SaaS UI
+# Sentinel web console — Next.js, production build
 # =============================================================================
-# Provides the web interface for managing clusters, incidents, and SLOs.
-#
 # Build context: apps/dashboard/
 #   docker build -f infra/local/Dockerfile.dashboard -t sentinel/web:local apps/dashboard
+#
+# The image carries no API location. The console server reads API_URL when it
+# starts (proxy.ts) and forwards /api, /auth and /ws there, so one image runs
+# under compose, the raw manifests and Helm alike.
 # =============================================================================
 
-FROM node:20-alpine
+ARG NODE_IMAGE=node:24.22.0-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
 
+FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
-
-# Install dependencies (cache layer)
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
-# Copy source
+FROM ${NODE_IMAGE} AS build
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+RUN npm run build
 
+# The runtime keeps only the standalone server: its traced node_modules, the
+# compiled app and the static assets, run as the image's unprivileged user.
+FROM ${NODE_IMAGE} AS runtime
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+COPY --from=build --chown=node:node /app/.next/standalone ./
+COPY --from=build --chown=node:node /app/.next/static ./.next/static
+USER node
 EXPOSE 3000
 
-# Browser talks to the API's WebSocket directly (Next rewrites don't proxy WS
-# upgrades). The host publishes the API on :8080.
-ENV NEXT_PUBLIC_WS_BASE=ws://localhost:8080
-
-RUN apk add --no-cache curl
-
+# /login is public, so it answers 200 without a session or a redirect.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl --fail --silent http://localhost:3000 || exit 1
+    CMD wget -q --spider http://127.0.0.1:3000/login || exit 1
 
-CMD ["npm", "run", "dev"]
+CMD ["node", "server.js"]

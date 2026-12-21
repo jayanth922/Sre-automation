@@ -18,7 +18,12 @@ import asyncio
 import pytest
 
 from sre_agent import graph_builder, model_router
-from sre_agent.agent_state import FAULT_MODES, ReflectorAnalysis
+from sre_agent.agent_state import (
+    AFFECTED_SERVICE_RULE,
+    FAULT_MODE_CHOICE_RULE,
+    FAULT_MODES,
+    ReflectorAnalysis,
+)
 
 SOURCED = [
     {
@@ -165,18 +170,48 @@ def test_the_schema_offers_the_agent_the_whole_vocabulary():
         assert mode in description, mode
 
 
+def test_overlapping_labels_have_one_rule_in_both_places_the_model_reads(reflector):
+    """The same diagnosis took a different label on two runs (2026-12-20)."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    description = ReflectorAnalysis.model_fields["fault_mode"].description or ""
+    assert FAULT_MODE_CHOICE_RULE in "\n".join(prompts[0])
+    assert FAULT_MODE_CHOICE_RULE in description
+
+
+def test_the_prompt_asks_for_the_sender_of_abnormal_traffic(reflector):
+    """The words "a client" were the whole root cause of fae9a83b (2026-12-20)."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    prompt = "\n".join(prompts[0])
+    assert AFFECTED_SERVICE_RULE in prompt
+    assert "Until a reading names the sender, it is a decisive unknown" in prompt
+
+
+def test_the_choice_rule_names_no_label():
+    """A rule that named one would hint at a benchmark's own answer."""
+    for mode in FAULT_MODES:
+        assert mode not in FAULT_MODE_CHOICE_RULE, mode
+
+
 def test_the_vocabulary_is_a_closed_deduplicated_list():
     assert len(set(FAULT_MODES)) == len(FAULT_MODES)
     assert all(mode == mode.strip().lower() for mode in FAULT_MODES)
 
 
-def _run_with(agent_results):
+def _run_with(agent_results, metadata=None):
     return asyncio.run(
         graph_builder._reflector_node(
             {
                 "agent_results": agent_results,
                 "alert_context": None,
-                "metadata": {"llm_provider": "openai"},
+                "metadata": {"llm_provider": "openai", **(metadata or {})},
                 "thought_traces": {},
                 "investigation_count": 0,
             }
@@ -204,22 +239,51 @@ def test_metrics_findings_survive_the_infra_prescan(reflector):
 
 
 def test_a_failed_cluster_read_keeps_the_metrics(reflector):
+    """Read from the recorded failures. The old check looked for the words
+    "TOOL UNAVAILABLE" in the report, which nothing in the system writes."""
     answers, prompts = reflector
     answers.append(_analysis(evidence=SOURCED))
 
     _run_with(
         {
-            "kubernetes_agent": "TOOL UNAVAILABLE: list_pods timed out",
+            "kubernetes_agent": "list_pods timed out, so I could not read the pods",
             "metrics_agent": "payment error ratio 0.017 against a 0.10 threshold",
-        }
+        },
+        metadata={
+            "specialist_turn_budgets": {
+                "kubernetes_agent": {"turns": 2, "all_tools_failed": True},
+                "metrics_agent": {"turns": 3, "all_tools_failed": False},
+            }
+        },
     )
 
     prompt = "\n".join(prompts[0])
     assert "payment error ratio 0.017" in prompt
-    assert "list_pods timed out" not in prompt
-    assert "Infrastructure" in prompt and "Metrics" not in prompt.split(
-        "are unavailable:"
-    )[1].splitlines()[0]
+    # What was tried is worth reading too, next to the notice that it failed.
+    assert "list_pods timed out" in prompt
+    notice = prompt.split("so they read nothing:")[1].splitlines()[0]
+    assert notice.strip() == "Infrastructure"
+
+
+def test_a_long_cluster_report_does_not_hide_the_metrics(reflector):
+    """2026-12-19: both reports shared one block capped at 6,000 characters.
+    The Kubernetes report was longer than that, so the reflector never saw the
+    Prometheus one and twice called a measured reading missing."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run_with(
+        {
+            "kubernetes_agent": "pod event line\n" * 600 + "END OF THE CLUSTER REPORT",
+            "metrics_agent": "x" * 5000 + " payment_provider_up is a constant 1",
+            "logs_agent": "y" * 7000 + " END OF THE LOG REPORT",
+        }
+    )
+
+    prompt = "\n".join(prompts[0])
+    assert "payment_provider_up is a constant 1" in prompt
+    assert "END OF THE CLUSTER REPORT" in prompt
+    assert "END OF THE LOG REPORT" in prompt
 
 
 def _cut_off(analysis):
@@ -290,3 +354,19 @@ def test_the_reflector_gets_its_own_output_ceiling(monkeypatch):
     assert seen["max_tokens"] == investigation_limits().reflection_max_output_tokens
     assert seen["max_tokens"] > 4096
     assert seen["include_raw"] is True
+
+
+def test_the_prompt_demands_a_reading_for_onset_exclusions_and_the_alert_threshold(reflector):
+    """Rehearsal labels (2026-12-19): a truncated log query's oldest line taken
+    as the onset, saturation called normal with no series behind it, and the
+    runbook's 0.45 credited with firing an alert whose rule fires above 0.10."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    prompt = " ".join(" ".join(prompts[0]).split())
+    assert "Take an onset from first_match_in_window" in prompt
+    assert "saturation block with measured=false" in prompt
+    assert "never in the chain or the evidence as normal" in prompt
+    assert "alert_rule is the condition that fired the alert" in prompt

@@ -65,8 +65,36 @@ def test_body_has_expected_sections_and_command():
     md = generate_runbook_markdown(_inp())
     for section in ("## Summary", "## Symptoms", "## Root cause", "## Remediation", "## Verification", "## Prevention"):
         assert section in md
-    assert "kubectl rollout undo deployment/checkout-service -n demo-app" in md
+    assert "sentinel rollback deployment/checkout-service -n demo-app --to-template=" in md
+    assert "rollout undo" not in md
     assert "skill-high_error_rate-checkout-service" in md
+
+
+def test_a_failed_run_is_written_up_as_what_really_ran_and_not_as_a_fix():
+    """Seen live 2026-12-20: the page listed one escalation as "what the agent
+    applied" while two writes had run, and promised a skill nobody stored."""
+    state = {
+        "alert_context": {"alert_name": "CheckoutHighLatency", "labels": {"service": "checkout-service"}},
+        "reflector_analysis": {"hypothesis": "payment-service is slow", "confidence": 0.87},
+        "metadata": {"cluster_namespace": "meridian"},
+    }
+    report = {"executed": [{"action_type": "escalate", "target": "payment-service"}]}
+    live = [
+        {"action_type": "restart", "target": "payment-service", "status": "EXECUTED",
+         "command": "kubectl rollout restart deployment/payment-service -n meridian"},
+        {"action_type": "scale", "target": "checkout-service", "status": "REFUSED"},
+    ]
+
+    inp = input_from_act(state, report, live_results=live)
+    inp.verification_status = "failed"
+    md = generate_runbook_markdown(inp)
+
+    assert [a["action_type"] for a in inp.actions] == ["restart"]
+    assert "rollout restart deployment/payment-service -n meridian" in md
+    assert "in namespace `meridian`" in md
+    assert "## Remediation attempted (not a verified fix" in md
+    assert "what the agent applied" not in md
+    assert "stored skill" not in md
 
 
 def test_confidence_optional():
@@ -135,7 +163,7 @@ def test_generate_runbook_llm_uses_model_body():
 def test_generate_runbook_llm_falls_back_on_failure():
     md = asyncio.run(generate_runbook_llm(_inp(), _FakeLLM("", fail=True)))
     # Deterministic template fallback still produces a valid runbook.
-    assert "## Summary" in md and "kubectl rollout undo" in md
+    assert "## Summary" in md and "sentinel rollback deployment/checkout-service" in md
 
 
 @dataclass

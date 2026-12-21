@@ -178,8 +178,32 @@ async def _execute_and_finalize(job: DurableJob, owner: str) -> None:
 async def worker_loop(worker_id: Optional[str] = None) -> None:
     owner = worker_id or _worker_id()
     logger.info("Durable job worker started as %s", owner)
+    was_halted = False
     while not _STOP.is_set():
         try:
+            from sre_agent.spend_guard import investigations_halted
+
+            # The spend kill switch: queued investigations stay PENDING and
+            # are claimed after `resume`. An unreadable ledger reads as a
+            # halt, since every model call would be refused anyway.
+            halt = investigations_halted()
+            if halt is not None:
+                if not was_halted:
+                    logger.warning(
+                        "Durable job worker %s paused: model spend is halted (%s)",
+                        owner,
+                        halt.get("reason") or "no reason given",
+                    )
+                    was_halted = True
+                try:
+                    await asyncio.wait_for(_STOP.wait(), timeout=_poll_interval())
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            if was_halted:
+                logger.info("Durable job worker %s resumed: model spend is no longer halted", owner)
+                was_halted = False
+
             from sre_agent.concurrency import get_admission_controller
 
             admission = get_admission_controller()

@@ -1,0 +1,229 @@
+# Generated with sentinel-slo-rules.yaml; see src/sre_agent/self_slis.py.
+# promtool test rules infra/observability/sentinel-slo-rules.test.yaml
+rule_files:
+- sentinel-slo-rules.yaml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: sentinel_investigations_finished_total{outcome="completed"}
+    values: 0+10x5862
+  - series: sentinel_investigations_finished_total{outcome="dead_letter"}
+    values: 0x5761 10+10x59 600x40
+  alert_rule_test:
+  - eval_time: 5781m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts: []
+  - eval_time: 5801m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: investigation-success
+        severity: critical
+        notify: page
+        long_window: 1h
+        short_window: 5m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'investigation-success: error budget burning at 14.4x or more over 1h'
+        description: 'More than 28.8% of valid events failed over both the last 1h and the last 5m: a
+          burn of 14.4x or more against the 2% budget of a 98% objective, which empties the 30d budget
+          within 2.1 days. Investigations end in a delivered, audited diagnosis.'
+  - eval_time: 5821m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: investigation-success
+        severity: critical
+        notify: page
+        long_window: 1h
+        short_window: 5m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'investigation-success: error budget burning at 14.4x or more over 1h'
+        description: 'More than 28.8% of valid events failed over both the last 1h and the last 5m: a
+          burn of 14.4x or more against the 2% budget of a 98% objective, which empties the 30d budget
+          within 2.1 days. Investigations end in a delivered, audited diagnosis.'
+    - exp_labels:
+        slo: investigation-success
+        severity: critical
+        notify: page
+        long_window: 6h
+        short_window: 30m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'investigation-success: error budget burning at 6x or more over 6h'
+        description: 'More than 12% of valid events failed over both the last 6h and the last 30m: a burn
+          of 6x or more against the 2% budget of a 98% objective, which empties the 30d budget within
+          5.0 days. Investigations end in a delivered, audited diagnosis.'
+  - eval_time: 5831m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: investigation-success
+        severity: critical
+        notify: page
+        long_window: 6h
+        short_window: 30m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'investigation-success: error budget burning at 6x or more over 6h'
+        description: 'More than 12% of valid events failed over both the last 6h and the last 30m: a burn
+          of 6x or more against the 2% budget of a 98% objective, which empties the 30d budget within
+          5.0 days. Investigations end in a delivered, audited diagnosis.'
+  - eval_time: 5853m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: sentinel_investigations_finished_total{outcome="completed"}
+    values: 0+47x420
+  - series: sentinel_investigations_finished_total{outcome="dead_letter"}
+    values: 0+3x420
+  alert_rule_test:
+  - eval_time: 420m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: investigation-success
+        severity: warning
+        notify: ticket
+        long_window: 3d
+        short_window: 6h
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'investigation-success: error budget burning at 1x or more over 3d'
+        description: 'More than 2% of valid events failed over both the last 3d and the last 6h: a burn
+          of 1x or more against the 2% budget of a 98% objective, which empties the 30d budget within
+          30.0 days. Investigations end in a delivered, audited diagnosis.'
+- interval: 1m
+  input_series:
+  - series: sentinel_investigations_finished_total{outcome="completed"}
+    values: '0x263'
+  - series: sentinel_investigations_finished_total{outcome="dead_letter"}
+    values: 0x240 1 2 2x20
+  alert_rule_test:
+  - eval_time: 243m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: http_requests_total{handler="/api/v1/alerts/webhook",method="POST",status="2xx"}
+    values: 0+10x120
+  - series: http_requests_total{handler="/api/v1/alerts/webhook",method="POST",status="4xx"}
+    values: 0+1000x120
+  - series: http_requests_total{handler="/api/v1/alerts/webhook",method="POST",status="5xx"}
+    values: 0+10x120
+  alert_rule_test:
+  - eval_time: 120m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: alert-intake
+        severity: critical
+        notify: page
+        long_window: 1h
+        short_window: 5m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'alert-intake: error budget burning at 14.4x or more over 1h'
+        description: 'More than 1.44% of valid events failed over both the last 1h and the last 5m: a
+          burn of 14.4x or more against the 0.1% budget of a 99.9% objective, which empties the 30d budget
+          within 2.1 days. Alertmanager deliveries to Sentinel''s webhook are accepted.'
+    - exp_labels:
+        slo: alert-intake
+        severity: critical
+        notify: page
+        long_window: 6h
+        short_window: 30m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'alert-intake: error budget burning at 6x or more over 6h'
+        description: 'More than 0.6% of valid events failed over both the last 6h and the last 30m: a
+          burn of 6x or more against the 0.1% budget of a 99.9% objective, which empties the 30d budget
+          within 5.0 days. Alertmanager deliveries to Sentinel''s webhook are accepted.'
+    - exp_labels:
+        slo: alert-intake
+        severity: warning
+        notify: ticket
+        long_window: 3d
+        short_window: 6h
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'alert-intake: error budget burning at 1x or more over 3d'
+        description: 'More than 0.1% of valid events failed over both the last 3d and the last 6h: a burn
+          of 1x or more against the 0.1% budget of a 99.9% objective, which empties the 30d budget within
+          30.0 days. Alertmanager deliveries to Sentinel''s webhook are accepted.'
+- interval: 1m
+  input_series:
+  - series: sentinel_time_to_diagnosis_seconds_bucket{le="900.0"}
+    values: 0+5x120
+  - series: sentinel_time_to_diagnosis_seconds_count
+    values: 0+10x120
+  alert_rule_test:
+  - eval_time: 120m
+    alertname: SentinelErrorBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        slo: time-to-diagnosis
+        severity: critical
+        notify: page
+        long_window: 6h
+        short_window: 30m
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'time-to-diagnosis: error budget burning at 6x or more over 6h'
+        description: 'More than 30% of valid events failed over both the last 6h and the last 30m: a burn
+          of 6x or more against the 5% budget of a 95% objective, which empties the 30d budget within
+          5.0 days. Diagnoses land within 15 minutes of the alert''s enqueue.'
+    - exp_labels:
+        slo: time-to-diagnosis
+        severity: warning
+        notify: ticket
+        long_window: 3d
+        short_window: 6h
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: 'time-to-diagnosis: error budget burning at 1x or more over 3d'
+        description: 'More than 5% of valid events failed over both the last 3d and the last 6h: a burn
+          of 1x or more against the 5% budget of a 95% objective, which empties the 30d budget within
+          30.0 days. Diagnoses land within 15 minutes of the alert''s enqueue.'
+- interval: 1m
+  input_series:
+  - series: up{job="sentinel-api",instance="api-0"}
+    values: '0x20'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: SentinelAPIDown
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: SentinelAPIDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        notify: page
+        sentinel_self: 'true'
+      exp_annotations:
+        summary: Every Sentinel API target is failing its scrape.
+        description: No alert is being accepted or investigated. The SLO ratios read no data while this
+          lasts, so they cannot fire in its place.
+- interval: 1m
+  input_series:
+  - series: sentinel_model_calls_total{tier="fast",outcome="ok"}
+    values: 0+1x30
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: SentinelMetricsAbsent
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: SentinelMetricsAbsent
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        notify: ticket
+        sentinel_self: 'true'
+        job: sentinel-api
+      exp_annotations:
+        summary: Prometheus has no scrape target in job "sentinel-api".
+        description: Either the scrape config is missing or service discovery lost every pod. Until it
+          is back, none of Sentinel's SLO alerts can fire.

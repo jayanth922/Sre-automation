@@ -25,6 +25,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends wget \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --extra temporal --extra anthropic
 
+# The spend guard and the context budget count tokens with tiktoken's
+# cl100k_base. tiktoken downloads it on first use, unless importing LiteLLM has
+# already pointed it at LiteLLM's bundled copy, so which happens depends on
+# import order. Bake it in so a pod needs no egress to price a call, and never
+# prices one with the character fallback because blob storage was unreachable.
+ENV TIKTOKEN_CACHE_DIR=/app/.cache/tiktoken
+RUN /app/.venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+
 # The Temporal client/worker SDK comes from the locked `temporal` extra above.
 # This image doubles as the sandbox workflow worker (see
 # infra/helm/sentinel/templates/temporal-worker.yaml), so both entrypoints use

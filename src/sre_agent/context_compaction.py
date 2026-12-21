@@ -21,7 +21,7 @@ Two mechanisms, matched to where growth actually happens:
 * :func:`compact` — pre-run, LLM-backed. Replaces the older messages with one
   running summary and keeps the recent tail verbatim. Good for the initial
   state of a resumed or follow-up investigation, where history is prose.
-* :func:`fit_to_budget` / :func:`make_pre_model_hook` — per-iteration,
+* :func:`fit_to_budget` / :func:`make_model_input_fitter` — per-iteration,
   deterministic, no LLM call. Inside a specialist's ReAct loop the bulk is not
   prose, it is tool output: one ``kubectl get -o json`` can be tens of
   thousands of tokens, and the loop re-sends the whole transcript on every
@@ -30,13 +30,16 @@ Two mechanisms, matched to where growth actually happens:
 
 Truncating what the *model* sees does not lose evidence. The specialist's full
 transcript is captured separately (``evidence_artifacts.encode_specialist_trace``)
-and LangGraph's ``llm_input_messages`` hook rewrites only the model input, never
-graph state, so tool-failure detection and the stored trace still see every byte.
+and the agent middleware that applies the fitter rewrites only the model
+request, never graph state, so tool-failure detection and the stored trace
+still see every byte.
 
 Token counts are estimates, deliberately conservative. Anthropic's tokenizer is
 not available locally, so this counts with ``tiktoken`` when it is importable
 and falls back to a character heuristic otherwise, then multiplies by a safety
-ratio. An overestimate costs a little context; an underestimate costs the run.
+ratio and by the dearest tokenizer ratio in ``model_catalog``: the router picks
+the model after the budget is drawn. An overestimate costs a little context; an
+underestimate costs the run.
 
 Message-shape-agnostic (LangGraph ``BaseMessage`` or plain dicts) and
 dependency-free apart from the optional tokenizer, so it stays fully testable.
@@ -105,7 +108,7 @@ DEFAULT_TOOL_RESULT_FLOOR_CHARS = 1500
 # roughly 500 log lines or a full `kubectl get -o json` for a deployment, and
 # two orders of magnitude below the payload that caused this.
 #
-# Nothing is lost: this rewrites only `llm_input_messages`. Graph state keeps
+# Nothing is lost: this rewrites only the model request. Graph state keeps
 # the full transcript, and the lossless copy is in the run's evidence artifact.
 DEFAULT_TOOL_RESULT_MAX_CHARS = 20_000
 
@@ -303,13 +306,32 @@ def token_safety_ratio() -> float:
     return _float_env("CONTEXT_TOKEN_SAFETY_RATIO", DEFAULT_TOKEN_SAFETY_RATIO) or 1.0
 
 
+def dearest_tokenizer_ratio() -> float:
+    """Tokens the dearest model a run can reach spends per ``cl100k_base`` token.
+
+    The router picks the model per call, after this budget is drawn, and
+    Claude 4.7 and later spend about 1.35x the tokens of the older tokenizer
+    ``cl100k_base`` tracks. A history budgeted for the cheaper tokenizer
+    overfills the dearer one's window; the reverse costs a little context.
+    """
+    try:
+        from . import model_catalog
+    except ImportError:  # loaded by file path, outside the package
+        from sre_agent import model_catalog
+    return model_catalog.dearest_input_token_ratio()
+
+
 def estimate_tokens(text: str) -> int:
     """Character heuristic. Kept as the tokenizer-free fallback and baseline."""
     return len(text or "") // _CHARS_PER_TOKEN
 
 
-def count_tokens(text: Any) -> int:
-    """Budget-grade token count for a string: tokenizer if available, then margin."""
+def count_tokens(text: Any, *, tokenizer_ratio: Optional[float] = None) -> int:
+    """Budget-grade token count for a string: tokenizer if available, then margin.
+
+    Counted in the dearest tokenizer a run can reach unless ``tokenizer_ratio``
+    names another; ``1.0`` counts in ``cl100k_base`` units.
+    """
     if text is None:
         return 0
     text = text if isinstance(text, str) else str(text)
@@ -325,7 +347,9 @@ def count_tokens(text: Any) -> int:
         except Exception:  # pragma: no cover - encoder should not throw
             raw = estimate_tokens(text)
 
-    return max(1, int(raw * token_safety_ratio()))
+    if tokenizer_ratio is None:
+        tokenizer_ratio = dearest_tokenizer_ratio()
+    return max(1, int(raw * token_safety_ratio() * tokenizer_ratio))
 
 
 # --------------------------------------------------------------------------
@@ -385,7 +409,7 @@ def _is_tool_result(message: Any) -> bool:
     return _tool_call_id(message) is not None or _role(message) == "tool"
 
 
-def _tool_call_tokens(message: Any) -> int:
+def _tool_call_tokens(message: Any, tokenizer_ratio: Optional[float] = None) -> int:
     """Tool-call arguments cost tokens even though ``content`` is usually empty."""
     calls = _tool_calls(message)
     if not calls:
@@ -394,20 +418,24 @@ def _tool_call_tokens(message: Any) -> int:
         payload = json.dumps(calls, default=str)
     except (TypeError, ValueError):
         payload = str(calls)
-    return count_tokens(payload)
+    return count_tokens(payload, tokenizer_ratio=tokenizer_ratio)
 
 
-def message_tokens(message: Any) -> int:
+def message_tokens(message: Any, *, tokenizer_ratio: Optional[float] = None) -> int:
     """What one message actually costs: text + tool-call payload + framing."""
     return (
-        count_tokens(_content(message))
-        + _tool_call_tokens(message)
+        count_tokens(_content(message), tokenizer_ratio=tokenizer_ratio)
+        + _tool_call_tokens(message, tokenizer_ratio)
         + _PER_MESSAGE_OVERHEAD_TOKENS
     )
 
 
-def messages_tokens(messages: List[Any]) -> int:
-    return sum(message_tokens(m) for m in (messages or []))
+def messages_tokens(
+    messages: List[Any], *, tokenizer_ratio: Optional[float] = None
+) -> int:
+    return sum(
+        message_tokens(m, tokenizer_ratio=tokenizer_ratio) for m in (messages or [])
+    )
 
 
 def _with_content(message: Any, text: str) -> Any:
@@ -777,17 +805,19 @@ def fit_to_budget(
     return working, report
 
 
-def make_pre_model_hook(
+def make_model_input_fitter(
     budget_tokens: Optional[int] = None,
     *,
     on_report: Optional[Callable[[FitReport], None]] = None,
     prepare_for_model: Optional[Callable[[List[Any]], List[Any]]] = None,
-) -> Callable[[Any], Dict[str, Any]]:
-    """A LangGraph ``pre_model_hook`` that budgets the history before each call.
+) -> Callable[[List[Any]], List[Any]]:
+    """Budget the history before each model call: messages in, what the model
+    is shown out.
 
-    Returns ``{"llm_input_messages": ...}``, which rewrites only what the model
-    sees. Graph state keeps the full transcript, so tool-failure detection and
-    the stored evidence artifact are unaffected by anything trimmed here.
+    The caller rewrites only the model's input with the result
+    (``specialist_middleware.ContextBudgetMiddleware``). Graph state keeps the
+    full transcript, so tool-failure detection and the stored evidence
+    artifact are unaffected by anything trimmed here.
 
     ``prepare_for_model`` is a last pass over the budgeted list, for transforms
     that must see exactly what will be sent. It runs *after* fitting because
@@ -809,26 +839,21 @@ def make_pre_model_hook(
             logger.debug("pre-model preparation skipped", exc_info=True)
             return messages
 
-    def _hook(state: Any) -> Dict[str, Any]:
-        messages = (
-            state.get("messages", [])
-            if isinstance(state, dict)
-            else getattr(state, "messages", [])
-        )
+    def _fit(messages: List[Any]) -> List[Any]:
         try:
             fitted, report = fit_to_budget(messages, budget_tokens)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("context budgeting skipped (non-fatal): %s", exc)
-            return {"llm_input_messages": _prepare(list(messages or []))}
+            return _prepare(list(messages or []))
         _record_fit_report(report)
         if on_report is not None and report.changed:
             try:
                 on_report(report)
             except Exception:  # pragma: no cover - reporting must not break the loop
                 logger.debug("context fit report callback failed", exc_info=True)
-        return {"llm_input_messages": _prepare(fitted)}
+        return _prepare(fitted)
 
-    return _hook
+    return _fit
 
 
 # --------------------------------------------------------------------------

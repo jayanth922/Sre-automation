@@ -29,13 +29,21 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Mapping, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .execution_context import (
     ExecutionContext,
     require_execution_context,
     require_operator_mcp_endpoint,
 )
+from .rollback_binding import bound_rollback, rollback_command, unbound_reason
+from .write_preconditions import (
+    binds,
+    bound_precondition,
+    precondition_args,
+)
+from .write_preconditions import unbound_reason as precondition_unbound_reason
 
 logger = logging.getLogger(__name__)
 
@@ -102,16 +110,14 @@ SANDBOX_TOOL_MAP: Dict[str, str] = {
 _CONFIG_INTENT_ACTIONS: frozenset = frozenset({"patch", "config_change"})
 
 
-def live_tool_for_action(action: Any) -> Optional[str]:
-    """The executor-MCP tool that can really carry out this action, or None.
+def executor_tool_for_action(action: Any) -> Optional[str]:
+    """The executor-MCP tool this action names, or None if it names none.
 
-    The canonical answer to "can Sentinel actually execute this?" for infra
-    actions. Membership in ``EXECUTOR_TOOL_MAP`` is necessary but not
-    sufficient: ``patch``/``config_change`` resolve to the resource tool when
-    the action carries a cpu/memory limit, to the env tool when it carries env
-    vars, and to nothing at all otherwise — a ConfigMap rewrite or a change
-    described only in prose still has no tool behind it, and naming that as a
-    capability gap is the honest failure.
+    ``patch``/``config_change`` resolve to the resource tool when the action
+    carries a cpu/memory limit, to the env tool when it carries env vars, and
+    to nothing at all otherwise. This is the fix the action *is* — what a
+    runbook must prescribe — not whether it can run yet; that is
+    `live_tool_for_action`.
     """
     action_type = str(getattr(action, "action_type", "")).lower()
     tool_name = EXECUTOR_TOOL_MAP.get(action_type)
@@ -125,6 +131,33 @@ def live_tool_for_action(action: Any) -> Optional[str]:
             return "patch_resource_limits"
         if _find_env_map(params):
             return "patch_deployment_env"
+        return None
+    return tool_name
+
+
+def live_tool_for_action(action: Any) -> Optional[str]:
+    """The executor-MCP tool that can really carry out this action, or None.
+
+    The canonical answer to "can Sentinel actually execute this?" for infra
+    actions. Membership in ``EXECUTOR_TOOL_MAP`` is necessary but not
+    sufficient: a ``patch``/``config_change`` with no cpu, memory or env field
+    behind it — a ConfigMap rewrite, a change described only in prose — has no
+    tool, and a rollback has one only once it is bound to the revision it
+    restores. Every other write has one only once it is bound to the state it
+    would change. Naming any of these as a capability gap is the honest failure.
+    """
+    tool_name = executor_tool_for_action(action)
+    params = getattr(action, "parameters", None)
+    if tool_name == "rollback_deployment":
+        # A rollback runs only against the target read from the deployment's
+        # history before approval. Without that binding it would be "undo to
+        # whatever is previous when this runs" — see `rollback_binding`.
+        if bound_rollback(params) is None:
+            return None
+    elif binds(tool_name) and bound_precondition(tool_name, params) is None:
+        # Likewise a restart, scale, config patch or pod recreation: without
+        # the state it was approved against, it would act on whatever the
+        # cluster had become — see `write_preconditions`.
         return None
     return tool_name
 
@@ -190,14 +223,25 @@ def approval_effect(action_type: Any, parameters: Any = None) -> str:
         return EFFECT_REPO_CHANGE
     if name not in EXECUTOR_TOOL_MAP:
         return EFFECT_NO_CAPABILITY
-    if name in _CONFIG_INTENT_ACTIONS:
-        params = parameters if isinstance(parameters, dict) else {}
-        if _find_resource_field(params, "memory") or _find_resource_field(params, "cpu"):
-            return EFFECT_CLUSTER_CHANGE
-        if _find_env_map(params):
-            return EFFECT_CLUSTER_CHANGE
-        return EFFECT_NO_CAPABILITY
-    return EFFECT_CLUSTER_CHANGE
+    tool = live_tool_for_action(SimpleNamespace(action_type=name, parameters=parameters))
+    return EFFECT_NO_CAPABILITY if tool is None else EFFECT_CLUSTER_CHANGE
+
+
+def withheld_mutations(action_reports: Any) -> List[str]:
+    """Each mutation the gate blocked, as "`type` on target — why".
+
+    A blocked fix otherwise leaves no trace in what people read: the rest of
+    the plan runs, and the thread says "no mutating actions" as though the plan
+    had none (2026-12-19, a rollback withheld by mistake).
+    """
+    return [
+        f"`{rep.get('action_type')}` on {rep.get('target') or 'the service'} — "
+        f"{' '.join(str(rep.get('reason') or 'blocked by policy').split())}"
+        for rep in (action_reports or [])
+        if isinstance(rep, dict)
+        and str(rep.get("decision", "")).lower() == "blocked"
+        and str(rep.get("action_type", "")).lower() not in NON_MUTATING_ACTIONS
+    ]
 
 
 def describe_approval_effects(action_reports: Any) -> str:
@@ -238,8 +282,26 @@ def describe_approval_effects(action_reports: Any) -> str:
     return f"Approving runs {total} held action{plural}: " + ", ".join(parts) + "."
 
 
-def missing_capability_reason(action_type: str) -> str:
+def missing_capability_reason(action_type: str, parameters: Any = None) -> str:
     """Why a known-but-unexecutable action cannot run, in the operator's terms."""
+    if str(action_type).lower() == "rollback":
+        return (
+            f"no bound rollback target: {unbound_reason(parameters)}. A rollback "
+            "runs only against the ReplicaSet it restores and the template it "
+            "replaces, both read from the deployment's history before approval; "
+            "Sentinel never runs a relative 'undo to the previous revision'."
+        )
+    tool = executor_tool_for_action(
+        SimpleNamespace(action_type=action_type, parameters=parameters)
+    )
+    if binds(tool):
+        return (
+            f"not bound to the state it would change: "
+            f"{precondition_unbound_reason(parameters)}. A {action_type} runs only "
+            "against the template, replica count or pod read from the cluster "
+            "before approval; Sentinel never writes to whatever the cluster has "
+            "become since."
+        )
     return (
         f"no automation capability: '{action_type}' names neither a cpu/memory "
         "limit (parameters.memory / parameters.cpu) nor environment variables "
@@ -264,6 +326,9 @@ class ExecutionResult:
     audit: Dict[str, Any] = field(default_factory=dict)
     rollback_command: Optional[str] = None
     detail: str = ""
+    # The executor MCP's own status word (e.g. STATE_DRIFT), for the gateway to
+    # tell "refused because the deployment moved" from any other refusal.
+    remote_status: str = ""
 
 
 def _namespace(action: Any) -> str:
@@ -312,9 +377,16 @@ def build_command(action: Any) -> str:
     if action_type == "restart":
         return f"kubectl rollout restart deployment/{target} -n {ns}"
     if action_type == "scale":
-        return f"kubectl scale deployment/{target} --replicas={_replicas(action)} -n {ns}"
+        binding = bound_precondition("scale_deployment", getattr(action, "parameters", None))
+        # kubectl's own precondition flag: refuse unless the count is still this.
+        current = f" --current-replicas={binding['expected_replicas']}" if binding else ""
+        return f"kubectl scale deployment/{target}{current} --replicas={_replicas(action)} -n {ns}"
     if action_type == "rollback":
-        return f"kubectl rollout undo deployment/{target} -n {ns}"
+        binding = bound_rollback(getattr(action, "parameters", None))
+        if binding is None:
+            # `live_tool_for_action` blocks this upstream; never render an undo.
+            return f"# rollback of deployment/{target} is unbound; nothing will run"
+        return rollback_command(binding)
     if action_type == "patch":
         params = getattr(action, "parameters", None) or {}
         patch = json.dumps(params.get("patch", params)) if isinstance(params, dict) else "{}"
@@ -349,18 +421,54 @@ def build_command(action: Any) -> str:
 
 
 def build_rollback_command(action: Any) -> Optional[str]:
-    """Best-effort inverse command, for the audit trail and Phase-1 rollback."""
+    """The bound inverse command, for the audit trail, or None when there is none.
+
+    Every inverse carries a precondition of its own, so it too refuses a
+    deployment that has moved on since; an unbound write has no inverse.
+    """
     action_type = str(getattr(action, "action_type", "")).lower()
-    target = str(getattr(action, "target", "")) or "<unknown-target>"
-    ns = _namespace(action)
-    if action_type in ("rollback", "restart", "config_change", "patch"):
-        # `kubectl set env` and `set resources` both cut a new ReplicaSet
-        # revision, so rollout undo is a true inverse for them as well. The
-        # executor MCP additionally returns the exact prior values it
-        # overwrote (`prior_env`), which the audit trail keeps.
-        return f"kubectl rollout undo deployment/{target} -n {ns}"
+    if action_type == "rollback":
+        # The inverse of a bound rollback is the same rollback with the two
+        # templates swapped — and the same precondition, so it too refuses a
+        # deployment that has moved on since.
+        binding = bound_rollback(getattr(action, "parameters", None))
+        if binding is None:
+            return None
+        return rollback_command(
+            {
+                **binding,
+                "to_template_hash": binding["expected_template_hash"],
+                "expected_template_hash": binding["to_template_hash"],
+            }
+        )
+    params = getattr(action, "parameters", None)
+    if action_type in ("restart", "config_change", "patch"):
+        # Each of these cuts a new ReplicaSet revision, so the inverse is a
+        # bound rollback to the template the write was approved against — not
+        # `rollout undo`, which restores whatever is "previous" when it runs.
+        # The executor additionally returns the exact prior values it
+        # overwrote (`prior_env`, `prior_limits`), which the audit trail keeps.
+        binding = bound_precondition(executor_tool_for_action(action), params)
+        if binding is None:
+            return None
+        # The template the write creates has no hash until its ReplicaSet exists.
+        return rollback_command(
+            {
+                "deployment": binding["deployment"],
+                "namespace": binding["namespace"],
+                "to_template_hash": binding["expected_template_hash"],
+                "expected_template_hash": "<the template this write creates>",
+            }
+        )
     if action_type == "scale":
-        return f"kubectl scale deployment/{target} --replicas=<previous> -n {ns}"
+        binding = bound_precondition("scale_deployment", params)
+        if binding is None:
+            return None
+        return (
+            f"kubectl scale deployment/{binding['deployment']} --current-replicas="
+            f"{_replicas(action)} --replicas={binding['expected_replicas']} "
+            f"-n {binding['namespace']}"
+        )
     # A read has no inverse; returning a command here would imply it changed
     # something. (`recreate_pod` likewise — the controller recreates the pod.)
     return None
@@ -388,6 +496,47 @@ def _github_args(action: Any) -> Dict[str, Any]:
 # the leading run of valid label characters is the real resource name in
 # either case — this subsumes the old colon-only split.
 _K8S_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?")
+
+
+def live_resource_name(target: Any) -> str:
+    """The Kubernetes object name a live action addresses, from its target."""
+    text = str(target or "").strip()
+    match = _K8S_NAME_RE.match(text.lower())
+    return match.group(0) if match else text
+
+
+# `payment-service`, `deployment/payment-service`, `meridian/payment-service`.
+_NAMED_OBJECT_RE = re.compile(
+    r"(?:[a-z0-9][-a-z0-9.]*/)*([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)"
+)
+
+
+def write_target(target: Any, service: Any = "") -> str:
+    """The deployment a planned write runs on, or "" when that is unclear.
+
+    The runbook check, the binding and the dispatch all call this, so the
+    object that was authorized is the object that changes. A target that names
+    an object is that object, whichever service the alert came from: a slow
+    dependency is fixed on the dependency. Only prose ("the inventory
+    deployment") falls back to the alerted ``service``, and only when it
+    mentions that service; anything else is refused at binding, not guessed.
+    """
+    text = str(target or "").strip().strip("`'\"").strip().lower()
+    named = _NAMED_OBJECT_RE.fullmatch(text)
+    if named:
+        return named.group(1)
+    alerted = live_resource_name(service)
+    if not alerted:
+        return live_resource_name(text)
+    # "checkout-service:handler-pods", "payment-service pods (canary only)".
+    lead = _NAMED_OBJECT_RE.fullmatch(re.split(r"[\s:(,]", text, maxsplit=1)[0])
+    if lead and (lead.group(1) == alerted or "-" in lead.group(1) or "/" in lead.group(0)):
+        return lead.group(1)
+    words = set(re.findall(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", text))
+    others = {w for w in words if w.endswith("-service")} - {alerted}
+    if not others and words & {alerted, alerted.removesuffix("-service")}:
+        return alerted
+    return ""
 
 
 _RESOURCE_FIELD_ALIASES = {
@@ -484,9 +633,7 @@ def _live_args(action: Any) -> Dict[str, Any]:
     if not isinstance(params, dict):
         params = {}
     action_type = str(getattr(action, "action_type", "")).lower()
-    target = str(getattr(action, "target", "")).strip()
-    match = _K8S_NAME_RE.match(target.lower())
-    resource_name = match.group(0) if match else target
+    resource_name = live_resource_name(getattr(action, "target", ""))
     args: Dict[str, Any] = {
         "name": resource_name,
         "namespace": params.get("namespace", "default"),
@@ -498,6 +645,10 @@ def _live_args(action: Any) -> Dict[str, Any]:
             args["replicas"] = int(raw)
         except (TypeError, ValueError):
             args["replicas"] = 1
+    if action_type == "rollback":
+        binding = bound_rollback(params) or {}
+        args["to_template_hash"] = binding.get("to_template_hash")
+        args["expected_template_hash"] = binding.get("expected_template_hash")
     if action_type in _CONFIG_INTENT_ACTIONS:
         args["container"] = params.get("container", resource_name)
         memory = _find_resource_field(params, "memory")
@@ -511,6 +662,8 @@ def _live_args(action: Any) -> Dict[str, Any]:
             # Only when there is no resource change: `live_tool_for_action`
             # prefers the resource tool, and sending env to it would be ignored.
             args["env"] = _find_env_map(params)
+    # The state the write was approved against; the executor refuses without it.
+    args.update(precondition_args(executor_tool_for_action(action), params))
     if action_type in READ_ONLY_ACTIONS:
         # A read takes no dry_run: there is nothing to not-do.
         args.pop("dry_run", None)
@@ -593,6 +746,11 @@ def classify_live_response(response: Any) -> tuple[str, str]:
     applied = payload.get("applied")
     if remote_status in _ERROR_STATUSES:
         return "ERROR", detail
+    if remote_status == "ALREADY_AT_TARGET":
+        # A bound write whose end state already held (the rollback target was
+        # live, the replica count already set, the pod already replaced): the
+        # state it was approved to reach holds, and nothing was written.
+        return "EXECUTED", f"no write: already on the approved target; {detail}"
     if remote_status in _REFUSAL_STATUSES or applied is False:
         return "REFUSED", detail
     if applied is True or remote_status in _SUCCESS_STATUSES:
@@ -692,11 +850,12 @@ class Executor:
         target = str(getattr(action, "target", ""))
         audit = self._audit(action, command, gate_decision, ExecutionMode.LIVE)
 
-        def _result(status: str, detail: str) -> "ExecutionResult":
+        def _result(status: str, detail: str, remote_status: str = "") -> "ExecutionResult":
             return ExecutionResult(
                 action_type=atype, target=target, command=command,
                 mode=ExecutionMode.LIVE, status=status, audit=audit,
                 rollback_command=rollback, detail=detail,
+                remote_status=remote_status,
             )
 
         # Route to the right backend by what the action can actually do, not by
@@ -707,7 +866,7 @@ class Executor:
         elif executor_tool is not None:
             caller, tool_name, args, backend = tool_caller, executor_tool, _live_args(action), "executor"
         elif atype in EXECUTOR_TOOL_MAP:
-            detail = missing_capability_reason(atype)
+            detail = missing_capability_reason(atype, getattr(action, "parameters", None))
             _mark_trace("WARNING", f"{atype} → REFUSED: {detail}")
             return _result("REFUSED", detail)
         else:
@@ -719,6 +878,7 @@ class Executor:
         try:
             resp = await caller(tool_name, args)
             status, detail = classify_live_response(resp)
+            remote = str((_structured_payload(resp) or {}).get("status") or "").strip().upper()
             if status == "EXECUTED":
                 logger.info(
                     f"⚙️  Executor[live/{backend}]: {tool_name} → applied ({command})"
@@ -731,7 +891,7 @@ class Executor:
                     "ERROR" if status == "ERROR" else "WARNING",
                     f"{tool_name} → {status}: {detail}",
                 )
-            return _result(status, detail)
+            return _result(status, detail, remote)
         except Exception as e:
             logger.error(f"❌ Executor[live/{backend}]: {tool_name} failed: {e}")
             _mark_trace("ERROR", f"{tool_name} raised: {e}")
