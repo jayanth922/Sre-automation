@@ -231,7 +231,7 @@ export function reportSource(
   else if (!status) graph = "/status has not answered yet"
   else if (status.status === "NOT_STARTED") graph = `there is no graph state for this incident${status.error ? ` (${status.error})` : ""}`
   else if (status.status === "UNKNOWN") graph = "the graph state is empty"
-  else graph = "the agent has not reached the act step"
+  else graph = "the run has not reached the act step, or stopped before it"
   return { missing: `No decisions to explain yet: ${graph}, and the timeline has no act event.` }
 }
 
@@ -486,7 +486,9 @@ function reading(v: unknown, signal: string): string | null {
 
 /** The probe the live act node ran after a write, or why there is none. */
 export function probeWhy(report: ActReport | null | undefined): Field<ProbeWhy> {
-  const r = report ?? {}
+  // Without an act report nothing is known about writes, so claim nothing.
+  if (!report) return { missing: "No probe: there is no act report, so no record of a write to verify." }
+  const r = report
   const v = r.verification
   if (!v || typeof v !== "object") {
     if (r.verification_error_type) {
@@ -496,9 +498,14 @@ export function probeWhy(report: ActReport | null | undefined): Field<ProbeWhy> 
       return { missing: `No probe: remediation was halted (${r.remediation_halted.reason}).` }
     }
     if (text(r.live_error)) return { missing: `No probe: the live remediation failed (${text(r.live_error)}).` }
-    const executed = (r.live_results ?? []).some((x) => (x.status ?? "").toUpperCase() === "EXECUTED")
+    if (!Array.isArray(r.live_results)) {
+      return { missing: "No probe: the act report records no live run of its actions, so there was nothing to verify." }
+    }
+    const executed = r.live_results.some((x) => (x.status ?? "").toUpperCase() === "EXECUTED")
     if (!executed) return { missing: "No probe: nothing was written to the cluster, so there was nothing to verify." }
-    return { missing: "No probe recorded: the executed actions were notifications or reads, which cannot move the metric." }
+    return {
+      missing: "No probe recorded, though an action ran. Probes follow writes; notifications or reads get none.",
+    }
   }
   const signal = text(v.signal)
   const before = reading(v.original_value, signal)

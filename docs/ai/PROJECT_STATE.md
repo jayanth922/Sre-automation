@@ -41,11 +41,11 @@ Rule: batch fixes, verify offline, then spend.
 - PRs #63, #64 (19-page audit, `docs/ai/FRONTEND_AUDIT.md`) and #65
   (Connections write/key checks, change-password, invitations; clicked
   through at `9727591`) merged: master `6c1dad8`.
-- Branch `incident-why-panel` (worktree `safe-rollback`), uncommitted:
-  the "Why this happened" panel. Per action: decision, reason,
+- PR #66 (`incident-why-panel`, worktree `safe-rollback`): the
+  "Why this happened" panel. Per action: decision, reason,
   calibrated probability vs threshold, reversibility, write binding; probe;
   run strip (manifest → `/jobs?job=`, models, cost, ledger, tokens, trace
-  completeness). Missing fields say why. Not clicked through.
+  completeness). Missing fields say why. Clicked through at `5cf516f`, $0.
 - Rehearsals 4–8 VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
@@ -53,7 +53,7 @@ Rule: batch fixes, verify offline, then spend.
     `reports/rehearsal-20261220-v3dev/`); leak scenario blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `9727591` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `5cf516f` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
@@ -101,8 +101,6 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Commit `incident-why-panel` and open its PR (owner sign-off). Click the
-panel through on the Codespace (owner approval; a bound write, an approval
-hold, a runbook gap; $0 with spend halted), after deploying master's CI
-release. Then the backend gaps, `original_value` first.
+Owner merges PR #66. Then the backend gaps, `original_value` first; also
+why `/status` holds no act report for any Codespace incident.
 Optional paid: dev batch n=3 on `3e216fc` (≈$23).

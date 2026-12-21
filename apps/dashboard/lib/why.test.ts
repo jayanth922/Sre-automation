@@ -54,7 +54,7 @@ test("with graph state gone, the timeline's act event is explained instead", () 
 test("no act report anywhere says which source failed and how", () => {
   assert.match(missing(reportSource(null, "Not authenticated", null)), /\/status failed: Not authenticated/)
   assert.match(missing(reportSource({ status: "NOT_STARTED", error: "boom" }, null, null)), /no graph state.*boom/)
-  assert.match(missing(reportSource({ status: "RUNNING", values: {} }, null, null)), /not reached the act step/)
+  assert.match(missing(reportSource({ status: "RUNNING", values: {} }, null, null)), /not reached the act step, or stopped before it/)
 })
 
 // ---------------------------------------------------------------- actions
@@ -259,6 +259,16 @@ test("no probe says why: a failed probe, a halt, or nothing written", () => {
   assert.match(missing(probeWhy({ remediation_halted: { reason: "incident_resolved" } })), /halted \(incident_resolved\)/)
   assert.match(missing(probeWhy({ live_results: [{ status: "REFUSED" }] })), /nothing was written/)
   assert.match(missing(probeWhy({ live_results: [{ status: "EXECUTED", action_type: "escalate" }] })), /notifications or reads/)
+})
+
+test("without an act report, or a live run, the probe claims nothing about writes", () => {
+  // Seen on real data: an incident with no act report read "nothing was written".
+  for (const r of [null, undefined]) {
+    const why = missing(probeWhy(r))
+    assert.match(why, /no act report/)
+    assert.doesNotMatch(why, /nothing was written/)
+  }
+  assert.match(missing(probeWhy({ aggregate_decision: "requires_approval" })), /records no live run/)
 })
 
 // ---------------------------------------------------------------- manifest

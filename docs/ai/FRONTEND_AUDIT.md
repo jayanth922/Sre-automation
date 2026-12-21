@@ -20,7 +20,7 @@ The fixes are on branch `frontend-audit-fixes`.
 | Incidents: list and trigger | W | | |
 | Incidents: trigger backend | F | An enqueue failure was logged and returned 200 "Investigation started". A retry hit the dedup check and still queued nothing. | Fixed: 503 with a retry hint. The dedup path queues if the incident never had a job. |
 | Incident detail: origin and gate | F | It hardcoded "opened by telemetry, not by hand" and "dry-run verified". | Fixed: no origin claim; the gate line shows the act report's summary |
-| Incident detail: decision evidence | H | Verdicts, bindings, the probe and run cost reached the browser and were not drawn (transparency audit below). | Fixed on `incident-why-panel`: a "Why this happened" panel. Tested offline, not clicked through. |
+| Incident detail: decision evidence | H | Verdicts, bindings, the probe and run cost reached the browser and were not drawn (transparency audit below). | Fixed in PR #66: a "Why this happened" panel. Clicked through at `5cf516f` (12 checks, 0 issues). |
 | Incident detail: source tags | H | The tags are regex heuristics, and a transcript failure reads "Incident not found". | Open (minor) |
 | Services: list and detail | H | A generic "unreachable" message hid the backend's 503 reason. Detail repeats the 4 numbers, and related incidents are substring matches. | Fixed: error detail shown. The detail-page depth is open. |
 | Runbooks | W | | |
@@ -39,7 +39,7 @@ The fixes are on branch `frontend-audit-fixes`.
 The console still has no approve, acknowledge or resolve buttons, by design: approvals happen in Slack (see DECISIONS.md).
 
 ## Open, in priority order
-1. Branch `incident-why-panel` (the "Why this happened" panel): click it through on the Codespace against a real run (a bound write, an approval hold, a runbook gap), then open its PR. PR #65 is merged (master `6c1dad8`).
+1. PR #66 (`incident-why-panel`, the "Why this happened" panel) is open and clicked through. Real data did not reach four paths: the live-graph source, calibrated probabilities, unbound writes and runbook gaps (see the click-through below). PR #65 is merged (master `6c1dad8`).
 2. Backend gaps the panel names rather than fills: `verify_live` (`act_phase.py`, not a protected path) drops `original_value`, so the probe's before reading reads "Not recorded"; the trace recorders are in memory, so cost, tokens and completeness vanish after an API restart (the panel says so); the approval binding (`action_hash`, approver, expiry) has no route.
 3. Sign other sessions out at once on a password change (and on logout): bind access tokens to their refresh family and check it in `get_current_user_and_org`.
 4. Demoted under the AI-transparency direction, with item 3: forgot-password (no email channel yet), and minor items: a refresh from a session revoked by a password change answers "reuse detected" (its family is already revoked, so nothing breaks, but the reason is wrong); every signed-out page (/login, /accept-invite) logs a 401 from the boot refresh; the live stream retries a ws-ticket once after sign-out (2 s idle grace); the duplicate Slack token control on Team, analytics gap-fill, the recommendations error detail, the incident transcript error text, and service detail depth.
@@ -60,6 +60,16 @@ Question: for each record of what the agent did and why, where is it stored, whi
 Not stored anywhere the page can reach: hypotheses and their ranking (no `hypothes` match on any dashboard page), router decisions per call beyond the manifest's flags, and learning outcomes (verified_learning, skill_store, runbook_gap). Those need backend work first.
 
 Built on `incident-why-panel` (frontend only, no protected path): `lib/why.ts` turns `/status`, `/agent-metrics` and the job list into fields that each hold a value or the reason it is missing, and `components/console/WhyPanel.tsx` draws them above the timeline. The live graph's act report wins; with graph state gone the timeline's `act` event (written after the probe) stands in, and the panel names its source. Tests: `lib/why.test.ts` (24 node:test cases, `npm test`, a new CI step) and 4 wiring tests in `tests/test_console_wiring.py`.
+
+## Why-panel click-through (2026-12-21, Codespace, CI release `5cf516f`)
+12 of 12 checks pass, with model spend halted ($0). The kit is read-only (GET routes and page views); it and the screenshots are in the main checkout under `reports/dashboard-clickthrough-20261221-why/` (`run.sh` from the Mac). For each check, the expected values come from the API, computed independently of `lib/why.ts`.
+- **Data:** 43 incidents and 43 jobs. 25 have an act report and 18 do not. Of the act reports, 18 have a bound write, 17 an approval hold, 17 a probe and 1 a blocked action. None has an unbound write or a runbook gap.
+- **Panel:** one incident of each kind. Every check matches: one card per action, the decision and bound/unbound badges, the probe or why there is none, the manifest link, and the in-memory-recorder explanation instead of $0. No field is drawn blank.
+- **Deep link:** "compare in Jobs" opens the job with its manifest, scrolled into view, and the comparison returns 200. An unknown `?job=` says it is not in the list.
+- **Found on real data:**
+  - Every act report came from the timeline. `/status` held none for any incident, so after a restart the graph state is gone and the timeline copy is the only source.
+  - No action had a calibrated probability, so the panel showed the reason (no calibration artifact) for each.
+  - With no act report, the probe card claimed "nothing was written to the cluster". It now says there is no record to judge by (fixed after the run, with a test; not re-clicked).
 
 ## Batch-2 click-through (2026-12-21, Codespace, CI release `9727591`)
 20 of 20 functional checks pass in run 2, with model spend halted throughout ($0). The kit and screenshots are in the main checkout under `reports/dashboard-clickthrough-20261221-batch2/`. Run 1's invite steps failed on the script's `.test` address, which email-validator refuses.
