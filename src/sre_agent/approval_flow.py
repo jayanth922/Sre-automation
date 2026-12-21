@@ -913,7 +913,21 @@ async def fire_resolution_side_effects(
                 incident_id,
                 notify_err,
             )
-        if not notified:
+        # An incident closed before its war room opened has no thread and no
+        # reader who was told it started, so there is no lost notice to raise
+        # (2026-12-21: three cascade siblings closed at teardown logged three
+        # false ERRORs). Same rule as the external-clear path below.
+        has_thread = bool(
+            getattr(incident, "slack_channel", None)
+            and getattr(incident, "slack_thread_ts", None)
+        )
+        if not notified and not has_thread:
+            logger.info(
+                "Incident %s resolved and its investigation cancelled before "
+                "its war room opened; no Slack thread to notify",
+                incident_id,
+            )
+        elif not notified:
             logger.error(
                 "Incident %s resolved and its investigation cancelled, but NO "
                 "Slack notice was delivered to the thread",

@@ -277,6 +277,66 @@ async def test_the_thread_is_told_only_when_work_was_actually_stopped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_thread", [True, False])
+async def test_an_undelivered_stop_notice_is_an_error_only_when_a_thread_exists(
+    monkeypatch, caplog, has_thread
+):
+    """A cascade sibling closed before its war room opened has no thread and
+    no reader; its undelivered notice is not a lost one. A thread that exists
+    and was not told is, and must stay loud."""
+    import logging
+
+    from backend import database
+    from sre_agent import approval_flow, job_store
+
+    class _NullSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    async def fake_cancel(_db, _incident_id, **_kw):
+        return [uuid.uuid4()]
+
+    async def undelivered(_incident_id, _text):
+        return False
+
+    async def noop(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", _NullSession)
+    monkeypatch.setattr(job_store, "cancel_incident_investigations", fake_cancel)
+    monkeypatch.setattr(
+        "sre_agent.war_room_service.post_to_incident_thread", undelivered, raising=False
+    )
+    monkeypatch.setattr("sre_agent.war_room_service.close_war_room", noop, raising=False)
+    monkeypatch.setattr("sre_agent.live_events.publish_lifecycle_event", noop, raising=False)
+    monkeypatch.setattr(
+        "sre_agent.integrations.jira.transition_jira_issue", noop, raising=False
+    )
+
+    class _Incident:
+        id = uuid.uuid4()
+        title = "PaymentServiceUnhandledErrors"
+        summary = "cleared"
+        slack_channel = "C123" if has_thread else None
+        slack_thread_ts = "1734750000.000100" if has_thread else None
+
+    with caplog.at_level(logging.INFO, logger=approval_flow.logger.name):
+        await approval_flow.fire_resolution_side_effects(
+            _Incident(), str(uuid.uuid4()), str(uuid.uuid4())
+        )
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    if has_thread:
+        assert any("NO Slack notice" in r.getMessage() for r in errors)
+    else:
+        assert errors == []
+        assert "no Slack thread to notify" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_external_clear_keeps_investigation_but_withdraws_remediation(
     monkeypatch,
 ):
