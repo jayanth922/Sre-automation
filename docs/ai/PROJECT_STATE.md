@@ -52,8 +52,7 @@ Rule: batch fixes, verify offline, then spend.
   - `checkout_errors_and_latency` (`f25e4b92`, `0d85c3d`) VERIFIED_RECOVERED,
     MTTR 1055 s, $1.84: every gradable criterion passes.
   - Both read INCOMPLETE only because no calibrated judge exists.
-  - Before: checkout failed on a hidden folded alert, payment on a duplicate
-    label, the 404 on naming the alerting service (all fixed since).
+  - Earlier failures (folded alert, duplicate label, wrong service) are fixed.
   - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
   whenever work pauses). It runs `3e216fc`, spend halted, **learning off**
@@ -102,7 +101,11 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 `3e216fc` is pushed and live. Each step needs approval:
-1. Price the remaining dev scenarios on `3e216fc` (fresh pricing first).
+1. Paid, priced 2026-12-21: dev batch of the five runnable scenarios not yet
+   passing on this code (`inventory_slow_queries`,
+   `checkout_db_connection_errors`, `payment_slow_charges_cascade`,
+   `payment_outage_with_checkout_telemetry_gap`, `checkout_bad_config_deploy`):
+   ≈$7.50 expected, $12 batch stop. The leak one is blocked (step 2).
 2. meridian-shop: promtail collects no payment-service logs; checkout needs a
    ~1Gi limit for the two `blocked_reason` leak scenarios.
 3. Open decision: severity for a leak with no failed requests.
