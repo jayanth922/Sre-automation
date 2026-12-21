@@ -44,20 +44,19 @@ Rule: batch fixes, verify offline, then spend.
   (`7ef6b8a9`, $0.988, MTTR 714 s) is the reference run.
 - **Earlier v3 dev trials:** `inventory_slow_queries`,
   `checkout_db_connection_errors` and `payment_slow_charges_cascade` recovered.
-- **Latest runs (`0d85c3d`, 2026-12-20, $2.97), comparable, pinned,
-  harness-approved:**
-  - `checkout_errors_and_latency` (`f25e4b92`) VERIFIED_RECOVERED, MTTR
-    1055 s, $1.84: **every gradable criterion passes** (INCOMPLETE: no
-    calibrated judge). A 2nd round chased the demo's CHAOS_MODE.
-  - `inventory_404_traffic_surge` (`fae9a83b`) HANDOFF_REQUIRED, $1.13;
-    diagnosis fails fairly: right label, but it named the alerting service,
-    not the sender (fixed in `eaa000f`).
-  - Before (`4fc492e`): checkout failed diagnosis on a hidden folded alert;
-    the payment outage on a duplicate label; the 404 run was cut short when
-    Claude ran the watch script without the approved cap.
+- **Latest runs, comparable, pinned, harness-approved, no cascades:**
+  - `inventory_404_traffic_surge` (`de7f5ef9`, `3e216fc`, 2026-12-21)
+    HANDOFF_REQUIRED, $1.67: **every gradable criterion passes**. It looked
+    up the client IP (`list_pods(pod_ip=)`), found the gateway, read its log
+    and named `load-generator`.
+  - `checkout_errors_and_latency` (`f25e4b92`, `0d85c3d`) VERIFIED_RECOVERED,
+    MTTR 1055 s, $1.84: every gradable criterion passes.
+  - Both read INCOMPLETE only because no calibrated judge exists.
+  - Before: checkout failed on a hidden folded alert, payment on a duplicate
+    label, the 404 on naming the alerting service (all fixed since).
   - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
-  whenever work pauses). It runs `0d85c3d`, spend halted, **learning off**
+  whenever work pauses). It runs `3e216fc`, spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Wake: run `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
@@ -93,7 +92,7 @@ Rule: batch fixes, verify offline, then spend.
 - CI: Quality gate and Release evaluation contract (PR #62) fail by design.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$45.02 spent; 2026-12-20 used $19.14 of $20.
+- No paid run without pricing and approval. ≈$46.69 spent; 2026-12-21 used $1.67 of $20.
 - Gap: the ApprovalRequest row has no harness marker (trial says
   `harness_approved`).
 - Refresh model catalog and prices by 2027-01-17.
@@ -102,10 +101,8 @@ Rule: batch fixes, verify offline, then spend.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 
 ## Next bounded task
-`eaa000f` (find the service sending abnormal traffic: `list_pods(pod_ip=)`,
-cause-service rule, gateway is a hop) is tested and **not pushed or live**.
-Each step needs approval:
-1. Push to `action-preconditions`; deploy.
-2. Paid: rerun `inventory_404_traffic_surge` (≈$1.30, $3 cap).
-3. meridian-shop: promtail collects no payment-service logs; checkout needs a
+`3e216fc` is pushed and live. Each step needs approval:
+1. Price the remaining dev scenarios on `3e216fc` (fresh pricing first).
+2. meridian-shop: promtail collects no payment-service logs; checkout needs a
    ~1Gi limit for the two `blocked_reason` leak scenarios.
+3. Open decision: severity for a leak with no failed requests.
