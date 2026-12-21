@@ -40,29 +40,28 @@ Rule: batch fixes, verify offline, then spend.
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
 - PRs #63 (Remove-cluster, removal-500 fix) and #64 (the 19-page audit,
   `docs/ai/FRONTEND_AUDIT.md`, and its fixes) merged: master `68d4b4d`.
-- Branch `frontend-audit-batch2` (worktree `safe-rollback`): Connections
-  rows for Kubernetes writes and the LLM key (executor SSARs, a free
-  `/v1/models` call), failure reasons, change-password, invitation
-  list/revoke. Clicked through at CI release `9727591`: all pass, $0.
-  A later copy fix is tested only.
+- PR #65 (`frontend-audit-batch2`, worktree `safe-rollback`): Connections
+  rows (Kubernetes writes, LLM key), change-password, invitation
+  list/revoke. Clicked through at `9727591` ($0); copy fix `fc15324` tested.
 - Rehearsals 4–8 all VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is the reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
-  - 2026-12-21 batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`).
-  - `checkout_leak_with_inventory_noise` is blocked (meridian-shop limit).
-  - Evidence: main checkout `reports/rehearsal-20261220-v3dev/`.
+  - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`; main checkout
+    `reports/rehearsal-20261220-v3dev/`); leak scenario blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop it
   whenever work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `9727591` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
-- **Frontend completeness (owner, 2026-12-21):** audited; the fakes and dead
-  views are fixed (master `68d4b4d`). Open half-built items are
-  listed in FRONTEND_AUDIT.md; batch 2 (Connections, password,
-  invitations) passed its click-through and waits for its PR. The write flows pass in a browser (18/18, FRONTEND_AUDIT.md).
-- With learning on, each run teaches the agent: back up and clear its
-  learned items, with approval, after each run. None are live.
+- **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
+  how it shows what the agent did and why, not SaaS features. Batch 2 is
+  PR #65 (clicked through). The release gate blocks it on the protected
+  executor tool path (fails closed; owner's call). The
+  incident-page transparency audit is in FRONTEND_AUDIT.md: most evidence
+  reaches the browser and is not drawn.
+- Learning on teaches the agent each run: back up and clear learned items
+  (with approval) afterwards. None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge catches planted errors
   but failed all 12 real causal chains: single evidence entries only, opens
@@ -99,8 +98,9 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Push the copy fix; open the batch-2 PR (sign-off). After merge,
-deploy master's CI release so the Codespace leaves the branch checkout. Then
-FRONTEND_AUDIT.md open item 2: end other sessions at once on a password change.
-Optional paid: repeat dev
-batch (n=3 on `3e216fc`, ≈$23); meridian-shop ~1Gi for the leak scenario.
+Build the incident page's "Why this happened" panel (FRONTEND_AUDIT.md,
+transparency audit): per-action verdict, reason, probability vs threshold,
+reversibility, binding; probe before/after; run strip (manifest SHA, cost,
+tokens vs spend ledger, trace completeness). Frontend only; verify offline.
+PR #65: owner merges or orders the paid evaluation; then deploy master's
+CI release. Optional paid: dev batch n=3 on `3e216fc` (≈$23).
