@@ -30,6 +30,8 @@ _INSIGHTS_PAGE = (
 )
 _TOASTS = _DASH / "components" / "console" / "IncidentToasts.tsx"
 _CLUSTER_LAYOUT = _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "layout.tsx"
+_REMOVE_CLUSTER = _DASH / "components" / "console" / "RemoveCluster.tsx"
+_AUTH = _DASH / "lib" / "auth-context.tsx"
 _SETTINGS_PAGE = (
     _DASH / "app" / "(dashboard)" / "clusters" / "[id]" / "settings" / "page.tsx"
 )
@@ -126,8 +128,55 @@ def test_the_break_glass_does_not_sit_under_the_save_bar():
     excluded from it rather than left to imply the toggle needs saving.
     """
     page = _SETTINGS_PAGE.read_text()
-    assert '{tab === "safety" && <BreakGlassControl clusterId={id} />}' in page
+    safety = page.split('{tab === "safety" && (', 1)[1].split(")}", 1)[0]
+    assert "<BreakGlassControl clusterId={id} />" in safety
     assert '{tab !== "safety" && (' in page
+
+
+def test_the_console_can_remove_a_cluster():
+    """`DELETE /clusters/{id}` had no caller anywhere until this control.
+
+    It sits on the Safety tab, which the save bar excludes, because it too
+    acts on click. It asks for the cluster's name typed out rather than a
+    browser confirm, since a removal takes the cluster's whole history.
+    """
+    page = _SETTINGS_PAGE.read_text()
+    safety = page.split('{tab === "safety" && (', 1)[1].split(")}", 1)[0]
+    assert '<RemoveClusterControl clusterId={id} clusterName={cluster?.name ?? ""} />' in safety
+
+    src = _REMOVE_CLUSTER.read_text()
+    assert "api.delete(`/clusters/${clusterId}`)" in src
+    assert 'typed.trim() === clusterName' in src
+    assert "disabled={!matches || busy}" in src
+    assert "disabled={!isAdmin" in src
+    assert "window.confirm" not in src
+    # A 409 names the work still running; the operator must see that, not a
+    # generic failure.
+    assert "detail" in src
+
+
+def test_the_name_to_type_is_shown_exactly_as_it_must_be_typed():
+    """`.sx-label` uppercases. A name rendered through it reads "MERIDIAN-X"
+    while only "meridian-x" matches, which the click-through caught."""
+    src = _REMOVE_CLUSTER.read_text()
+    assert 'textTransform: "none"' in src.split('htmlFor="remove-cluster-name"', 1)[1].split("</label>", 1)[0]
+
+
+def test_a_page_load_restores_the_session_before_its_first_request():
+    """The access token lives in memory, so every hard load starts without one.
+
+    Page effects run before the AuthProvider's, so without a shared restore
+    the page's first requests went out bare: a 401 for `/clusters` and
+    `/ws-tickets` on every load, then a retry. The click-through counted 15 of
+    20 signed-in views doing it.
+    """
+    src = _AUTH.read_text()
+    interceptor = src.split("api.interceptors.request.use(", 1)[1].split("\n})", 1)[0]
+    assert "await restoreSession()" in interceptor
+    assert interceptor.index("await restoreSession()") < interceptor.index("if (accessToken)")
+    bootstrap = src.split("// Bootstrap:", 1)[1].split("}, [router])", 1)[0]
+    assert "restoreSession()" in bootstrap
+    assert "refreshAccessToken()" not in bootstrap, "the load must refresh once, not twice"
 
 
 def test_the_console_reaches_every_jobs_endpoint_it_should():

@@ -781,6 +781,38 @@ async def get_recent_timeline_turns(
     ]
 
 
+# An incident in one of these states has something running against it: an
+# investigation, a graph paused on an approver, or a remediation being applied.
+# Each one ends on its own, so a removal refused for it can simply wait.
+ACTIVE_INCIDENT_STATUSES = (
+    models.IncidentStatus.INVESTIGATING.value,
+    models.IncidentStatus.AWAITING_APPROVAL.value,
+    models.IncidentStatus.REMEDIATION_IN_PROGRESS.value,
+)
+ACTIVE_JOB_STATUSES = (models.JobStatus.PENDING.value, models.JobStatus.RUNNING.value)
+
+
+async def count_active_work(db: AsyncSession, cluster_id: uuid.UUID) -> tuple[int, int]:
+    """(incidents being worked on, investigation jobs queued or running)."""
+    incidents = await db.scalar(
+        select(func.count())
+        .select_from(models.Incident)
+        .where(
+            models.Incident.cluster_id == cluster_id,
+            models.Incident.status.in_(ACTIVE_INCIDENT_STATUSES),
+        )
+    )
+    jobs = await db.scalar(
+        select(func.count())
+        .select_from(models.Job)
+        .where(
+            models.Job.cluster_id == cluster_id,
+            models.Job.status.in_(ACTIVE_JOB_STATUSES),
+        )
+    )
+    return int(incidents or 0), int(jobs or 0)
+
+
 async def delete_cluster(
     db: AsyncSession, cluster_id: uuid.UUID, org_id: uuid.UUID
 ) -> bool:

@@ -170,9 +170,12 @@ def test_there_is_no_convenient_unguarded_job_status_setter():
 
     assert not hasattr(crud, "update_job_status")
 
+    # Functions only: a tuple of state names, such as the in-flight statuses
+    # that block a cluster's removal, reads statuses and cannot write one.
     setters = [
         name
         for name in dir(crud)
         if "job" in name.lower() and ("status" in name.lower() or "complete" in name.lower())
+        and callable(getattr(crud, name))
     ]
     assert setters == [], f"a job-status writer reappeared in crud: {setters}"
