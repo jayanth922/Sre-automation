@@ -28,7 +28,7 @@ The fixes are on branch `frontend-audit-fixes`.
 | Analytics | W | Weeks are not gap-filled, and the recommendations error ignores the detail. | Open (minor) |
 | Insights: health stream sections | D | Nothing publishes `cluster_health` since the pull monitor was removed (2881989). | Fixed: sections removed |
 | Insights: NL query | F | The templates were hardcoded to the demo app's metric names. | Fixed: built from the cluster's metrics profile, results shown as a table |
-| Jobs | W | Minor wording on the running count. | Open (minor) |
+| Jobs | W | The header said "one still running" for any queued or running job. | Fixed: counts queued and running separately. |
 | Team | W/H | Pending invitations can't be listed or revoked. The Slack token control duplicates Settings. An org load failure is silent. | Open |
 | Settings: tabs, save, Slack, models, discovery, break-glass, remove | W | | |
 | Settings: Connections | H | It doesn't check the Kubernetes API (the write path) or the Anthropic key, and a failed check hides its reason. | Open |
@@ -42,4 +42,8 @@ The console still has no approve, acknowledge or resolve buttons, by design: app
 2. A change-password form, using the existing `POST /auth/password`.
 3. Team: list and revoke pending invitations.
 4. Minor items: analytics gap-fill, the recommendations error detail, the incident transcript error text, and service detail depth.
-5. Extend `clickthrough.py` to the write flows (trigger, settings save, NL query, connect second cluster) and re-run on the Codespace.
+
+## Write-flow click-through (2026-12-21, Codespace, `3ce43ac`)
+18 of 18 steps pass, with model spend halted throughout ($0). The script and screenshots are in the main checkout under `reports/dashboard-clickthrough-20261221-writes/` (`run.sh` from the Mac).
+- **Steps:** connect a second cluster (receiver block, token), save a setting and reload, create an SLO with no metrics behind it (reads "no data for this window · Unknown"), NL query on a configured and an unconfigured cluster, trigger, dedup, removal refused while a job is queued, cancel the job from the Jobs panel, remove the cluster.
+- **Bug found and fixed:** removing a cluster that had an incident and a job returned 500. `crud.delete_cluster` relied on the ORM cascade, which deleted incidents before the jobs that point at them and never deleted `agent_audit_logs`. It now deletes children first. A test derives the rule from the model metadata.
