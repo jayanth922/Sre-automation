@@ -9,6 +9,7 @@ import {
   completenessWhy,
   costWhy,
   describeReason,
+  evidenceWhy,
   fmtTime,
   manifestWhy,
   planWhy,
@@ -409,19 +410,113 @@ function metrics(over: Partial<AgentMetrics>): AgentMetrics {
   return { nodes: {}, total_runs: 0, total_errors: 0, total_ms: 0, ...over }
 }
 
-test("an empty in-memory recorder is explained, not drawn as zero cost", () => {
+test("no saved summary and no live record is explained, not drawn as zero cost", () => {
   const c = costWhy(
     metrics({
       model_accounting: { complete: false, completeness_reasons: ["no_model_calls_recorded"], calls: 0, cost_usd: null, tokens: null },
       trace_completeness: { complete: false, completeness_reasons: ["root_trace_not_recorded"], cost_usd: null, tokens: null },
+      evidence_source: { kind: "none" },
       spend_ledger: { available: true, incident_spent_usd: 0.42, incident_calls: 9 },
     }),
     null,
   )
-  assert.match(missing(c.traceCost), /in memory/)
-  assert.match(missing(c.tokens), /in memory/)
-  assert.match(missing(c.calls), /in memory/)
+  for (const f of [c.traceCost, c.tokens, c.calls]) {
+    assert.match(missing(f), /No run of this incident saved a summary, and this API process holds no live record of one/)
+  }
   assert.equal(value(c.ledger), "$0.4200 over 9 call(s)")
+})
+
+test("no model calls reads by source: the saved summary, or the live recorder so far", () => {
+  const empty = { complete: false, completeness_reasons: ["no_model_calls_recorded"], calls: 0 }
+  const saved = costWhy(metrics({ model_accounting: empty, evidence_source: { kind: "job_record", job_id: "j" } }), null)
+  assert.equal(missing(saved.calls), "The summary the run saved holds no model calls.")
+  const live = costWhy(metrics({ model_accounting: empty, evidence_source: { kind: "live_recorder" } }), null)
+  assert.equal(missing(live.calls), "This API process has recorded no model calls for the run yet.")
+})
+
+test("the figures name their source: live recorders, a saved job summary, or nothing", () => {
+  assert.match(missing(evidenceWhy(null, "Incident not found").source), /Incident not found/)
+  assert.match(missing(evidenceWhy(metrics({}), null).source), /did not say where/)
+  assert.match(missing(evidenceWhy(metrics({ evidence_source: { kind: "none" } }), null).source), /No run of this incident saved/)
+
+  const live = evidenceWhy(metrics({ evidence_source: { kind: "live_recorder", root_trace_id: "rt" } }), null)
+  assert.equal(value(live.source), "live: this API process's recorders")
+
+  const saved = evidenceWhy(
+    metrics({
+      evidence_source: {
+        kind: "job_record",
+        job_id: "c3f327f7-aaaa-bbbb-cccc-000000000000",
+        job_status: "completed",
+        column: "result",
+        created_at: "2026-12-21T11:00:00+00:00",
+        completed_at: "2026-12-21T11:06:30+00:00",
+        accounting_scope: "whole_run",
+        resumed_after_approval: true,
+        newer_jobs_without_record: 0,
+      },
+    }),
+    null,
+  )
+  assert.equal(value(saved.source), "saved on job c3f327f7 (completed), completed 2026-12-21 11:06 UTC")
+  assert.match(saved.notes[0].text, /holds no live trace of the run: it has restarted since/)
+  assert.deepEqual(saved.notes.slice(1), [{ text: "Includes the part of the run the approval resumed.", tone: "ok" }])
+
+  const failed = evidenceWhy(
+    metrics({
+      evidence_source: {
+        kind: "job_record",
+        job_id: "deadbeef-0000",
+        job_status: "failed",
+        column: "last_error",
+        created_at: "2026-12-21T09:00:00Z",
+        completed_at: null,
+        accounting_scope: "split_at_approval",
+        newer_jobs_without_record: 2,
+      },
+    }),
+    null,
+  )
+  assert.equal(value(failed.source), "saved on job deadbeef when the run failed, created 2026-12-21 09:00 UTC")
+  assert.deepEqual(
+    failed.notes.slice(1).map((n) => [n.tone, n.text.slice(0, 40)]),
+    [
+      ["warn", "2 newer jobs of this incident saved no s"],
+      ["warn", "A restart between the plan and its appro"],
+    ],
+  )
+})
+
+test("a run split at approval adds its halves and shows each", () => {
+  const c = costWhy(
+    metrics({
+      model_accounting: { complete: true, calls: 5, cost_usd: 0.3, tokens: { total: 9000 } },
+      trace_completeness: { complete: true, cost_usd: 0.3, cost_bound: "exact", tokens: { total: 9000 } },
+      after_approval: {
+        model_accounting: { complete: true, calls: 1, cost_usd: 0.02, tokens: { total: 700 }, fallbacks: [{ from: "a", to_model: "b" }] },
+        trace_completeness: null,
+      },
+      evidence_source: { kind: "job_record", accounting_scope: "split_at_approval" },
+    }),
+    null,
+  )
+  assert.equal(value(c.calls), "6 (5 before approval + 1 after)")
+  assert.equal(value(c.traceCost), "$0.3200 · exact · split at approval: $0.3000 before + $0.0200 after")
+  assert.equal(value(c.tokens), "9,700 (split at approval: 9,000 before + 700 after)")
+  assert.deepEqual(c.fallbacks, ["a → b"])
+
+  const partial = costWhy(
+    metrics({
+      model_accounting: { complete: true, calls: 5, cost_usd: 0.3, tokens: { total: 9000 } },
+      after_approval: { model_accounting: { complete: false, calls: 1, completeness_reasons: ["c9:trace_not_finalized"] } },
+    }),
+    null,
+  )
+  assert.equal(
+    missing(partial.traceCost),
+    "Not known in full: split at approval, before $0.3000; after not known, model accounting is incomplete (c9:trace_not_finalized).",
+  )
+  assert.match(missing(partial.tokens), /one half of the run split at approval/)
 })
 
 test("a complete trace cost is exact or a floor, with its pricing source and tokens", () => {
@@ -500,7 +595,7 @@ test("trace completeness lists its reasons in plain words, keeping the codes", (
 
 test("an unknown reason code passes through rather than vanishing", () => {
   assert.equal(describeReason("some_new_reason"), "some new reason")
-  assert.match(describeReason("root_trace_not_recorded"), /in memory/)
+  assert.match(describeReason("root_trace_not_recorded"), /saved a trace summary, and this API process holds no live trace/)
 })
 
 // ---------------------------------------------------------------- approval

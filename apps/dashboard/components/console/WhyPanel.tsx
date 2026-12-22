@@ -16,6 +16,7 @@ import {
   approvalsWhy,
   completenessWhy,
   costWhy,
+  evidenceWhy,
   fmtNum,
   isMissing,
   manifestWhy,
@@ -197,6 +198,7 @@ export function WhyPanel({
   const probe = probeWhy(report, isMissing(source) ? undefined : source.value.stage)
   const manifest = manifestWhy(jobs, jobsError, incidentId)
   const cost = costWhy(metrics, metricsError)
+  const evidence = evidenceWhy(metrics, metricsError)
   const completeness = completenessWhy(metrics, metricsError)
   const approval = approvalsWhy(approvals, approvalsError, approvalLink)
 
@@ -338,6 +340,15 @@ export function WhyPanel({
             {cost.fallbacks.length > 0 && (
               <div className="warnc">Fell back: {cost.fallbacks.join("; ")}</div>
             )}
+          </dd>
+          <dt>Figures from</dt>
+          <dd>
+            <F f={evidence.source} />
+            {evidence.notes.map((n, i) => (
+              <div key={i} className={n.tone === "warn" ? "warnc" : "sub"}>
+                {n.text}
+              </div>
+            ))}
           </dd>
           <dt>Model calls</dt>
           <dd className="mono">
