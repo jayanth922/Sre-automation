@@ -3186,3 +3186,20 @@ user who has forgotten it has no way back in through the product.
   stay apart for colour-blind readers; the plum used for text is not, so do not
   use it as a fill. Fixes approved by the test harness are never drawn as a
   person's decision. Markdown is parsed to data, never to an HTML string.
+
+## A cluster is online because its Prometheus answers (2026-12-22)
+
+**Decision.** The API asks every cluster's saved Prometheus `vector(1)` each 15
+seconds (`CLUSTER_PROBE_INTERVAL_SECONDS`) and records an answer as the
+heartbeat. The last alert has its own column, `clusters.last_alert_at`
+(migration `f3a4b5c6d7e8`). The sidebar rereads the status every 10 seconds.
+
+**Reason.** Alertmanager only calls while an alert fires, so a healthy, quiet
+cluster read as "Offline" for days.
+
+**Consequences.** A failed check writes nothing; the stored time ages through
+degraded (2 min), stale (5) and offline (15). The settings form keeps the cluster
+as first loaded, so a status update never discards unsaved edits.
+
+**Rejected.** An always-firing Watchdog alert: every customer would have to route
+one, and it proves only that Alertmanager can call out.

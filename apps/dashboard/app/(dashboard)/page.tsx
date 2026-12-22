@@ -158,8 +158,8 @@ export default function HomeGate() {
       "Point Alertmanager at Sentinel",
       <>
         <p className="sx-lede">
-          Add this receiver to alertmanager.yml and route your alerts to it. Also route an alert that always fires, such as
-          Watchdog: each delivery tells Sentinel the cluster is alive, and without one a quiet cluster reads as offline.
+          Add this receiver to alertmanager.yml and route your alerts to it. Sentinel shows the cluster as online once you
+          add its Prometheus in Settings, or when the first alert arrives.
         </p>
         <pre className="sx-logbox" style={{ marginTop: 18, whiteSpace: "pre", overflowX: "auto" }}>
           {alertmanagerReceiver(`${origin}/api/v1/alerts/webhook`, token)}

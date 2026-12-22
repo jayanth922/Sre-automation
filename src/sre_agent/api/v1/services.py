@@ -552,23 +552,16 @@ async def get_cluster_connections(
             return _row("Slack", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     def check_alerts():
-        hb = cluster.last_heartbeat
-        source = getattr(cluster, "heartbeat_source", None)
-        if not hb:
+        seen = cluster.last_alert_at
+        if not seen:
             return _row("Alerts (Alertmanager)", True, None,
                         "No alerts received yet — point Alertmanager at the webhook with this cluster's token.")
-        if hb.tzinfo is None:
-            hb = hb.replace(tzinfo=timezone.utc)
-        secs = max(0, int((datetime.now(timezone.utc) - hb).total_seconds()))
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        secs = max(0, int((datetime.now(timezone.utc) - seen).total_seconds()))
         human = f"{secs}s" if secs < 60 else f"{secs // 60}m" if secs < 3600 else f"{secs // 3600}h"
-        via = f" via {source}" if source else ""
-        ok = source == "alertmanager" or source is None
-        detail = (
-            f"Last Alertmanager signal {human} ago{via}."
-            if source == "alertmanager"
-            else f"Last connectivity signal {human} ago{via} (not Alertmanager)."
-        )
-        return _row("Alerts (Alertmanager)", True, True if ok and source == "alertmanager" else None, detail)
+        return _row("Alerts (Alertmanager)", True, True,
+                    f"Last alert arrived {human} ago. Alertmanager only calls when an alert fires or resolves.")
 
     # Two clients: the cluster's own URLs get the guarded one. Following a
     # redirect from one of those would carry the model key to another host.

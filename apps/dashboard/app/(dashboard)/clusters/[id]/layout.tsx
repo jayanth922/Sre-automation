@@ -18,6 +18,10 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
   // opens or resolves, not on the next 15s poll.
   const { received } = useLiveStream(undefined, { channel: "incidents" })
   const [cluster, setCluster] = useState<Cluster | null>(null)
+  // The rail's live copy. `cluster` stays as first loaded, because the settings
+  // form refills itself whenever it changes and would lose unsaved edits.
+  const [live, setLive] = useState<Cluster | null>(null)
+  const [unreachable, setUnreachable] = useState(false)
   const [openIncidents, setOpenIncidents] = useState(0)
   const [awaitingApproval, setAwaitingApproval] = useState(0)
   const [approvalDegraded, setApprovalDegraded] = useState(false)
@@ -44,6 +48,17 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
     load()
     return () => {
       alive = false
+    }
+  }, [id])
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const { data } = await api.get<Cluster[]>("/clusters")
+      const found = data.find((c) => c.id === id)
+      if (found) setLive(found)
+      setUnreachable(false)
+    } catch {
+      setUnreachable(true)
     }
   }, [id])
 
@@ -79,12 +94,14 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
     const t = setInterval(refreshCount, 15000)
     // Approval state has no push event, so poll it a bit more eagerly.
     const t2 = setInterval(refreshApproval, 10000)
+    const t3 = setInterval(refreshStatus, 10000)
     return () => {
       clearTimeout(initial)
       clearInterval(t)
       clearInterval(t2)
+      clearInterval(t3)
     }
-  }, [state, refreshCount, refreshApproval])
+  }, [state, refreshCount, refreshApproval, refreshStatus])
 
   // Update badges immediately on any incident lifecycle event.
   useEffect(() => {
@@ -140,7 +157,7 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
     <ClusterContext.Provider value={cluster}>
       <LockProvider clusterId={id}>
         <div className="sx-app">
-          <Rail cluster={cluster} openIncidents={openIncidents} awaitingApproval={awaitingApproval} approvalDegraded={approvalDegraded} />
+          <Rail cluster={live?.id === cluster.id ? live : cluster} unreachable={unreachable} openIncidents={openIncidents} awaitingApproval={awaitingApproval} approvalDegraded={approvalDegraded} />
           <main className="sx-main sx-scroll">
             {/* Every page, not just Settings: an operator watching the agent's
                 fixes get refused needs to find out why where they already are. */}

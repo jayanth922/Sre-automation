@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+  clusterSignal,
   fmtSpan,
   incidentName,
   incidentService,
@@ -8,6 +9,7 @@ import {
   sourceTag,
   trendLines,
 } from "./console.ts"
+import type { Cluster } from "./console.ts"
 
 test("an incident belongs to the service its title names, exactly", () => {
   assert.equal(incidentService("[cart] HighErrorRate"), "cart")
@@ -47,4 +49,15 @@ test("a run is named by its alert, or by its kind when the payload is unreadable
   assert.deepEqual(runSubject({ payload, job_type: "incident_response" }), { name: "Checkout high error rate", service: "checkout-service" })
   assert.deepEqual(runSubject({ payload: "{", job_type: "incident_response" }), { name: "Incident response", service: null })
   assert.deepEqual(runSubject({ payload: null, job_type: "scan" }), { name: "Scan", service: null })
+})
+
+test("the cluster's status says what was heard and when", () => {
+  const at = new Date(Date.now() - 8000).toISOString()
+  const say = (c: Partial<Cluster>) =>
+    clusterSignal({ status: "online", last_heartbeat: at, prometheus_url: "http://p", ...c } as Cluster)
+  assert.match(say({ heartbeat_source: "prometheus" }), /^Online, Prometheus answered [89]s ago$/)
+  assert.match(say({ heartbeat_source: "prometheus", status: "offline" }), /^Offline, Prometheus last answered /)
+  assert.match(say({ heartbeat_source: "alertmanager" }), /^Online, last alert /)
+  assert.equal(say({ last_heartbeat: null }), "Offline, Prometheus has not answered")
+  assert.equal(say({ last_heartbeat: null, prometheus_url: null }), "No signal yet. Add Prometheus in Settings.")
 })

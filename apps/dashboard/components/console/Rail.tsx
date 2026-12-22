@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
@@ -9,6 +9,8 @@ import { cap, clusterSignal, clusterStatusTone, type Cluster } from "@/lib/conso
 
 interface RailProps {
   cluster: Cluster
+  /** The last status read failed, so what is shown may no longer be true. */
+  unreachable?: boolean
   openIncidents: number
   awaitingApproval?: number
   approvalDegraded?: boolean
@@ -42,10 +44,16 @@ const GROUPS = [
   { title: "Manage", items: MANAGE },
 ]
 
-export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDegraded = false }: RailProps) {
+export function Rail({ cluster, unreachable = false, openIncidents, awaitingApproval = 0, approvalDegraded = false }: RailProps) {
   const pathname = usePathname()
   const { user } = useAuth()
   const [open, setOpen] = useState(false)
+  // Redraw each second so the signal's age counts up between reads.
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
   const waiting = awaitingApproval > 0 ? `${awaitingApproval} to approve` : openIncidents > 0 ? `${openIncidents} open` : ""
   const base = `/clusters/${cluster.id}`
 
@@ -91,12 +99,12 @@ export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDeg
       <Link
         href="/?pick=1"
         className="sx-env"
-        title="Status comes from the age of the last signal the platform received. Alertmanager only calls while an alert fires, so route an always-firing Watchdog alert here to keep it current."
+        title="Sentinel asks this cluster's Prometheus every 15 seconds. It reads as offline after 15 minutes without an answer or an alert."
       >
         <b>{cluster.name}</b>
         <span className="sig">
-          <i style={{ background: clusterStatusTone(cluster.status) }} />
-          {clusterSignal(cluster)}
+          <i style={{ background: unreachable ? "var(--warn)" : clusterStatusTone(cluster.status) }} />
+          {unreachable ? "Status unknown, Sentinel's API is not answering" : clusterSignal(cluster)}
         </span>
         <span className="sw">Switch cluster</span>
       </Link>

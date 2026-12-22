@@ -405,19 +405,25 @@ async def update_cluster_heartbeat(
     reason: Optional[str] = None,
 ):
     """Record an observed connectivity signal and derive status from it."""
-    from sre_agent.cluster_heartbeat import evaluate_heartbeat
+    from sre_agent.cluster_heartbeat import (
+        HEARTBEAT_SOURCE_ALERTMANAGER,
+        evaluate_heartbeat,
+    )
 
     now = datetime.now(timezone.utc)
     evaluation = evaluate_heartbeat(now, source=source, now=now)
+    values = {
+        "last_heartbeat": now,
+        "status": evaluation.status,
+        "heartbeat_source": source,
+        "heartbeat_reason": reason or evaluation.reason,
+    }
+    if source == HEARTBEAT_SOURCE_ALERTMANAGER:
+        values["last_alert_at"] = now
     stmt = (
         models.Cluster.__table__.update()
         .where(models.Cluster.id == cluster_id)
-        .values(
-            last_heartbeat=now,
-            status=evaluation.status,
-            heartbeat_source=source,
-            heartbeat_reason=reason or evaluation.reason,
-        )
+        .values(**values)
     )
     await db.execute(stmt)
     await db.commit()

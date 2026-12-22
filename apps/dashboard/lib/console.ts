@@ -268,20 +268,25 @@ export function statusBadge(s: IncidentStatusT, summary?: string | null): { labe
 
 export function clusterStatusTone(s: Cluster["status"]): string {
   if (s === "online") return "var(--ok)"
-  // Not red: a cluster whose alerts are all quiet also goes "offline", because
-  // the status is only the age of the last signal.
+  // Not red: it means Sentinel cannot hear the cluster, not that it is down.
   return "var(--warn)"
 }
 
-/** What the cluster's status square means, in words. The status is the age
- *  of the last signal the platform received from the cluster, which in API
- *  mode is an Alertmanager webhook delivery, so a quiet cluster with no alert
- *  firing drifts to "offline" while every service is healthy. */
+/** What the cluster's status square means, in words. The API asks the cluster's
+ *  Prometheus every 15 seconds; an alert arriving counts as a signal too. */
 export function clusterSignal(c: Cluster): string {
   if (c.status === "maintenance") return "In maintenance, break glass is on"
-  if (!c.last_heartbeat) return "No signal yet. Alertmanager has never called."
-  const via = c.heartbeat_source ? ` from ${c.heartbeat_source}` : ""
-  return `${cap(c.status)}, last signal${via} ${timeAgo(c.last_heartbeat)}`
+  if (!c.last_heartbeat) {
+    return c.prometheus_url ? "Offline, Prometheus has not answered" : "No signal yet. Add Prometheus in Settings."
+  }
+  const ago = timeAgo(c.last_heartbeat)
+  const what =
+    c.heartbeat_source === "prometheus"
+      ? `Prometheus ${c.status === "online" ? "answered" : "last answered"} ${ago}`
+      : c.heartbeat_source === "alertmanager"
+        ? `last alert ${ago}`
+        : `last signal ${ago}`
+  return `${cap(c.status)}, ${what}`
 }
 
 export function cap(s: string): string {
