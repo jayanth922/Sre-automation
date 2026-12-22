@@ -26,9 +26,11 @@ def validate_ws_ticket(
 ) -> Optional[Dict[str, Any]]:
     """Decode and validate a short-lived ws ticket.
 
-    Returns the claims dict (guaranteed to include a non-empty ``org_id``) on
+    Returns the claims dict (guaranteed to include a non-empty ``org_id``,
+    ``user_id`` and ``sid``) on
     success, or ``None`` if the ticket is missing, has an invalid or expired
-    signature, or isn't purpose-scoped for websocket auth.
+    signature, or isn't purpose-scoped for websocket auth. Whether the sign-in
+    named by ``sid`` is still live is the caller's check: it needs the database.
     """
     if not ticket:
         return None
@@ -43,7 +45,7 @@ def validate_ws_ticket(
         return None
     if payload.get("purpose") != WS_TICKET_PURPOSE:
         return None
-    if not payload.get("org_id"):
+    if not all(payload.get(claim) for claim in ("org_id", "user_id", "sid")):
         return None
     return payload
 

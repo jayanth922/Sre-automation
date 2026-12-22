@@ -20,7 +20,7 @@ ensure_secrets()
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
@@ -36,6 +36,7 @@ from .multi_agent_langgraph import create_multi_agent_system
 # SaaS API Imports
 from sre_agent.api.v1 import clusters, incidents, invitations, setup as setup_router
 from backend import crud, database, models
+from backend.auth import session_id_from_claims
 from backend.routers import auth as auth_router
 from backend.models import IncidentStatus, JobStatus
 from .incident_status import (
@@ -145,10 +146,28 @@ WS_CLOSE_UNAUTHORIZED = 4401
 WS_CLOSE_FORBIDDEN = 4403
 
 
+# How long an idle stream can outlive its sign-out. Nothing is sent in between:
+# each event is checked before it goes out.
+WS_SESSION_CHECK_SECONDS = 15.0
+
+
+async def _session_live(claims: Dict[str, Any]) -> bool:
+    """Whether the sign-in that minted this ticket still stands."""
+    session_id = session_id_from_claims(claims)
+    try:
+        user_id = uuid.UUID(str(claims.get("user_id")))
+    except ValueError:
+        return False
+    if session_id is None:
+        return False
+    async with database.AsyncSessionLocal() as db:
+        return await crud.session_is_live(db, session_id, user_id)
+
+
 async def _authenticate_websocket(websocket: WebSocket) -> Optional[Dict[str, Any]]:
     """Validate the short-lived ticket before accepting a WebSocket."""
     claims = validate_ws_ticket(websocket.query_params.get("ticket"))
-    if claims is None:
+    if claims is None or not await _session_live(claims):
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Invalid WebSocket ticket")
         return None
     return claims
@@ -188,9 +207,12 @@ async def _stream(
     event_filter: Optional[Callable[[Dict[str, Any]], Awaitable[bool]]] = None,
     *,
     cursor: Optional[str] = None,
-    org_id: Optional[str] = None,
+    claims: Dict[str, Any],
 ) -> None:
+    """Replay, then push, for as long as the client and its sign-in last."""
     from .live_events import event_org_id, get_event_bus
+
+    org_id = str(claims["org_id"])
 
     await websocket.accept()
     bus = get_event_bus()
@@ -209,10 +231,9 @@ async def _stream(
     backfill = cursor is None
     last_cursor = cursor
     for event in replayed:
-        if org_id is not None:
-            event_org = event_org_id(event)
-            if event_org and not org_id_matches(event_org, org_id):
-                continue
+        event_org = event_org_id(event)
+        if event_org and not org_id_matches(event_org, org_id):
+            continue
         if event_filter is not None and not await event_filter(event):
             continue
         await websocket.send_json({**event, "replay": True} if backfill else event)
@@ -221,22 +242,46 @@ async def _stream(
     sub = bus.subscribe(channel)
     if hasattr(sub, "start_after"):
         sub.start_after(last_cursor)
-    try:
+
+    async def push_events() -> None:
         while True:
             event = await sub.get()
-            if org_id is not None:
-                event_org = event_org_id(event)
-                # Fail closed for envelopes that declare a foreign tenant.
-                if event_org and not org_id_matches(event_org, org_id):
-                    continue
+            event_org = event_org_id(event)
+            # Fail closed for envelopes that declare a foreign tenant.
+            if event_org and not org_id_matches(event_org, org_id):
+                continue
             if event_filter is not None and not await event_filter(event):
                 continue
+            if not await _session_live(claims):
+                return
             await websocket.send_json(event)
-    except WebSocketDisconnect:
-        pass
-    except Exception as e:  # client gone / send failure
-        logger.info(f"WebSocket stream closed for {channel}: {e}")
+
+    async def watch_session() -> None:
+        while await _session_live(claims):
+            await asyncio.sleep(WS_SESSION_CHECK_SECONDS)
+
+    async def watch_client() -> None:
+        # The client sends nothing. Reading is how an idle stream learns that
+        # its browser has gone, so it stops checking a session for nobody.
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass
+
+    pushing, session, client = tasks = [
+        asyncio.create_task(run()) for run in (push_events, watch_session, watch_client)
+    ]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if client.done():
+            return
+        ended = pushing if pushing.done() else session
+        if ended.exception() is not None:  # send failure, or the check could not run
+            logger.info("WebSocket stream closed for %s: %s", channel, ended.exception())
+            return
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Session ended")
     finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         sub.close()
 
 
@@ -256,7 +301,7 @@ async def ws_incident(websocket: WebSocket, incident_id: str):
         websocket,
         incident_channel(incident_id),
         cursor=cursor,
-        org_id=claims["org_id"],
+        claims=claims,
     )
 
 
@@ -277,7 +322,7 @@ async def ws_insights(websocket: WebSocket):
             event, org_id, _incident_org_id, _cluster_org_id
         ),
         cursor=cursor,
-        org_id=org_id,
+        claims=claims,
     )
 
 
@@ -300,7 +345,7 @@ async def ws_incidents(websocket: WebSocket):
             event, org_id, _incident_org_id, _cluster_org_id
         ),
         cursor=cursor,
-        org_id=org_id,
+        claims=claims,
     )
 
 

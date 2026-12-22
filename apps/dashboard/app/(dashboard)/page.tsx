@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from "react"
 import { useRouter } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
+import { SignOut } from "@/components/console/SignOut"
 import { Spinner } from "@/components/console/ui"
 import { clusterStatusTone, type Cluster } from "@/lib/console"
 
@@ -24,7 +25,7 @@ function alertmanagerReceiver(url: string, token: string): string {
 
 export default function HomeGate() {
   const router = useRouter()
-  const { user, logout } = useAuth()
+  const { user } = useAuth()
   const [clusters, setClusters] = useState<Cluster[] | null>(null)
   const [creating, setCreating] = useState(false)
   const [token, setToken] = useState<string | null>(null)
@@ -130,7 +131,7 @@ export default function HomeGate() {
           >
             Try again
           </button>
-          <button onClick={logout} className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</button>
+          <SignOut className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</SignOut>
         </div>
       </div>
     )
@@ -159,7 +160,7 @@ export default function HomeGate() {
           <button className="sx-btn" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
             + Connect another cluster
           </button>
-          <button onClick={logout} className="sx-back" style={{ marginTop: 16 }}>Sign out ({user?.email})</button>
+          <SignOut className="sx-back" style={{ marginTop: 16 }}>Sign out ({user?.email})</SignOut>
         </div>
       </div>
     )
@@ -217,7 +218,7 @@ export default function HomeGate() {
           </div>
         )}
 
-        <button onClick={logout} className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</button>
+        <SignOut className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</SignOut>
       </div>
     </div>
   )

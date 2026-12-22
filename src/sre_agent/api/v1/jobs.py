@@ -6,12 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 
 from backend import schemas, crud, models, database
-from backend.auth import decode_access_token
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.run_manifest import compare_run_manifests
-from fastapi.security import OAuth2PasswordBearer
-
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
 
 # Dependency: Get cluster by token (for Agent polling)
 async def get_cluster_by_token(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastapi import WebSocketDisconnect
 
 from sre_agent import agent_runtime, live_events
@@ -32,6 +33,23 @@ class _Socket:
         if len(self.frames) == self._hang_up_after:
             raise WebSocketDisconnect()
 
+    async def receive(self) -> dict:
+        return await asyncio.Event().wait()  # the console sends nothing
+
+    async def close(self, code: int, reason: str) -> None:
+        raise AssertionError(f"the server hung up: {code} {reason}")
+
+
+_CLAIMS = {"org_id": "org-a", "user_id": "user-a", "sid": "session-a"}
+
+
+@pytest.fixture(autouse=True)
+def _signed_in(monkeypatch):
+    async def live(_claims):
+        return True
+
+    monkeypatch.setattr(agent_runtime, "_session_live", live)
+
 
 def _run(monkeypatch, *, history: int, cursor_after: int | None):
     bus = live_events.InMemoryEventBus()
@@ -49,7 +67,7 @@ def _run(monkeypatch, *, history: int, cursor_after: int | None):
         backlog = history if cursor_after is None else history - cursor_after - 1
         socket = _Socket(hang_up_after=backlog + 1)
         stream = asyncio.create_task(
-            agent_runtime._stream(socket, "incidents", cursor=cursor, org_id="org-a")
+            agent_runtime._stream(socket, "incidents", cursor=cursor, claims=_CLAIMS)
         )
         while len(socket.frames) < backlog:
             await asyncio.sleep(0)
@@ -88,7 +106,7 @@ def test_marking_backfill_leaves_the_bus_history_untouched(monkeypatch):
         )
         socket = _Socket(hang_up_after=1)
         try:
-            await agent_runtime._stream(socket, "incidents", org_id="org-a")
+            await agent_runtime._stream(socket, "incidents", claims=_CLAIMS)
         except WebSocketDisconnect:
             pass
         return await bus.replay("incidents")

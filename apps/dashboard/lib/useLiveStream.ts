@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react"
 
-import { api } from "./auth-context"
+import { api, onSessionEnd } from "./auth-context"
 
 // Live incident/insight stream over WebSocket — the push replacement for polling.
 // Connects to the agent runtime's /ws endpoints (see src/sre_agent/agent_runtime.py)
@@ -56,6 +56,10 @@ const EMPTY: LiveSnapshot = { events: [], received: 0, connected: false }
 // it stops, so the next subscriber to that path starts a fresh one.
 const streams = new Map<string, LiveStream>()
 
+// Without this a stream outlives sign-out by its idle grace, and the server
+// closing it sends it back for a ticket the ended session cannot have.
+onSessionEnd(() => [...streams.values()].forEach((stream) => stream.stop()))
+
 function wsUrl(path: string): string {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:"
     return `${proto}//${window.location.host}${path}`
@@ -105,7 +109,8 @@ class LiveStream {
         void this.connect(this.generation)
     }
 
-    private stop() {
+    stop() {
+        if (this.idleTimer) clearTimeout(this.idleTimer)
         this.idleTimer = undefined
         this.generation += 1
         if (this.retryTimer) clearTimeout(this.retryTimer)

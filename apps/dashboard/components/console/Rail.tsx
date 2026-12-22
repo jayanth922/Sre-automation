@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
+import { SignOut } from "@/components/console/SignOut"
 import { clusterSignal, clusterStatusTone, type Cluster } from "@/lib/console"
 
 interface RailProps {
@@ -30,7 +31,7 @@ const RECORDS = [
 
 export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDegraded = false }: RailProps) {
   const pathname = usePathname()
-  const { user, logout } = useAuth()
+  const { user } = useAuth()
   const base = `/clusters/${cluster.id}`
 
   const isActive = (seg: string) => {
@@ -105,13 +106,12 @@ export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDeg
           >
             {user?.email ?? "—"}
           </Link>
-          <button
-            onClick={logout}
+          <SignOut
             className="sx-mono"
             style={{ fontSize: 10.5, color: "var(--ink3)", background: "none", border: "none", padding: 0, cursor: "pointer" }}
           >
             {user?.role ?? "member"} · sign out
-          </button>
+          </SignOut>
         </div>
       </div>
     </aside>

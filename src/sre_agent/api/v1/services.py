@@ -5,8 +5,11 @@ Queries are built from each cluster's resolved observability profile
 not one demo's. Services with no samples simply don't appear; missing metrics
 return nulls rather than synthetic data.
 """
+import asyncio
+import math
 import os
 import re
+import time
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -158,8 +161,6 @@ _EXECUTOR_PROBE_SECONDS = 8.0
 
 async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
     """The write path: the executor MCP server, its allow-list and its RBAC."""
-    import asyncio
-
     from sre_agent.execution_context import ExecutionContext, operator_mcp_endpoints
     from sre_agent.executor import _structured_payload, build_executor_tool_caller
     from sre_agent.namespace_scope import namespace_required
@@ -372,6 +373,86 @@ async def get_cluster_services(
     return await fetch_service_health(cluster)
 
 
+_TREND_SECONDS = 3600
+_TREND_STEP_SECONDS = 60
+
+
+async def _query_range(client: httpx.AsyncClient, base: str, promql: str, label: str, name: str, end: int) -> Dict[int, float]:
+    """One service's points from a range query, by timestamp. Raises on failure."""
+    resp = await client.get(
+        f"{base}/api/v1/query_range",
+        params={"query": promql, "start": end - _TREND_SECONDS, "end": end, "step": _TREND_STEP_SECONDS},
+    )
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ValueError(f"Prometheus responded {resp.status_code}") from None
+    if data.get("status") != "success":
+        raise ValueError(f"Prometheus rejected the query: {data.get('error') or 'no reason given'}")
+    for row in data["data"]["result"]:
+        if row.get("metric", {}).get(label) == name:
+            points = {int(float(ts)): float(value) for ts, value in row["values"]}
+            return {ts: value for ts, value in points.items() if math.isfinite(value)}
+    return {}
+
+
+@router.get("/{cluster_id}/services/{service}/trends")
+async def get_service_trends(
+    cluster_id: uuid.UUID,
+    service: str,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """One service's golden signals over the last hour, a point a minute.
+
+    A minute with no reading is null, never zero: "no traffic" and "no errors"
+    are different facts.
+    """
+    cluster = await _load_cluster(cluster_id, user, db)
+    base = _prom_base(cluster)
+    if not base:
+        raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
+    try:
+        cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
+    except mp.MetricsProfileNotConfigured as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+        )
+
+    end = int(time.time()) // _TREND_STEP_SECONDS * _TREND_STEP_SECONDS
+    queries = (
+        mp.q_service_rps(cfg),
+        mp.q_service_total(cfg),
+        mp.q_service_errors(cfg),
+        mp.q_service_latency(cfg, 0.95),
+    )
+    try:
+        async with tenant_client(6.0) as client:
+            rps, total, errors, p95 = await asyncio.gather(
+                *(_query_range(client, base, q, cfg["service_label"], service, end) for q in queries)
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Couldn't read the last hour: {_failure_reason(exc)}.")
+
+    stamps = range(end - _TREND_SECONDS, end + 1, _TREND_STEP_SECONDS)
+
+    def series(points: Dict[int, float], dp: int) -> List[Optional[float]]:
+        return [round(points[ts], dp) if ts in points else None for ts in stamps]
+
+    # No error series beside real traffic is a true zero: the counter for that
+    # status code simply does not exist yet.
+    error_pct = {ts: errors.get(ts, 0.0) / t * 100.0 for ts, t in total.items() if t > 0}
+    return {
+        "start": stamps[0],
+        "end": stamps[-1],
+        "step_seconds": _TREND_STEP_SECONDS,
+        "rps": series(rps, 2),
+        "error_pct": series(error_pct, 2),
+        "p95_ms": series(p95, 0),
+    }
+
+
 @router.get("/{cluster_id}/connections")
 async def get_cluster_connections(
     cluster_id: uuid.UUID,
@@ -384,7 +465,6 @@ async def get_cluster_connections(
     namespace, and whether the agent's model key works. Lets a new user see at a
     glance if their setup is wired, instead of discovering it's broken only when
     an incident fails to open. It writes nothing and spends no model tokens."""
-    import asyncio
     from datetime import datetime, timezone
 
     cluster = await _load_cluster(cluster_id, user, db)

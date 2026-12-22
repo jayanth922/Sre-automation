@@ -210,6 +210,16 @@ export interface ServiceHealth {
   p99_ms: number | null
 }
 
+/** One service's last hour, a point a minute. A minute with no reading is null. */
+export interface ServiceTrends {
+  start: number
+  end: number
+  step_seconds: number
+  rps: (number | null)[]
+  error_pct: (number | null)[]
+  p95_ms: (number | null)[]
+}
+
 export interface Runbook {
   id: string
   title: string
@@ -331,6 +341,33 @@ export function round(n: number | null | undefined, dp = 2): string {
   return n.toFixed(dp)
 }
 
+/**
+ * The service an alert-opened incident is about: `[service] AlertName` is how
+ * the webhook titles it. Null for a title that names none, such as an incident
+ * opened by hand.
+ */
+export function incidentService(title: string): string | null {
+  return /^\[([^\]]+)\]/.exec(title)?.[1].trim().toLowerCase() ?? null
+}
+
+const SPECIALIST_TAGS: Record<string, { cls: string; label: string }> = {
+  metrics_agent: { cls: "metric", label: "metric" },
+  logs_agent: { cls: "logs", label: "logs" },
+  kubernetes_agent: { cls: "k8s", label: "k8s" },
+  github_agent: { cls: "deploy", label: "github" },
+  runbooks_agent: { cls: "book", label: "runbook" },
+}
+
+/**
+ * Where a finding's evidence came from: the specialist the event records. Other
+ * events record no single source, so they get no tag rather than a guess from
+ * the words in them.
+ */
+export function sourceTag(ev: Pick<TimelineEvent, "event_type" | "payload">): { cls: string; label: string } | null {
+  if (ev.event_type !== "finding") return null
+  return SPECIALIST_TAGS[String(ev.payload?.agent_name ?? "")] ?? null
+}
+
 /** Golden-signal error-rate → status tone. */
 export function errTone(pct: number | null): "ok" | "warn" | "crit" {
   if (pct === null) return "ok"
@@ -346,6 +383,31 @@ export function errCls(pct: number | null): string {
 }
 
 /** Build a simple SVG polyline points string from a numeric series. */
+/**
+ * A trend as polylines from a zero baseline: one per unbroken run of readings,
+ * so a gap in the data is a gap in the line. A lone reading becomes a dash.
+ */
+export function trendLines(series: (number | null)[], w: number, h: number): { lines: string[]; peak: number | null } {
+  const readings = series.filter((v): v is number => v !== null)
+  if (readings.length === 0) return { lines: [], peak: null }
+  const peak = Math.max(...readings)
+  const step = w / Math.max(1, series.length - 1)
+  const y = (v: number) => (h - 1 - (peak > 0 ? v / peak : 0) * (h - 2)).toFixed(1)
+  const lines: string[] = []
+  let run: string[] = []
+  const flush = () => {
+    if (run.length === 1) run.push(`${(Number(run[0].split(",")[0]) + 1).toFixed(1)},${run[0].split(",")[1]}`)
+    if (run.length) lines.push(run.join(" "))
+    run = []
+  }
+  series.forEach((v, i) => {
+    if (v === null) flush()
+    else run.push(`${(i * step).toFixed(1)},${y(v)}`)
+  })
+  flush()
+  return { lines, peak }
+}
+
 export function sparkPoints(series: number[], w = 96, h = 22): string {
   if (!series.length) return `0,${h / 2} ${w},${h / 2}`
   const min = Math.min(...series)

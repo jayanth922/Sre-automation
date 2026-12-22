@@ -6,18 +6,18 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import type { Analytics, Recommendations } from "@/lib/console"
+import { apiErrorDetail, type Analytics, type Recommendations } from "@/lib/console"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [a, setA] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
   const [recs, setRecs] = useState<Recommendations | null>(null)
   const [recsLoading, setRecsLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
-  const [recsErr, setRecsErr] = useState(false)
+  const [recsErr, setRecsErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
   const lastSeen = useRef(received)
 
@@ -26,10 +26,10 @@ export default function AnalyticsPage() {
     try {
       const { data } = await api.get<Analytics>(`/clusters/${id}/analytics`)
       setA(data)
-      setErr(false)
+      setErr(null)
       setUpdatedAt(Date.now())
-    } catch {
-      setErr(true)
+    } catch (e) {
+      setErr(apiErrorDetail(e, "the API may be unreachable."))
     } finally {
       setLoading(false)
     }
@@ -41,8 +41,8 @@ export default function AnalyticsPage() {
     try {
       const { data } = await api.get<Recommendations>(`/clusters/${id}/recommendations`)
       setRecs(data)
-    } catch {
-      setRecsErr(true)
+    } catch (e) {
+      setRecsErr(apiErrorDetail(e, "the API may be unreachable. Try again."))
     } finally {
       setRecsLoading(false)
     }
@@ -50,12 +50,12 @@ export default function AnalyticsPage() {
 
   const generate = useCallback(async () => {
     setGenerating(true)
-    setRecsErr(false)
+    setRecsErr(null)
     try {
       const { data } = await api.post<Recommendations>(`/clusters/${id}/recommendations`)
       setRecs(data)
-    } catch {
-      setRecsErr(true)
+    } catch (e) {
+      setRecsErr(apiErrorDetail(e, "the API may be unreachable. Try again."))
     } finally {
       setGenerating(false)
     }
@@ -93,7 +93,7 @@ export default function AnalyticsPage() {
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load analytics — the API may be unreachable.</ErrorNote>
+        <ErrorNote>Couldn’t load analytics: {err}</ErrorNote>
       ) : !a || a.stats.total_incidents === 0 ? (
         <Empty>No incident history yet — analytics appear once incidents accrue.</Empty>
       ) : (
@@ -107,23 +107,19 @@ export default function AnalyticsPage() {
 
           <div className="sx-two">
             <div>
-              <SectionTitle title="Incidents by week" />
+              <SectionTitle title="Incidents by week" meta="weeks start Monday, UTC" />
               <div className="sx-bud">
-                {a.weekly_incidents.length === 0 ? (
-                  <Empty>No weekly data.</Empty>
-                ) : (
-                  a.weekly_incidents.map((w) => (
-                    <div className="row" key={w.week}>
-                      <div className="rt">
-                        <span>{w.week}</span>
-                        <span className="p">{w.count}</span>
-                      </div>
-                      <div className="sx-track">
-                        <span style={{ width: `${(w.count / maxWeek) * 100}%`, background: "var(--sel)" }} />
-                      </div>
+                {a.weekly_incidents.map((w) => (
+                  <div className="row" key={w.week}>
+                    <div className="rt">
+                      <span>{w.week}</span>
+                      <span className="p">{w.count}</span>
                     </div>
-                  ))
-                )}
+                    <div className="sx-track">
+                      <span style={{ width: `${(w.count / maxWeek) * 100}%`, background: "var(--sel)" }} />
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <SectionTitle title="Severity distribution" />
@@ -174,11 +170,13 @@ export default function AnalyticsPage() {
                 </div>
               ) : (
                 <>
-                  <Empty>
-                    {recsErr
-                      ? "Couldn’t get recommendations — try again."
-                      : recs?.unavailable ?? "Written by a model from the last 30 days of incidents. Each request uses model spend."}
-                  </Empty>
+                  {recsErr ? (
+                    <ErrorNote>Couldn’t get recommendations: {recsErr}</ErrorNote>
+                  ) : (
+                    <Empty>
+                      {recs?.unavailable ?? "Written by a model from the last 30 days of incidents. Each request uses model spend."}
+                    </Empty>
+                  )}
                   <button type="button" className="sx-btn primary" onClick={generate}>
                     Generate recommendations
                   </button>

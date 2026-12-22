@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, func, or_, text
+from sqlalchemy import delete, func, or_, text, update
 from sqlalchemy.exc import IntegrityError
 from backend import auth, crypto, models, schemas
 import uuid
@@ -1107,6 +1107,21 @@ async def get_refresh_session_by_hash(db: AsyncSession, token_hash: str):
     return result.scalars().first()
 
 
+async def lock_user_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Serialise changes to one user's sessions until this transaction ends.
+
+    A rotation reads its row, revokes it and inserts the next one. A sign-out
+    landing between those steps would revoke the old row and miss the new one,
+    so the session it ended would carry on. Every path that adds or revokes a
+    session on an existing family takes this lock first, then reads.
+    """
+    await db.execute(
+        select(models.User.id)
+        .where(models.User.id == user_id)
+        .with_for_update(key_share=True)
+    )
+
+
 async def revoke_refresh_session(
     db: AsyncSession, session: "models.RefreshSession"
 ) -> None:
@@ -1114,27 +1129,96 @@ async def revoke_refresh_session(
     await db.commit()
 
 
+async def rotate_refresh_session(
+    db: AsyncSession,
+    session: "models.RefreshSession",
+    token_hash: str,
+    expires_at: datetime,
+) -> None:
+    """Replace a session's refresh token, in one commit.
+
+    Access tokens are honoured only while their family has a live row, so a
+    gap between revoking the old row and adding the new one would refuse the
+    requests that land in it.
+    """
+    session.revoked = True
+    db.add(
+        models.RefreshSession(
+            user_id=session.user_id,
+            token_hash=token_hash,
+            family_id=session.family_id,
+            expires_at=expires_at,
+        )
+    )
+    await db.commit()
+
+
+async def session_is_live(
+    db: AsyncSession, family_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    """Whether this user's sign-in still stands: not signed out, not expired."""
+    result = await db.execute(
+        select(models.RefreshSession.id)
+        .where(
+            models.RefreshSession.family_id == family_id,
+            models.RefreshSession.user_id == user_id,
+            models.RefreshSession.revoked.is_(False),
+            models.RefreshSession.expires_at > datetime.now(timezone.utc),
+        )
+        .limit(1)
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def last_rotated_session(db: AsyncSession, family_id: uuid.UUID):
+    """(id of the token most recently replaced, when), or None.
+
+    The replacement's created_at is when the rotation happened.
+    """
+    rows = (
+        await db.execute(
+            select(models.RefreshSession)
+            .where(models.RefreshSession.family_id == family_id)
+            .order_by(models.RefreshSession.created_at.desc())
+            .limit(2)
+        )
+    ).scalars().all()
+    if len(rows) < 2 or rows[0].revoked:
+        return None
+    return rows[1].id, rows[0].created_at
+
+
 async def revoke_all_user_refresh_sessions(
     db: AsyncSession, user_id: uuid.UUID
 ) -> None:
     """Revoke every active refresh session for a user (no commit — caller commits)."""
-    result = await db.execute(
-        select(models.RefreshSession).filter(
+    await lock_user_sessions(db, user_id)
+    await db.execute(
+        update(models.RefreshSession)
+        .where(
             models.RefreshSession.user_id == user_id,
-            models.RefreshSession.revoked == False,  # noqa: E712
+            models.RefreshSession.revoked.is_(False),
         )
+        .values(revoked=True)
     )
-    for s in result.scalars().all():
-        s.revoked = True
 
 
 async def revoke_refresh_family(db: AsyncSession, family_id: uuid.UUID) -> None:
-    result = await db.execute(
-        select(models.RefreshSession).filter(
-            models.RefreshSession.family_id == family_id,
-            models.RefreshSession.revoked == False,  # noqa: E712
-        )
+    """End one sign-in: its refresh token, access tokens and live streams."""
+    owner = await db.scalar(
+        select(models.RefreshSession.user_id)
+        .where(models.RefreshSession.family_id == family_id)
+        .limit(1)
     )
-    for s in result.scalars().all():
-        s.revoked = True
+    if owner is None:
+        return
+    await lock_user_sessions(db, owner)
+    await db.execute(
+        update(models.RefreshSession)
+        .where(
+            models.RefreshSession.family_id == family_id,
+            models.RefreshSession.revoked.is_(False),
+        )
+        .values(revoked=True)
+    )
     await db.commit()
