@@ -7,6 +7,7 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { BudgetRow, ServiceBudgetList } from "@/components/console/Budgets"
 import { Chart } from "@/components/console/Chart"
 import { IncidentRow } from "@/components/console/IncidentRow"
 import { LeadIncident } from "@/components/console/LeadIncident"
@@ -24,9 +25,7 @@ import {
   type BudgetView,
   type ServiceBudgets,
   LEVELS,
-  budgetHistory,
   budgetView,
-  serviceBudgetView,
   apiErrorDetail,
   fmtDateTimeUTC,
   round,
@@ -176,18 +175,6 @@ export default function OverviewPage() {
     )
   }
 
-  const budgetRow = (key: string, name: string, remaining: number | null, tone: string, left: string, why: string) => {
-    const color = tone === "unknown" ? "var(--ink3)" : `var(--${tone})`
-    return (
-      <div className="row" key={key}>
-        <b>{name}</b>
-        <div className="sx-track"><span style={{ width: `${remaining ?? 0}%`, background: color }} /></div>
-        <span className="p" style={{ color }}>{left}</span>
-        <small>{why}</small>
-      </div>
-    )
-  }
-
   return (
     <ConsolePage title="Overview" live={connected} updated={freshness}>
       {loading ? (
@@ -252,40 +239,20 @@ export default function OverviewPage() {
             action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>}
           />
           {failNote(failed.budgets, svcBudgets !== null)}
-          {svcBudgets === null ? null : svcBudgets.target_percent === null ? (
-            <Empty>
-              This cluster has no availability target, so there is no budget to measure and the agent sets severity without one.{" "}
-              <Link href={`/clusters/${id}/settings`} className="sx-link">Set a target</Link>
-            </Empty>
-          ) : svcBudgets.services.length === 0 ? (
-            <Empty>Prometheus holds no requests for any service, so no budget can be measured.</Empty>
-          ) : (
-            <>
-              <div className="sx-bud wide">
-                {svcBudgets.services.map((s) => {
-                  const b = serviceBudgetView(s, svcBudgets.target_percent ?? 100)
-                  return budgetRow(s.name, s.name, b.remaining, b.tone, b.left, b.why)
-                })}
-              </div>
-              <p className="sx-help" style={{ marginTop: 12 }}>
-                The agent raises an incident&apos;s severity when a service fails faster than this target allows.
-                {budgetHistory(svcBudgets) && ` ${budgetHistory(svcBudgets)}`}
-              </p>
-            </>
-          )}
+          {svcBudgets && <ServiceBudgetList budgets={svcBudgets} clusterId={id} />}
           {failNote(failed.slos, budgets !== null)}
           {budgets !== null && budgets.length > 0 && (
             <div className="sx-bud wide">
-              {budgets.map((b) =>
-                budgetRow(
-                  b.slo.id,
-                  b.slo.name,
-                  b.remaining,
-                  b.tone,
-                  b.remaining === null ? "No reading" : `${b.remaining}% left`,
-                  `Your SLO: ${b.slo.target}% over ${b.slo.window_days} days`,
-                ),
-              )}
+              {budgets.map((b) => (
+                <BudgetRow
+                  key={b.slo.id}
+                  name={b.slo.name}
+                  remaining={b.remaining}
+                  tone={b.tone}
+                  left={b.remaining === null ? "No reading" : `${b.remaining}% left`}
+                  why={`Your SLO: ${b.slo.target}% over ${b.slo.window_days} days`}
+                />
+              ))}
             </div>
           )}
 

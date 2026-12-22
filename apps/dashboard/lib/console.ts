@@ -140,11 +140,11 @@ export function budgetView(status: SLOStatus | null): BudgetView {
   return { ...base, remaining, tone, breaching: status.is_breaching === true, note: null }
 }
 
-/** "Burn rate 0.4× over 1h, 0.2× over 6h", or null when neither window was measured. */
+/** How fast the budget is going, against the pace the target allows, or null when neither window was measured. */
 export function burnText(v: BudgetView): string | null {
   if (v.burn1h === null && v.burn6h === null) return null
-  const x = (n: number | null) => (n === null ? "—" : `${n < 10 ? n.toFixed(1) : Math.round(n)}×`)
-  return `Burn rate ${x(v.burn1h)} over 1h, ${x(v.burn6h)} over 6h`
+  const x = (n: number | null) => (n === null ? "no reading" : n === 0 ? "none" : `${n < 10 ? n.toFixed(1) : Math.round(n)} times the allowed pace`)
+  return `Spent in the last hour: ${x(v.burn1h)}. In the last 6 hours: ${x(v.burn6h)}`
 }
 
 /** Each service's budget against the cluster's availability target, the same

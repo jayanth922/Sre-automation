@@ -8,6 +8,7 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
 import { IncidentRow } from "@/components/console/IncidentRow"
+import { BudgetRow } from "@/components/console/Budgets"
 import { Chart } from "@/components/console/Chart"
 import { type AlertRule, openSpans, watching } from "@/lib/chart"
 import {
@@ -290,12 +291,7 @@ export default function ServiceDetailPage() {
             <>
               <SectionTitle title="Error budget" meta={`${budgets.target_percent}% of requests should succeed over ${budgets.window_days} days`} />
               <div className="sx-bud wide">
-                <div className="row">
-                  <b>Left to spend</b>
-                  <div className="sx-track"><span style={{ width: `${left.remaining ?? 0}%`, background: `var(--${left.tone === "unknown" ? "ink3" : left.tone})` }} /></div>
-                  <span className="p" style={{ color: `var(--${left.tone === "unknown" ? "ink3" : left.tone})` }}>{left.left}</span>
-                  <small>{left.why}</small>
-                </div>
+                <BudgetRow name="Left to spend" remaining={left.remaining} tone={left.tone} left={left.left} why={left.why} />
               </div>
               {budgetHistory(budgets) && <p className="sx-help">{budgetHistory(budgets)}</p>}
             </>

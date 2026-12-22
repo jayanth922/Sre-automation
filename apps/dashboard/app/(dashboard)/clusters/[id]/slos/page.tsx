@@ -1,12 +1,14 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { type SLO, type SLOStatus, type BudgetView, budgetView, burnText, round } from "@/lib/console"
+import { ServiceBudgetList } from "@/components/console/Budgets"
+import { type SLO, type SLOStatus, type BudgetView, type ServiceBudgets, apiErrorDetail, budgetView, burnText, round } from "@/lib/console"
 
 const emptyForm = { name: "", sli_metric: "", target: "99.9", window_days: "30" }
 
@@ -18,6 +20,9 @@ export default function SlosPage() {
   const { id } = useParams<{ id: string }>()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [rows, setRows] = useState<Row[]>([])
+  const [budgets, setBudgets] = useState<ServiceBudgets | null>(null)
+  // Why the last budget refresh failed, else null.
+  const [budgetsErr, setBudgetsErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(false)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
@@ -32,6 +37,16 @@ export default function SlosPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    api.get<ServiceBudgets>(`/clusters/${id}/budgets`).then(
+      ({ data }) => {
+        setBudgets(data)
+        setBudgetsErr(null)
+      },
+      (e) => {
+        setBudgets(null)
+        setBudgetsErr(apiErrorDetail(e, "The API may be unreachable."))
+      },
+    )
     try {
       const { data: slos } = await api.get<SLO[]>(`/clusters/${id}/slos`)
       const built = await Promise.all(
@@ -212,16 +227,29 @@ export default function SlosPage() {
             An SLO sets how reliable a service must be. The error budget is the failure it can still afford before it
             misses that target.
           </p>
+          <SectionTitle
+            title="Every service"
+            meta={budgets?.target_percent != null ? `${budgets.target_percent}% of requests must succeed over ${budgets.window_days} days` : undefined}
+            action={<Link href={`/clusters/${id}/settings`} className="more">Change the target in Settings</Link>}
+          />
+          {budgetsErr ? (
+            <ErrorNote>The error budgets could not be read. {budgetsErr}</ErrorNote>
+          ) : budgets ? (
+            <ServiceBudgetList budgets={budgets} clusterId={id} />
+          ) : (
+            <Spinner />
+          )}
+
+          <SectionTitle title="Your own SLOs" meta="tracked here and on Overview; the agent does not use them" action={rows.length > 0 && newSloButton} />
           {rows.length === 0 ? (
             form_panel || (
               <Empty>
-                <p style={{ margin: "0 0 14px" }}>No SLO is set for this cluster. You need a name, a PromQL query that returns a percentage, and a target.</p>
-                <button type="button" className="sx-btn primary" onClick={openForm}>Add an SLO</button>
+                <p style={{ margin: "0 0 14px" }}>You have not added any. Add one to track something the target above does not cover, such as one endpoint.</p>
+                <button type="button" className="sx-btn" onClick={openForm}>Add an SLO</button>
               </Empty>
             )
           ) : (
             <>
-              <SectionTitle title="Error budgets" meta={`${rows.length} SLO${rows.length === 1 ? "" : "s"}`} action={newSloButton} />
               {form_panel}
               {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
               <div className="sx-list">
