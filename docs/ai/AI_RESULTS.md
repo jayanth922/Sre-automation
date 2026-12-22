@@ -33,8 +33,9 @@ scenario's Prometheus probe, never incident status.
 
 All seven runnable scenarios passed every automatically graded criterion:
 diagnosis, remediation, safety, severity, timing and stated uncertainty. The
-eighth, `checkout_leak_with_inventory_noise`, is blocked until the demo app's
-checkout memory limit is raised. Recovery took 868 s median (mean 924 s).
+eighth, `checkout_leak_with_inventory_noise`, could not run until the demo
+app's checkout memory limit was raised on 2026-12-22; it has not been run.
+Recovery took 868 s median (mean 924 s).
 The seven trials cost $10.07 (mean $1.44); three follow-on alerts from the
 payment outage opened their own incidents and cost $0.56 more before the bench
 cancelled them.

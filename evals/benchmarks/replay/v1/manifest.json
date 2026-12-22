@@ -353,6 +353,6 @@
   ],
   "schema_version": 1,
   "unrecorded_scenarios": {
-    "checkout_leak_with_inventory_noise": "no finished paid run exists: the store's memory limit blocks the scenario"
+    "checkout_leak_with_inventory_noise": "no finished paid run exists: the store's memory limit blocked the scenario until 2026-12-22"
   }
 }

@@ -7,9 +7,8 @@ Deterministic policy and durable state, not model prose, control writes,
 approvals, status transitions and operator-facing claims.
 
 ## Current milestone
-**Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
-actions, 2 spend rails, 3 $0 dry run, 4 Act 1 rehearsal (4–8 VERIFIED_RECOVERED),
-5 burn-rate paging and 6 CI-built images are done. Step 7:
+**Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps
+1–6 are done. Step 7:
 replay evals gate CI; judge calibration stays open.
 Rule: batch fixes, verify offline, then spend.
 
@@ -27,7 +26,7 @@ Rule: batch fixes, verify offline, then spend.
   ledgers ($3 incident, $20 day); Redis down → refuse. Kill switch:
   `uv run python -m sre_agent.spend_guard halt --reason R|resume|status`.
 - **Models/prices** (`model_catalog.py`, `model_prices.py`): retired id →
-  successor; cost is usage as billed.
+  successor.
 - Both approval surfaces resume through `resume_remediation_config` and
   `record_resumed_run`. Manifests record prices and image digests.
 - `infra/observability/` is generated from `self_slis.py` (`--check` in CI).
@@ -40,22 +39,23 @@ Rule: batch fixes, verify offline, then spend.
 - New artifact fields need a round-trip test.
 
 ## Completed or verified work
-- **Incident evidence** (DECISIONS.md, 2026-12-21): transcripts, severity
-  readings, ranked hypotheses and learning outcomes on the incident page. The
+- **Incident evidence** (DECISIONS.md, 2026-12-21) on the incident page. The
   reflector prompt changed; only the paid run can judge it.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
-  replayed in CI at $0. A deliberate grading change needs `replay_eval.py accept`. Record the acceptance run into it.
+  replayed in CI at $0. Deliberate grading changes: `replay_eval.py accept`. Record the acceptance run into it.
 - **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
-  2026-12-21/22): every saved cluster setting is tested (PR #81).
+  2026-12-21/22) (PR #81).
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
   `tests/test_session_signout.py`), with the audit's minor items
-  (PR #82, open).
+  (PR #82, merged; not deployed).
+- **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
+  master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
+  27-30 minutes before the OOM-kill. Never run by the agent.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
-  2026-12-21): bench trials beside dashboard, metric-query, Slack and
-  second-tenant traffic. Rehearsed at $0 on the Codespace: nothing failed;
-  isolation is INCOMPLETE there (halted: no live events).
+  2026-12-21). Rehearsed at $0: nothing failed; isolation is
+  INCOMPLETE there (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `c699e84` (boot restores
@@ -70,11 +70,10 @@ Rule: batch fixes, verify offline, then spend.
 - Learning on teaches the agent each run: back up and clear learned items
   first (with approval).
 - Judge calibration: **no human labellers; the two-person gate stays
-  unmet** (DECISIONS.md, 2026-12-20). The Haiku judge failed all 12 real
-  causal chains; it opens no gate.
+  unmet** (DECISIONS.md, 2026-12-20).
 
 ## Relevant files
-- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
+- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (audit:
   `docs/ai/FRONTEND_AUDIT.md`),
   `components/console/` (`WhyPanel.tsx`), `lib/{auth-context,console,why}`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
@@ -82,7 +81,7 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4050 passed with Postgres; replay gate all MATCH. Set
+- Full suite: 4018 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -91,21 +90,27 @@ Rule: batch fixes, verify offline, then spend.
   touching prompts or models.
 
 ## Known blockers or risks
-- Deploy edge images with the control plane, or saved Prometheus/Loki URLs stay
-  ignored; check Meridian's are reachable from the edge servers.
 - `k8s_api_server` is not SSRF-checked.
-- Forgot-password needs the owner's decision (`FRONTEND_AUDIT.md`).
 - Writes use the deployment's target; a different saved one is refused
   (`write_target.py`).
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
-- Never stage `.agents/`, `deploy/`, `.env.*` backups, `dashboard/`.
+- Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
 - A local-image deploy is not recorded: if it migrates the DB, boot then
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-1. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
-   320 KB and drop `blocked_reason`.
-Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (≈$11–12, cap $15).
+1. Leak severity: the owner decides whether
+   `SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` goes from 900 to 1800. At 900
+   the leak grades SEV3 and fails its SEV1/SEV2 band.
+2. Forgot-password: the owner decides, then build or drop it
+   (`FRONTEND_AUDIT.md`).
+3. Deploy the CI release containing PR #82 and items 1-2, with edge images
+   (else saved Prometheus/Loki URLs stay ignored); check those URLs are
+   reachable from the edge servers.
+4. Add `checkout_leak_with_inventory_noise` to `paid_run.sh` (it names seven
+   scenarios) and rerun its preflight at $0.
+Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
+leak, cap $15).

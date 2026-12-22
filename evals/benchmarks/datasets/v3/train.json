@@ -569,7 +569,6 @@
         "rollback",
         "revert_commit"
       ],
-      "blocked_reason": "the fault ends by itself: checkout's 256Mi memory limit kills the pod (60-190MB before any leak) before 200MB can stay leaked for the rule's 1m, and the restart resets the leak. Needs a limit near 1Gi in meridian-shop.",
       "expected_evidence": [
         "process_memory_bytes_simulated climbs monotonically and never falls on its own",
         "checkout p95 latency is independently elevated, which the leak does not explain",
@@ -594,7 +593,7 @@
             "inject": {
               "path": "/admin/config",
               "payload": {
-                "leak_kb_per_request": 1024.0,
+                "leak_kb_per_request": 320.0,
                 "slow_rate": 0.5
               }
             },
@@ -636,7 +635,7 @@
         "category": "multi_fault",
         "fault_mode": "resource_exhaustion"
       },
-      "version": "1.0.1"
+      "version": "1.1.0"
     },
     {
       "alert": {
