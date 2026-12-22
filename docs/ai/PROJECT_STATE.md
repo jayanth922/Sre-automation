@@ -1,7 +1,7 @@
 # Project state
 
 ## Project objective
-Sentinel: an SRE agent built to production quality — one a senior SRE would
+Sentinel: a production-quality SRE agent — one a senior SRE would
 let act on a live cluster. Truthful, tenant-isolated, reproducible, cheap.
 Deterministic policy and durable state, not model prose, control writes,
 approvals, status transitions and operator-facing claims.
@@ -48,8 +48,7 @@ Rule: batch fixes, verify offline, then spend.
 - **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
   2026-12-21): every saved cluster setting is tested; four ignored ones fixed.
 - Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
-  every gradable criterion** (`3e216fc`, `docs/ai/AI_RESULTS.md`); the leak
-  scenario is blocked (meridian-shop limit).
+  every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21): bench trials beside dashboard, metric-query, Slack and
   second-tenant traffic. Rehearsed at $0 on the Codespace: nothing failed;
@@ -90,8 +89,8 @@ Rule: batch fixes, verify offline, then spend.
   touching prompts or models.
 
 ## Known blockers or risks
-- **Saved but still ignored** (fix needs protected files; owner to decide):
-  `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools.
+- **Saved but still ignored**: `llm_base_url`; `prometheus_url`/`loki_url` in
+  the agent's tools.
 - Writes use the deployment's target; a different saved one is refused
   (`write_target.py`).
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
@@ -105,7 +104,8 @@ Rule: batch fixes, verify offline, then spend.
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
 1. Incident page: specialist evidence (stored, no route), `severity_evidence`,
    hypotheses, learning outcomes (not stored).
-2. Ignored settings (protected; owner to decide).
+2. Ignored settings: owner approved the protected edits; own PR, ask to merge.
 3. Session sign-out and minor items (`FRONTEND_AUDIT.md`).
-4. Leak scenario: meridian-shop memory limit.
+4. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
+   320 KB and drop `blocked_reason`.
 Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (≈$11–12, cap $15).
