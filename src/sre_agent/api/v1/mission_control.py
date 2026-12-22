@@ -1102,6 +1102,90 @@ async def list_incident_approvals(
     return [approval_view(request, approver, now) for request, approver in result.all()]
 
 
+def _evidence_rows(owned_incident: models.Incident):
+    # Named columns, not the row: `payload` is the transcript itself.
+    artifact = models.EvidenceArtifact
+    return select(
+        artifact.id,
+        artifact.kind,
+        artifact.source,
+        artifact.schema_version,
+        artifact.content_sha256,
+        artifact.byte_count,
+        artifact.stored_byte_count,
+        artifact.created_at,
+    ).where(artifact.incident_id == owned_incident.id)
+
+
+@router.get(
+    "/{incident_id}/evidence",
+    response_model=List[schemas.EvidenceArtifactSummary],
+)
+async def list_incident_evidence(
+    incident_id: str,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+    owned_incident: models.Incident = Depends(get_owned_incident),
+):
+    """The specialist transcripts stored for this incident, oldest first.
+
+    Descriptions only. Reading one is a second request, because that is where
+    the digest is checked and the size is spent.
+    """
+    result = await db.execute(
+        _evidence_rows(owned_incident).order_by(
+            models.EvidenceArtifact.created_at, models.EvidenceArtifact.id
+        )
+    )
+    return [dict(row) for row in result.mappings().all()]
+
+
+@router.get(
+    "/{incident_id}/evidence/{artifact_id}",
+    response_model=schemas.EvidenceArtifactDetail,
+)
+async def get_incident_evidence(
+    incident_id: str,
+    artifact_id: uuid.UUID,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+    owned_incident: models.Incident = Depends(get_owned_incident),
+):
+    """One stored transcript, digest-checked, redacted and bounded.
+
+    An artifact of any other incident is a 404, the same as one that does not
+    exist. A transcript that no longer matches its digest is refused rather
+    than shown: altered evidence is worse than none.
+    """
+    from sre_agent.evidence_artifacts import (
+        EvidenceArtifactError,
+        EvidenceArtifactNotFound,
+        load_evidence_artifact,
+        trace_view,
+    )
+
+    row = (
+        await db.execute(
+            _evidence_rows(owned_incident).where(
+                models.EvidenceArtifact.id == artifact_id
+            )
+        )
+    ).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    try:
+        payload = await load_evidence_artifact(
+            incident_id=str(owned_incident.id), artifact_id=str(artifact_id)
+        )
+    except EvidenceArtifactNotFound:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    except EvidenceArtifactError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"This evidence cannot be shown: {exc}"
+        ) from exc
+    return {**trace_view(payload), **dict(row)}
+
+
 @router.post("/{incident_id}/approve")
 async def approve_incident_action(
     incident_id: str,

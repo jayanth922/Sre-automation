@@ -388,7 +388,7 @@ QUIET = {
         + ["lane:kubernetes", "lane:logs", "lane:metrics"] * 2
         + ["lane:runbooks"] * 3
     ),
-    "events": sorted(["act", "approval", "plan", "summary"] + ["decision"] * 4 + ["finding"] * 4),
+    "events": sorted(["act", "approval", "hypotheses", "plan", "summary"] + ["decision"] * 4 + ["finding"] * 4),
 }
 
 

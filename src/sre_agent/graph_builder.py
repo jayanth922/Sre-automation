@@ -53,6 +53,11 @@ from .policy_engine import (
     get_environment_from_context,
 )
 from .supervisor import SupervisorAgent
+from .verified_learning import (
+    learning_outcome,
+    not_a_success_reason,
+    writes_frozen_outcome,
+)
 
 # Configure logging with basicConfig
 logging.basicConfig(
@@ -457,6 +462,17 @@ def _sandbox_params_ready(
 _EXECUTED_STATUSES = {"EXECUTED", "OK", "SUCCESS"}
 
 
+def _note_learning(
+    report_payload: Dict[str, Any], artifact: str, outcome: Dict[str, Any]
+) -> None:
+    """Keep what became of one learned artifact beside the act report.
+
+    The three writes decide not to happen in a dozen places, and each said so
+    only in the log, so a run that learned nothing could not say why.
+    """
+    report_payload.setdefault("learning_outcomes", {})[artifact] = outcome
+
+
 async def _publish_run_runbook(
     state: Any,
     report: Any,
@@ -479,9 +495,28 @@ async def _publish_run_runbook(
         # arm's runbook specialist would read this arm's answer.
         logger.info("🧪 Ablation: learned-memory writes frozen — no runbook generated")
         report_payload["generated_runbook"] = None
+        _note_learning(
+            report_payload, "runbook", writes_frozen_outcome(current_ablation().arm.name)
+        )
         return
 
-    from .runbook_generator import input_from_act, write_runbook, write_runbook_generative
+    from .runbook_generator import (
+        _notion_creds,
+        input_from_act,
+        write_runbook,
+        write_runbook_generative,
+    )
+
+    def _note_runbook(published: Any, outcome: str, reason: str) -> None:
+        if published:
+            result = learning_outcome(outcome, reason, published)
+        elif not all(_notion_creds(execution_context)):
+            result = learning_outcome(
+                "not_stored", "this cluster has no Notion runbook database configured"
+            )
+        else:
+            result = learning_outcome("failed", "Notion returned no page for the runbook")
+        _note_learning(report_payload, "runbook", result)
 
     if eligibility is None:
         from .verified_learning import assess_learning_eligibility
@@ -496,6 +531,11 @@ async def _publish_run_runbook(
     if eligibility.get("outcome_class") == "handed_off":
         logger.info("📝 ACT: incident handed to a person — no runbook written")
         report_payload["generated_runbook"] = None
+        _note_learning(
+            report_payload,
+            "runbook",
+            learning_outcome("not_stored", not_a_success_reason(eligibility)),
+        )
         return
     rb_input = input_from_act(
         state, report, skill_id=skill_id, live_results=report_payload.get("live_results")
@@ -515,6 +555,9 @@ async def _publish_run_runbook(
         except Exception:
             published = await write_runbook(rb_input, execution_context)
         report_payload["generated_runbook"] = published
+        _note_runbook(
+            published, "stored", "the fix ran live and its recovery was verified"
+        )
         if published:
             logger.info(f"📝 ACT: generated verified runbook -> {published}")
         return
@@ -523,6 +566,7 @@ async def _publish_run_runbook(
     published = await write_runbook(rb_input, execution_context)
     report_payload["generated_runbook"] = None
     report_payload["negative_runbook"] = published
+    _note_runbook(published, "stored_negative", not_a_success_reason(eligibility))
     if published:
         logger.info(
             "📝 ACT: wrote negative runbook -> %s (%s)",
@@ -550,9 +594,22 @@ def _promote_incident_memory(
     executed. `memory` is injectable for tests.
     """
     if not eligibility or not eligibility.get("eligible_for_success"):
+        _note_learning(
+            report_payload,
+            "memory",
+            learning_outcome(
+                "not_stored",
+                not_a_success_reason(eligibility)
+                if eligibility
+                else "whether the run was a verified success could not be worked out",
+            ),
+        )
         return False
 
     if not current_ablation().writes_learned_memory:
+        _note_learning(
+            report_payload, "memory", writes_frozen_outcome(current_ablation().arm.name)
+        )
         # Frozen for every arm during an experiment, control included: arms run
         # sequentially against one cluster, so a write here would hand the next
         # arm a corpus this one never had.
@@ -563,6 +620,11 @@ def _promote_incident_memory(
 
     if not incident_id or not str(incident_id).strip():
         # build_provenance raises on this; say what happened instead.
+        _note_learning(
+            report_payload,
+            "memory",
+            learning_outcome("not_stored", "the run carries no incident id"),
+        )
         logger.warning("Incident memory not stored: the run carries no incident_id")
         return False
 
@@ -580,6 +642,11 @@ def _promote_incident_memory(
     if not memory.is_available():
         # A verified success that cannot be written deserves a warning, not
         # silence: silence is how the collection stayed empty unnoticed.
+        _note_learning(
+            report_payload,
+            "memory",
+            learning_outcome("failed", "the incident memory store was unavailable"),
+        )
         logger.warning(
             "Incident memory not stored for %s: memory store unavailable",
             incident_id,
@@ -667,6 +734,19 @@ def _promote_incident_memory(
         logger.warning(
             "Incident memory write reported failure for %s", incident_id
         )
+    if not stored:
+        outcome = learning_outcome("failed", "the incident memory store refused the write")
+    elif not organization_id:
+        outcome = learning_outcome(
+            "stored",
+            "stored without an organization, so later incidents will not find it",
+            incident_id,
+        )
+    else:
+        outcome = learning_outcome(
+            "stored", "the fix ran live and its recovery was verified", incident_id
+        )
+    _note_learning(report_payload, "memory", outcome)
     return bool(stored)
 
 
@@ -1105,6 +1185,7 @@ async def _act_gate_node(
         report_payload["recorded_skill"] = None
         report_payload["negative_exemplar"] = None
         report_payload["learning_eligibility"] = None
+        report_payload["learning_outcomes"] = {}
         learning = {}
         try:
             from .act_phase import apply_skill_learning
@@ -1133,8 +1214,17 @@ async def _act_gate_node(
                 report_payload["learning_eligibility"] = learning[
                     "learning_eligibility"
                 ]
+            if learning.get("skill_outcome"):
+                _note_learning(report_payload, "skill", learning["skill_outcome"])
         except Exception as skill_err:
             logger.warning(f"Skill learning failed (non-fatal): {skill_err}")
+            _note_learning(
+                report_payload,
+                "skill",
+                learning_outcome(
+                    "failed", f"the skill step failed ({type(skill_err).__name__})"
+                ),
+            )
             learning = {}
 
         # One verdict shared by every artifact promoted below. The skill, the
@@ -1182,6 +1272,13 @@ async def _act_gate_node(
         except Exception as mem_err:
             logger.warning(f"Incident memory promotion failed (non-fatal): {mem_err}")
             report_payload["stored_incident_memory"] = False
+            _note_learning(
+                report_payload,
+                "memory",
+                learning_outcome(
+                    "failed", f"the memory write failed ({type(mem_err).__name__})"
+                ),
+            )
 
         try:
             await _publish_run_runbook(
@@ -1195,6 +1292,13 @@ async def _act_gate_node(
             )
         except Exception as rb_err:
             logger.warning(f"Runbook generation failed (non-fatal): {rb_err}")
+            _note_learning(
+                report_payload,
+                "runbook",
+                learning_outcome(
+                    "failed", f"the runbook write failed ({type(rb_err).__name__})"
+                ),
+            )
 
         # Resolution report: a detailed, human-readable "here's what happened and
         # how we fixed it" posted into the incident conversation. Code-level causes
@@ -1804,6 +1908,86 @@ def _lane_evidence(source: str, findings: Any) -> str:
     return wrap_untrusted(source, _bounded_agent_result(findings), max_len=None)
 
 
+async def _emit_hypotheses(
+    state: AgentState,
+    *,
+    status: str,
+    analysis: Optional[ReflectorAnalysis] = None,
+    truncated: bool = False,
+    deeper_agents: Any = (),
+    error_type: Optional[str] = None,
+) -> None:
+    """Keep one reflection's ranking on the timeline.
+
+    `reflector_analysis` holds only the latest round and lives in the
+    checkpoint, so an earlier round's ranking was overwritten and the last one
+    went with the graph state. The order and the confidences are the model's
+    own; nothing here is calibrated, and the payload says so. A failed
+    reflection is recorded as a failure: its fallback text is not a hypothesis.
+    """
+    try:
+        incident_id = state.get("incident_id") or (state.get("metadata") or {}).get(
+            "incident_id"
+        )
+        if not incident_id:
+            return
+        payload: Dict[str, Any] = {
+            "source": "reflector",
+            "status": status,
+            "ranking": [],
+            "ranking_basis": "model_self_reported",
+            "confidence_calibrated": False,
+        }
+        if status == "ranked" and analysis is not None:
+            alternatives = analysis.alternative_hypotheses
+            payload["ranking"] = [
+                {
+                    "rank": 1,
+                    "hypothesis": analysis.hypothesis,
+                    "confidence": analysis.confidence,
+                    "affected_service": analysis.affected_service,
+                    "fault_mode": analysis.fault_mode,
+                    "reasoning": analysis.reasoning,
+                },
+                *(
+                    {"rank": rank, **alternative.model_dump()}
+                    for rank, alternative in enumerate(alternatives or [], start=2)
+                ),
+            ]
+            payload.update(
+                alternatives_reported=alternatives is not None,
+                evidence=[item.model_dump() for item in analysis.evidence],
+                unknowns=list(analysis.unknowns),
+                decisive_unknowns=list(analysis.decisive_unknowns),
+                output_cut_off=truncated,
+                reinvestigating=list(deeper_agents),
+            )
+            content = "\n".join(
+                f"{item['rank']}. {item['hypothesis']}" for item in payload["ranking"]
+            )
+        elif status == "failed":
+            payload["error_type"] = error_type
+            content = (
+                f"The reflection step failed ({error_type}), so no hypothesis was "
+                "formed. The plan falls back to manual investigation."
+            )
+        else:
+            content = "No specialist reported a finding, so there was nothing to rank."
+
+        from .incident_timeline import emit_timeline_event
+
+        await emit_timeline_event(
+            str(incident_id),
+            event_type="hypotheses",
+            speaker_role="supervisor",
+            title="Hypotheses",
+            content=content,
+            payload=payload,
+        )
+    except Exception as exc:  # a record of the reasoning must not stop it
+        logger.warning("Hypotheses not recorded on the timeline: %s", exc)
+
+
 async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     """
     ReflectorNode: Reviews findings from evidence agents, identifies discrepancies,
@@ -1817,6 +2001,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
 
     if not findings and not agent_results:
         logger.warning("No findings available for reflection")
+        await _emit_hypotheses(state, status="no_findings")
         return {
             "next": "planner",
             "ooda_phase": "DECIDE",
@@ -2001,6 +2186,11 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     6. Recommend only the lanes whose tools read a decisive unknown, using
        these exact names: kubernetes_agent, metrics_agent, logs_agent,
        github_agent
+    7. After everything else, list in alternative_hypotheses the other
+       explanations you weighed (at most three, most likely first, one
+       sentence each) with your confidence in each and the reading that ranks
+       it below the primary one. Return an empty list if you weighed none;
+       never invent one to fill the list
 
     Lanes and the only tools each can call:
 {lane_tools}
@@ -2158,6 +2348,13 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
                 "ReflectorNode: not re-asking %s; every tool call they made failed",
                 ", ".join(sorted(without_tools)),
             )
+        await _emit_hypotheses(
+            state,
+            status="ranked",
+            analysis=analysis,
+            truncated=truncated,
+            deeper_agents=deeper_agents,
+        )
         if next_node == "investigation_swarm":
             logger.info(
                 "🔄 ReflectorNode: Routing to %s for deeper investigation",
@@ -2189,6 +2386,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
 
     except Exception as e:
         logger.error(f"❌ ReflectorNode: Analysis failed: {e}")
+        await _emit_hypotheses(state, status="failed", error_type=type(e).__name__)
         # Fallback analysis
         fallback_analysis = ReflectorAnalysis(
             hypothesis="Unable to analyze findings automatically. Manual investigation required.",

@@ -357,6 +357,49 @@ class ActionApprovalResponse(BaseModel):
     expires_at: datetime
     decided_at: Optional[datetime] = None
 
+
+class EvidenceArtifactSummary(BaseModel):
+    """One stored specialist transcript, without its contents."""
+
+    id: uuid.UUID
+    kind: str
+    source: str
+    schema_version: int
+    content_sha256: str
+    byte_count: int
+    stored_byte_count: int
+    created_at: datetime
+
+
+class BoundedText(BaseModel):
+    """Text with credentials removed, and how much of it was left out."""
+
+    text: str
+    omitted_chars: int
+
+
+class EvidenceToolCall(BaseModel):
+    name: str
+    arguments: BoundedText
+
+
+class EvidenceMessage(BaseModel):
+    type: str
+    tool_name: Optional[str] = None
+    tool_status: Optional[str] = None
+    content: BoundedText
+    tool_calls: List[EvidenceToolCall]
+
+
+class EvidenceArtifactDetail(EvidenceArtifactSummary):
+    """A transcript whose digest matched on this read, bounded for display."""
+
+    message_count: int
+    omitted_messages: int
+    messages: List[EvidenceMessage]
+    raw_response: BoundedText
+    tool_failures: List[Dict[str, str]]
+
 # ----------------------------------------------------------------------
 # SLO Schemas
 # ----------------------------------------------------------------------

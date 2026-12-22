@@ -31,6 +31,10 @@ class EvidenceArtifactError(RuntimeError):
     """Raised when durable evidence cannot be written or verified."""
 
 
+class EvidenceArtifactNotFound(EvidenceArtifactError):
+    """No such artifact inside the incident that was asked about."""
+
+
 def _json_safe(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -192,7 +196,7 @@ async def load_evidence_artifact(
         incident_uuid = uuid.UUID(str(incident_id))
         artifact_uuid = uuid.UUID(str(artifact_id))
     except (TypeError, ValueError) as exc:
-        raise EvidenceArtifactError("invalid evidence artifact identity") from exc
+        raise EvidenceArtifactNotFound("invalid evidence artifact identity") from exc
 
     async with database.AsyncSessionLocal() as db:
         artifact = (
@@ -204,7 +208,7 @@ async def load_evidence_artifact(
             )
         ).scalars().first()
     if artifact is None:
-        raise EvidenceArtifactError("evidence artifact not found")
+        raise EvidenceArtifactNotFound("evidence artifact not found")
     if artifact.content_encoding != CONTENT_ENCODING:
         raise EvidenceArtifactError("unsupported evidence artifact encoding")
     try:
@@ -220,3 +224,95 @@ async def load_evidence_artifact(
     if not isinstance(payload, dict):
         raise EvidenceArtifactError("evidence artifact payload has the wrong shape")
     return payload
+
+
+# What one read returns. A transcript can hold megabytes of tool output; the
+# page needs what was asked and what came back, and is told what was left out.
+MAX_VIEW_MESSAGES = 200
+MAX_VIEW_TEXT_CHARS = 4000
+MAX_VIEW_RESPONSE_CHARS = 20000
+
+
+def _bounded_text(value: Any, limit: int) -> Dict[str, Any]:
+    """Text safe to show: credentials removed first, then cut to `limit`.
+
+    Redacting before the cut matters: a cut through the middle of a credential
+    can leave a half that no pattern recognises.
+    """
+    from .prompt_guard import redact_secrets
+
+    text = redact_secrets(value)
+    return {"text": text[:limit], "omitted_chars": max(0, len(text) - limit)}
+
+
+def _content_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return json.dumps(content, ensure_ascii=False)
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif not isinstance(block, dict):
+            parts.append(str(block))
+        elif isinstance(block.get("text"), str):
+            parts.append(block["text"])
+        elif isinstance(block.get("thinking"), str):
+            parts.append(f"[thinking] {block['thinking']}")
+        elif block.get("type") != "tool_use":  # listed under tool_calls
+            parts.append(f"[{block.get('type') or 'unknown'} block, not shown]")
+    return "\n".join(part for part in parts if part)
+
+
+def trace_view(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A bounded, credential-free reading of one stored specialist trace.
+
+    Every cut is counted in the result. The stored artifact is unchanged; its
+    digest is over the whole transcript, not over this view.
+    """
+    messages = [m for m in payload.get("messages") or [] if isinstance(m, dict)]
+    shown = []
+    for message in messages[:MAX_VIEW_MESSAGES]:
+        data = message.get("data")
+        data = data if isinstance(data, dict) else {"content": data}
+        shown.append(
+            {
+                "type": str(message.get("type") or "unknown"),
+                "tool_name": data.get("name") if data.get("tool_call_id") else None,
+                "tool_status": data.get("status") if data.get("tool_call_id") else None,
+                "content": _bounded_text(
+                    _content_text(data.get("content")), MAX_VIEW_TEXT_CHARS
+                ),
+                "tool_calls": [
+                    {
+                        "name": str(call.get("name") or "unknown"),
+                        "arguments": _bounded_text(
+                            json.dumps(call.get("args"), ensure_ascii=False),
+                            MAX_VIEW_TEXT_CHARS,
+                        ),
+                    }
+                    for call in data.get("tool_calls") or []
+                    if isinstance(call, dict)
+                ],
+            }
+        )
+    return {
+        "source": str(payload.get("source") or ""),
+        "message_count": len(messages),
+        "omitted_messages": max(0, len(messages) - MAX_VIEW_MESSAGES),
+        "messages": shown,
+        "raw_response": _bounded_text(
+            payload.get("raw_response"), MAX_VIEW_RESPONSE_CHARS
+        ),
+        "tool_failures": [
+            {
+                key: _bounded_text(value, MAX_VIEW_TEXT_CHARS)["text"]
+                for key, value in failure.items()
+            }
+            for failure in payload.get("tool_failures") or []
+            if isinstance(failure, dict)
+        ],
+    }

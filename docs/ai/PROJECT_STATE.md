@@ -8,7 +8,7 @@ approvals, status transitions and operator-facing claims.
 
 ## Current milestone
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps 1 safe
-actions, 2 spend rails, 3 $0 dry run, 4 Act 1 rehearsal (4–8 recovered),
+actions, 2 spend rails, 3 $0 dry run, 4 Act 1 rehearsal (4–8 VERIFIED_RECOVERED),
 5 burn-rate paging and 6 CI-built images are done. Step 7:
 replay evals gate CI; judge calibration stays open.
 Rule: batch fixes, verify offline, then spend.
@@ -36,9 +36,12 @@ Rule: batch fixes, verify offline, then spend.
 - New artifact fields need a round-trip test.
 
 ## Completed or verified work
-- PRs #62–#72 merged: Jira removed (Slack only), 19-page dashboard audit,
-  "Why this happened" panel, Approval card.
-- PR #74: the four known bugs fixed (DECISIONS.md, 2026-12-21): alert waits
+- PRs #62–#72 merged: Jira removed, 19-page dashboard audit, "Why this
+  happened" panel.
+- **Incident evidence** (DECISIONS.md, 2026-12-21): transcripts, severity
+  readings, ranked hypotheses and learning outcomes on the incident page. The
+  reflector prompt changed; only the paid run can judge it.
+- PR #74: four bugs fixed (DECISIONS.md, 2026-12-21): alert waits
   for the rule's `for:`; failed runs write `RB-AUTO-…-negative`; memory near
   its limit floors severity (`memory_saturation_query`);
   `approval_requests.decided_by` (migration `e2f3a4b5c6d7`).
@@ -47,7 +50,7 @@ Rule: batch fixes, verify offline, then spend.
   change needs `replay_eval.py accept`. Record the acceptance run into it.
 - **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
   2026-12-21): every saved cluster setting is tested; four ignored ones fixed.
-- Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
+- **Dev split: 7 of 8 scenarios pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21): bench trials beside dashboard, metric-query, Slack and
@@ -58,13 +61,12 @@ Rule: batch fixes, verify offline, then spend.
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `c699e84` (boot restores
   it); `metrics_config` re-sent. Meridian saves `github_repo` only, so
   `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
-  placeholder, so no real PR can be raised. Preflight fails on a mismatch.
+  placeholder, so no real PR can be raised..
   Wake: `codespace_boot.sh` twice.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
-  how it shows what the agent did and why. Audit items
-  1–3 done.
+  how it shows what the agent did and why.
 - Learning on teaches the agent each run: back up and clear learned items
   first (with approval).
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -80,11 +82,11 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3883 passed, 3 xfailed with Postgres. Set
+- Full suite: 3923 passed, 3 xfailed with Postgres. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (49 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (61 cases) pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -96,16 +98,14 @@ Rule: batch fixes, verify offline, then spend.
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
-- Never stage `.agents/`, `.env.*` backups, `dashboard/`.
+- Never stage `.agents/`, `deploy/`, `.env.*` backups, `dashboard/`.
 - A local-image deploy is not recorded: if it migrates the DB, boot then
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-1. Incident page: specialist evidence (stored, no route), `severity_evidence`,
-   hypotheses, learning outcomes (not stored).
-2. Ignored settings: owner approved the protected edits; own PR, ask to merge.
-3. Session sign-out and minor items (`FRONTEND_AUDIT.md`).
-4. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
+1. Ignored settings: owner approved the protected edits; own PR, ask to merge.
+2. Session sign-out and minor items (`FRONTEND_AUDIT.md`).
+3. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
    320 KB and drop `blocked_reason`.
 Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (≈$11–12, cap $15).

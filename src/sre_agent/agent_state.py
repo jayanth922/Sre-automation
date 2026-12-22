@@ -229,6 +229,69 @@ class EvidenceReference(BaseModel):
     )
 
 
+class AlternativeHypothesis(BaseModel):
+    """An explanation the reflector weighed and ranked below its primary one."""
+
+    hypothesis: str = Field(..., description="The other explanation, in one sentence")
+    confidence: Optional[float] = Field(
+        None, description="Confidence in this explanation (0.0-1.0)"
+    )
+    why_ranked_lower: Optional[str] = Field(
+        None,
+        description=(
+            "One sentence: the reading that makes this less likely than the "
+            "primary hypothesis, or the reading that is missing"
+        ),
+    )
+
+
+MAX_ALTERNATIVE_HYPOTHESES = 3
+
+
+def _readable_alternatives(value: Any) -> Any:
+    """Keep the alternatives that can be read; never fail the diagnosis on one.
+
+    The list explains a ranking and decides nothing, so a malformed entry must
+    not cost the analysis it came with: a validation error here would replace
+    a sound diagnosis with the "unable to analyze" fallback. A confidence
+    outside 0-1 is dropped, not clamped, because clamping would invent one.
+    """
+    value = _decode_json_container(value)
+    if not isinstance(value, list):
+        return None
+    kept = []
+    for item in value:
+        if isinstance(item, AlternativeHypothesis):
+            item = item.model_dump()
+        if not isinstance(item, dict):
+            continue
+        hypothesis = item.get("hypothesis")
+        if not isinstance(hypothesis, str) or not hypothesis.strip():
+            continue
+        confidence = item.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0.0 <= confidence <= 1.0
+        ):
+            confidence = None
+        why = item.get("why_ranked_lower")
+        kept.append(
+            {
+                "hypothesis": hypothesis.strip(),
+                "confidence": confidence,
+                "why_ranked_lower": why.strip()
+                if isinstance(why, str) and why.strip()
+                else None,
+            }
+        )
+    if value and not kept:
+        # Something was listed and none of it could be read. An empty list
+        # would claim the reflector weighed no alternative.
+        return None
+    return kept[:MAX_ALTERNATIVE_HYPOTHESES]
+
+
 class ReflectorAnalysis(BaseModel):
     """Analysis from ReflectorNode identifying discrepancies and hypotheses."""
 
@@ -293,7 +356,21 @@ class ReflectorAnalysis(BaseModel):
         description="Agents recommended for deeper investigation",
     )
     reasoning: str = Field(..., description="Reasoning behind the analysis")
+    # Last on purpose: a reply cut off at the output ceiling loses its tail,
+    # and this is the part no decision reads. None means the reflector returned
+    # no readable list; an empty list means it said it weighed no alternative.
+    alternative_hypotheses: Optional[List[AlternativeHypothesis]] = Field(
+        None,
+        description=(
+            "Up to three other explanations you weighed and ranked below the "
+            "primary hypothesis, most likely first. An empty list when you "
+            "weighed none -- never invent one to fill it."
+        ),
+    )
 
+    _read_alternatives = field_validator("alternative_hypotheses", mode="before")(
+        _readable_alternatives
+    )
     _decode_containers = field_validator(
         "discrepancies",
         "causal_chain",

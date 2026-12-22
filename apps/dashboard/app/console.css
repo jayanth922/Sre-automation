@@ -242,7 +242,7 @@
 .sx-why .mono{font-family:var(--font-mono),monospace}
 .sx-why .na{color:var(--ink3);font-style:italic}
 .sx-why .sub{color:var(--ink2);font-size:11px;margin-top:2px}
-.sx-why .warnc{color:var(--warn)}.sx-why .okc{color:var(--ok)}
+.sx-why .warnc{color:var(--warn);font-size:11px}.sx-why .okc{color:var(--ok)}
 .sx-why .facts{margin:4px 0 0;padding:0;list-style:none;font-family:var(--font-mono),monospace;font-size:11px;color:var(--ink2)}
 .sx-why .facts .fk{color:var(--ink3)}
-.sx-why-strip a{color:var(--sel)}
+.sx-why a{color:var(--sel)}

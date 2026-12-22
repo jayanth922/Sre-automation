@@ -3024,3 +3024,33 @@ timeline events lost one of the two, and the Slack bot answered nothing once
 **Rejected alternative.** An exclusive incident lock around each timeline
 event: it hangs a caller that has updated the incident and emits through a
 second session before committing.
+
+## The incident page shows the reasoning record, 2026-12-21
+
+**Decision.** Four records reach the incident page: specialist transcripts,
+severity readings, hypotheses with their ranking, and learning outcomes.
+- `GET /incidents/{id}/evidence` lists artifacts without contents;
+  `/evidence/{artifact_id}` reads one. Both go through `get_owned_incident` and
+  the query repeats the incident, so another tenant's artifact and an unknown
+  one give the same 404. The digest is checked on every read; a mismatch is
+  refused. Credentials are redacted and long text is cut, with the cut counted.
+- The reflector writes one `hypotheses` timeline event per reflection. It is
+  asked for up to three alternatives (`ReflectorAnalysis.alternative_hypotheses`).
+  `None` means it returned no readable list, `[]` that it said it weighed none.
+- The act report carries `learning_outcomes` for the skill, the incident memory
+  and the runbook: `stored`, `stored_negative`, `not_stored` or `failed`, each
+  with its reason. Exceptions are recorded by type name only.
+
+**Reason.** The page must show what the agent did and why. The timeline is
+durable and org-scoped, so no migration was needed; graph state keeps only the
+latest reflection.
+
+**Consequences.** The confidences are the model's own and the page says they
+are not calibrated. The reflector's prompt and output schema changed, so its
+answers may differ: replay evals do not call the model, and only the final paid
+run can show the effect. The list comes last in the schema and a malformed
+entry is dropped, so it cannot cost the diagnosis. Older runs show their one
+stored hypothesis and say no ranking was stored.
+
+**Rejected alternative.** Deriving alternatives from the reasoning text: that
+would invent a ranking the model never gave.

@@ -444,9 +444,14 @@ class JsonSkillStore(InMemorySkillStore):
         except Exception as e:  # corrupt/partial file → start empty, don't crash
             logger.warning(f"SkillStore: could not load {self.path}: {e}")
 
+    # Why the last write did not reach the file, or None. The write stays
+    # best-effort; this lets the act report say the lesson was not kept.
+    last_save_error: Optional[str] = None
+
     def _save(self) -> None:
         import json
 
+        self.last_save_error = None
         try:
             with open(self.path, "w", encoding="utf-8") as f:
                 json.dump(
@@ -458,6 +463,7 @@ class JsonSkillStore(InMemorySkillStore):
                     indent=2,
                 )
         except Exception as e:
+            self.last_save_error = type(e).__name__
             logger.warning(f"SkillStore: could not persist {self.path}: {e}")
 
     def add(self, skill: Skill) -> Skill:
