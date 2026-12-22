@@ -12,8 +12,10 @@ const VERB: Record<string, [done: string, todo: string]> = {
   recreate_pod: ["recreated a pod of", "recreate a pod of"],
   patch: ["patched", "patch"],
   config_change: ["changed the configuration of", "change the configuration of"],
-  revert_commit: ["reverted a commit in", "revert a commit in"],
-  escalate: ["escalated", "escalate"],
+  // The tool opens a pull request; a person still has to merge it.
+  revert_commit: ["opened a pull request to revert a commit in", "open a pull request to revert a commit in"],
+  revert_pr: ["opened a pull request to revert a change in", "open a pull request to revert a change in"],
+  escalate: ["asked a person to look at", "ask a person to look at"],
   inspect: ["inspected", "inspect"],
 }
 
@@ -21,7 +23,7 @@ interface Act { action_type?: string | null; target?: string | null }
 
 /** The part of an act report that says how things ended. */
 export interface OutcomeLite {
-  live_results?: (Act & { status?: string | null })[]
+  live_results?: (Act & { status?: string | null; detail?: string | null })[]
   verification?: { status?: string | null } | null
 }
 
@@ -35,14 +37,18 @@ export function actionText(a: Act, tense: "done" | "todo"): string {
 
 const joined = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`)
 
-export function executedActions(report: OutcomeLite | null): Act[] {
+export function executedActions(report: OutcomeLite | null) {
   return (report?.live_results ?? []).filter((r) => /^(EXECUTED|SUCCESS)$/i.test(r.status ?? ""))
 }
+
+/** How the executor starts the result of a write that was already in place. */
+export const NO_WRITE = "no write:"
 
 /** Actions that run but alter nothing. */
 const HARMLESS = new Set(["escalate", "inspect"])
 
-export const changesMade = (r: OutcomeLite | null) => executedActions(r).filter((a) => !HARMLESS.has(a.action_type ?? ""))
+export const changesMade = (r: OutcomeLite | null) => executedActions(r)
+  .filter((r) => !HARMLESS.has(r.action_type ?? "") && !r.detail?.startsWith(NO_WRITE))
 export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some((a) => a.action_type === "escalate")
 
 export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, awaiting: boolean): string {

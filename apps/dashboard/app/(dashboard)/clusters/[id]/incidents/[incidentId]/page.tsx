@@ -11,6 +11,7 @@ import { Account } from "@/components/console/Account"
 import { Markdown } from "@/components/console/Markdown"
 import { Points, Report } from "@/components/console/Report"
 import { type AuditRow, CallLog, type LangfuseRun } from "@/components/console/Evidence"
+import { Ran } from "@/components/console/Ran"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
@@ -34,7 +35,6 @@ import {
   type EvidenceArtifact,
   type GraphStatusLite,
   type JobLite,
-  type LiveResult,
   approvalLink,
   approvalsWhy,
   hypothesesWhy,
@@ -42,8 +42,6 @@ import {
   reportSource,
   timelineReports,
 } from "@/lib/why"
-
-type LiveResultItem = LiveResult
 
 interface GraphStatus extends GraphStatusLite {
   status: string
@@ -462,20 +460,6 @@ export default function IncidentConsolePage() {
   // `values.act_report`, which no writer sets, left the live copy unused.
   const whySource = reportSource(status, statusErr, timelineReports(events))
   const actReport = isMissing(whySource) ? null : whySource.value.report
-  const liveResults: LiveResultItem[] = actReport?.live_results ?? []
-  const normalizedTranscript: LiveResultItem[] = (actReport?.executed ?? []).map((a) => ({
-    action_type: a.action_type,
-    target: a.target,
-    command: a.command,
-    status: a.decision === "autonomous" ? "EXECUTED" : a.decision ? "MANUAL_REQUIRED" : undefined,
-    detail: a.rollback_command ? `rollback: ${a.rollback_command}` : undefined,
-  }))
-  // What the act step ran wins over the plan's dry-run preview.
-  const actions: LiveResultItem[] = liveResults.length > 0 ? liveResults : normalizedTranscript
-  const aggregateDecision = actReport?.aggregate_decision
-  // The act report's own summary says how many actions were dry-run first; only
-  // autonomous actions are, so the page must not claim it for every decision.
-  const actSummary = actReport?.summary
   const verification = actReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
 
@@ -759,45 +743,11 @@ export default function IncidentConsolePage() {
             </div>
           )}
 
-          {(actions.length > 0 || awaitingApproval) && (
-            <div className="sx-remedy">
-              <div className="h">{liveResults.length > 0 ? "What it ran" : "Proposed fix"}</div>
-              {actions.length === 0 ? (
-                <div className="sx-action">
-                  <div className="at">
-                    Sentinel has a fix ready
-                  </div>
-                  <div className="ad">Severity {sv.label}. Execution is paused pending approval.</div>
-                </div>
-              ) : (
-                actions.map((a, i) => {
-                  const tone = liveStatusTone(a.status)
-                  return (
-                    <div className="sx-action" key={i}>
-                      <div className="at">
-                        <span className={`sx-badge ${tone}`}>{upper((a.status || "pending").toLowerCase().replace(/_/g, " "))}</span>
-                        {upper((a.action_type || "action").replace(/_/g, " "))}
-                        {a.target && <span style={{ fontWeight: 400 }}>{a.target}</span>}
-                      </div>
-                      {a.command && <div className="sx-logbox">{a.command}</div>}
-                      {a.detail && (a.detail.startsWith("{")
-                        ? <details><summary className="sx-tracesum">Full result</summary><div className="sx-logbox">{a.detail}</div></details>
-                        : <div className="ad">{a.detail}</div>)}
-                    </div>
-                  )
-                })
-              )}
-              {aggregateDecision && (
-                <div className="sx-dry">
-                  Plan decision: {aggregateDecision.replace(/_/g, " ")}.
-                  {actSummary ? ` ${actSummary}` : ""}
-                </div>
-              )}
-              {awaitingApproval && (
-                <div className="sx-dry">{`Reply "approve fix" in the incident's Slack thread to run it.`}</div>
-              )}
-            </div>
-          )}
+          <Ran
+            report={actReport}
+            approved={closedBy ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}.` : undefined}
+            awaiting={awaitingApproval}
+          />
 
           {agent && agent.total_runs > 0 && (
             <div className="sx-remedy">

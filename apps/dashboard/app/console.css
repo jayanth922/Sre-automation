@@ -278,6 +278,13 @@
 .sx-action{padding:12px 0;border-top:1px solid var(--rule)}
 .sx-action .at{font-weight:600;display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap}
 .sx-action .ad{font-size:13.5px;color:var(--ink2);margin-top:5px;overflow-wrap:anywhere}
+.sx-ran .top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.sx-ran .top .sx-badge{flex:none}
+.sx-ran .sx-doc{font-size:14px;line-height:1.5;margin-top:6px}
+.sx-ran .sx-doc ul,.sx-ran .asks{margin:0;padding-left:18px}
+.sx-ran .asks{font-size:13.5px;line-height:1.5;margin-top:6px;overflow-wrap:anywhere;list-style:disc}
+.sx-ran ol.asks{list-style:decimal}
+.sx-ran .asks li{margin-bottom:5px}.sx-ran .asks li::marker{color:var(--ink3)}
 .sx-action .gate{margin-top:7px;font-size:13.5px;color:var(--person)}
 
 /* ── controls ───────────────────────────────────────────────────────────── */
