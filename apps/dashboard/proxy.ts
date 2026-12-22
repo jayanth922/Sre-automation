@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 
+import { PUBLIC_PAGES } from "./lib/public-pages"
+
 // Everything the browser sends under these prefixes belongs to the Sentinel
 // API, including the /ws live streams (Next proxies WebSocket upgrades too).
 // The console therefore talks to one origin, and needs no CORS and no
@@ -13,11 +15,6 @@ function apiOrigin(): string {
   return process.env.API_URL || "http://localhost:8080"
 }
 
-// /setup is public because an unclaimed install has no account to sign in
-// with; the page itself redirects away once the install has been claimed.
-// /accept-invite is public for the same reason: the invitee has no account
-// yet, so bouncing them to /login would make the invitation unusable.
-const PUBLIC_PAGES = new Set(["/login", "/register", "/setup", "/accept-invite"])
 const SIGNED_OUT_ONLY = new Set(["/login", "/register", "/setup"])
 
 export function proxy(request: NextRequest) {

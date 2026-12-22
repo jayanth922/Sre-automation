@@ -1,4 +1,5 @@
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -51,6 +52,15 @@ def decode_access_token(token: str) -> Optional[dict]:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         return payload
     except JWTError:
+        return None
+
+
+
+def session_id_from_claims(claims: Optional[dict]) -> Optional[uuid.UUID]:
+    """The sign-in a token belongs to (its refresh family), or None."""
+    try:
+        return uuid.UUID(str((claims or {}).get("sid")))
+    except ValueError:
         return None
 
 

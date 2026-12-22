@@ -3087,3 +3087,28 @@ through these checks.
 
 **Rejected.** Refusing private addresses by default: it breaks the normal
 in-cluster install.
+
+## An access token is good only while its sign-in is (2026-12-22)
+
+**Decision.** Access tokens and WebSocket tickets carry `sid`, the refresh
+family they came from. `get_current_user_and_org` and the WebSocket handshake
+refuse one whose family has no live row, so sign-out and a password change take
+effect at once. An open stream checks before each event it sends and every 15
+seconds, and closes with 4401. Sign-out ends one sign-in; a password change ends
+all of the user's and gives this browser a new one.
+
+**Reason.** A signed token was good until it expired. A copy kept working for up
+to 15 minutes after its owner signed out or changed the password, and could mint
+tickets all that time.
+
+**Consequences.** One indexed read per authenticated request. Tokens issued
+before the release have no `sid`: open tabs refresh once and carry on. A token
+with a `purpose` (a ticket, which travels in a URL) is not an API credential.
+Anything that rotates or revokes sessions must take `crud.lock_user_sessions`
+first, or a sign-out can miss a refresh in progress. The token just replaced is
+honoured for 10 seconds, because tabs share one cookie; any older one still ends
+the session as reuse. That is a 10-second window for a stolen cookie too, but it
+yields only an access token of the same session, never a new cookie.
+
+**Rejected.** A Redis denylist: losing Redis would restore ended sessions.
+Shorter token lifetimes: they narrow the gap without closing it.

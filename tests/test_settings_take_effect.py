@@ -16,7 +16,7 @@ import contextlib
 import copy
 import json
 import uuid
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -28,6 +28,7 @@ from test_dry_run_e2e import dry_run  # noqa: F401 - the offline harness, as a f
 
 CLUSTER = uuid.UUID(dry.CLUSTER)
 ORG = uuid.UUID(dry.ORG)
+SESSION = uuid.uuid4()
 NOTION_DB = "0123abcd01234abc8def0123456789ab"
 NEW_NOTION_DB = "fedcba9876543210fedcba9876543210"
 SAVED_MODEL = "claude-haiku-4-5-20251001"
@@ -115,7 +116,7 @@ class Platform:
     async def call(self, method, path, body, status=200):
         from backend.auth import create_access_token
 
-        token = create_access_token({"sub": "admin@dry-run.test"})
+        token = create_access_token({"sub": "admin@dry-run.test", "sid": str(SESSION)})
         transport = httpx.ASGITransport(app=self.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
             response = await client.request(
@@ -279,6 +280,15 @@ def saved_cluster(h, monkeypatch, engine, open_session):
                 role="admin",
                 is_active=True,
                 org_id=ORG,
+            )
+        )
+        db.flush()
+        db.add(
+            models.RefreshSession(
+                user_id=uuid.UUID(dry.APPROVER),
+                family_id=SESSION,
+                token_hash="settings-test",
+                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
             )
         )
         db.add(

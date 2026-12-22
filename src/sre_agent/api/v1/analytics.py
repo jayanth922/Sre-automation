@@ -1,9 +1,9 @@
 """Analytics API — incident trends, severity distribution, MTTR per cluster."""
 import uuid
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,10 +17,25 @@ router = APIRouter(
 )
 
 
+def _weekly_series(counts: Dict[date, int], since: datetime, until: datetime) -> List[Dict[str, Any]]:
+    """Every week in the window, oldest first, with a zero where none opened.
+
+    The query returns only weeks that had incidents. Listed as they came, a
+    quiet month looked like consecutive busy weeks.
+    """
+    # Monday, as date_trunc('week') has it.
+    week = since.date() - timedelta(days=since.weekday())
+    series = []
+    while week <= until.date():
+        series.append({"week": week.strftime("%b %d"), "count": counts.get(week, 0)})
+        week += timedelta(weeks=1)
+    return series
+
+
 @router.get("/{cluster_id}/analytics")
 async def get_cluster_analytics(
     cluster_id: uuid.UUID,
-    weeks: int = 12,
+    weeks: int = Query(default=12, ge=1, le=104),
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
@@ -29,12 +44,13 @@ async def get_cluster_analytics(
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")
 
-    since = datetime.now(timezone.utc) - timedelta(weeks=weeks)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(weeks=weeks)
 
     # Weekly incident counts
     weekly_rows = await db.execute(
         select(
-            func.date_trunc("week", models.Incident.created_at).label("week"),
+            func.date_trunc("week", models.Incident.created_at, "UTC").label("week"),
             func.count().label("count"),
         )
         .where(
@@ -44,10 +60,9 @@ async def get_cluster_analytics(
         .group_by("week")
         .order_by("week")
     )
-    weekly = [
-        {"week": row.week.strftime("%b %d"), "count": row.count}
-        for row in weekly_rows
-    ]
+    weekly = _weekly_series(
+        {row.week.astimezone(timezone.utc).date(): row.count for row in weekly_rows}, since, now
+    )
 
     # Severity distribution (all time)
     severity_rows = await db.execute(

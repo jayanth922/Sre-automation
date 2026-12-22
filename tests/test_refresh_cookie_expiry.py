@@ -27,17 +27,23 @@ class _StubDb:
     async def get(self, _model, _key):
         return SimpleNamespace(is_active=False)
 
+    async def refresh(self, _session):
+        return None
+
 
 async def _stub_db():
     yield _StubDb()
 
 
-def _refresh(session):
+def _refresh(session, *, live):
     async def lookup(_db, _token_hash):
         return session
 
     async def no_op(*_args, **_kwargs):
         return None
+
+    async def is_live(*_args):
+        return live
 
     app = FastAPI()
     app.include_router(auth_router.router)
@@ -54,6 +60,9 @@ def _refresh(session):
         mp.setattr(crud, "get_refresh_session_by_hash", lookup)
         mp.setattr(crud, "revoke_refresh_family", no_op)
         mp.setattr(crud, "revoke_refresh_session", no_op)
+        mp.setattr(crud, "lock_user_sessions", no_op)
+        mp.setattr(crud, "last_rotated_session", no_op)
+        mp.setattr(crud, "session_is_live", is_live)
         return asyncio.run(call())
 
 
@@ -66,6 +75,7 @@ def _fresh_rate_quota():
 
 def _session(**overrides):
     fields = {
+        "id": uuid.uuid4(),
         "revoked": False,
         "family_id": uuid.uuid4(),
         "user_id": uuid.uuid4(),
@@ -76,20 +86,22 @@ def _session(**overrides):
 
 
 @pytest.mark.parametrize(
-    ("session", "detail"),
+    ("session", "live", "detail"),
     [
-        (None, "Invalid refresh session"),
-        (_session(revoked=True), "Refresh session reuse detected"),
+        (None, False, "Invalid refresh session"),
+        (_session(revoked=True), True, "Refresh session reuse detected"),
+        (_session(revoked=True), False, "This session has ended"),
         (
             _session(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)),
+            False,
             "Refresh session expired",
         ),
-        (_session(), "User inactive"),
+        (_session(), True, "User inactive"),
     ],
-    ids=["unknown", "reused", "expired", "inactive-user"],
+    ids=["unknown", "reused", "ended", "expired", "inactive-user"],
 )
-def test_every_rejection_expires_the_presented_cookie(session, detail):
-    response = _refresh(session)
+def test_every_rejection_expires_the_presented_cookie(session, live, detail):
+    response = _refresh(session, live=live)
 
     assert response.status_code == 401
     assert response.json() == {"detail": detail}

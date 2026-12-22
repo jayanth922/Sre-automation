@@ -6,12 +6,13 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { Spinner, useFreshness } from "@/components/console/ui"
+import { ErrorNote, Spinner, useFreshness } from "@/components/console/ui"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
-  type TimelineEvent,
+ 
   apiErrorDetail,
+  sourceTag,
   sev,
   statusBadge,
   timeAgo,
@@ -91,17 +92,6 @@ interface AuditRow {
   status?: string | null
   result?: string | null
   error_message?: string | null
-}
-
-function sourceTag(ev: TimelineEvent): { cls: string; label: string } | null {
-  const hay = `${ev.event_type} ${ev.title ?? ""} ${JSON.stringify(ev.payload ?? {})}`.toLowerCase()
-  if (/prometheus|metric|latency|error rate|p95|p99/.test(hay)) return { cls: "metric", label: "metric" }
-  if (/loki|\blog/.test(hay)) return { cls: "logs", label: "logs" }
-  if (/k8s|kube|pod|deployment|replica|namespace/.test(hay)) return { cls: "k8s", label: "k8s" }
-  if (/github|deploy|commit|revert|pull request/.test(hay)) return { cls: "deploy", label: "deploy" }
-  if (/runbook/.test(hay)) return { cls: "book", label: "runbook" }
-  if (/tool|query|call/.test(hay)) return { cls: "tool", label: "tool" }
-  return null
 }
 
 function pretty(s: string): string {
@@ -238,6 +228,7 @@ export default function IncidentConsolePage() {
   const { id, incidentId } = useParams<{ id: string; incidentId: string }>()
   const { received, connected } = useLiveStream(incidentId)
   const [tx, setTx] = useState<Transcript | null>(null)
+  const [txErr, setTxErr] = useState<{ missing: boolean; detail: string } | null>(null)
   const [status, setStatus] = useState<GraphStatus | null>(null)
   const [statusErr, setStatusErr] = useState<string | null>(null)
   const [agent, setAgent] = useState<AgentMetrics | null>(null)
@@ -265,8 +256,10 @@ export default function IncidentConsolePage() {
       const { data } = await api.get<Transcript>(`/incidents/${incidentId}/transcript`)
       setTx(data)
       setUpdatedAt(Date.now())
-    } catch {
-      /* handled below via the !tx fallback, which covers both not-found and unreachable */
+      setTxErr(null)
+    } catch (e) {
+      const status = (e as { response?: { status?: number } }).response?.status
+      setTxErr({ missing: status === 404, detail: apiErrorDetail(e, "the API may be unreachable.") })
     } finally {
       setLoading(false)
     }
@@ -399,8 +392,12 @@ export default function IncidentConsolePage() {
 
   if (!tx) {
     return (
-      <ConsolePage crumb="incidents" title="Incident not found" live={false}>
-        <div className="sx-empty">This incident could not be loaded.</div>
+      <ConsolePage crumb="incidents" title={txErr?.missing ? "Incident not found" : "Incident"} live={false}>
+        {txErr?.missing ? (
+          <div className="sx-empty">No incident with this id exists in your organization.</div>
+        ) : (
+          <ErrorNote>Couldn’t load this incident: {txErr?.detail}</ErrorNote>
+        )}
       </ConsolePage>
     )
   }

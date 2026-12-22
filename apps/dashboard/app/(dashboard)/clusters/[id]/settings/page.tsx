@@ -8,6 +8,7 @@ import { ConsolePage } from "@/components/console/ConsolePage"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
 import { RemoveClusterControl } from "@/components/console/RemoveCluster"
 import { SectionTitle } from "@/components/console/ui"
+import { apiErrorDetail } from "@/lib/console"
 
 interface ConnCheck {
   name: string
@@ -118,6 +119,7 @@ export default function SettingsPage() {
   const [discovering, setDiscovering] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [slackTeamId, setSlackTeamId] = useState<string | null>(null)
+  const [slackLoadErr, setSlackLoadErr] = useState<string | null>(null)
   const [slackErr, setSlackErr] = useState<string | null>(null)
   const [slackManualToken, setSlackManualToken] = useState("")
   const [slackSavingToken, setSlackSavingToken] = useState(false)
@@ -160,7 +162,9 @@ export default function SettingsPage() {
     api
       .get<{ slack_team_id: string | null }>("/organization")
       .then(({ data }) => setSlackTeamId(data.slack_team_id ?? null))
-      .catch(() => setSlackTeamId(null))
+      .catch((e) => setSlackLoadErr(apiErrorDetail(e, "the API may be unreachable")))
+    // The Team page links straight to the Slack control.
+    if (new URLSearchParams(window.location.search).get("tab") === "integrations") setTab("integrations")
   }, [])
 
   useEffect(() => {
@@ -481,7 +485,7 @@ export default function SettingsPage() {
             </p>
             <div style={{ marginTop: 8 }}>
               <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>
-                {slackTeamId ? `connected (${slackTeamId})` : "not connected"}
+                {slackTeamId ? `connected (${slackTeamId})` : slackLoadErr ? `unknown: ${slackLoadErr}` : "not connected"}
               </span>
               {slackErr && <div className="sx-dry" style={{ textAlign: "left", marginTop: 6, color: "var(--crit)" }}>{slackErr}</div>}
             </div>
@@ -498,7 +502,7 @@ export default function SettingsPage() {
               <button
                 className="sx-btn"
                 style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-                disabled={slackSavingToken || !slackManualToken.trim()}
+                disabled={!isAdmin || slackSavingToken || !slackManualToken.trim()}
                 onClick={async () => {
                   setSlackSavingToken(true)
                   setSlackErr(null)

@@ -174,7 +174,7 @@ def test_a_page_load_restores_the_session_before_its_first_request():
     interceptor = src.split("api.interceptors.request.use(", 1)[1].split("\n})", 1)[0]
     assert "await restoreSession()" in interceptor
     assert interceptor.index("await restoreSession()") < interceptor.index("if (accessToken)")
-    bootstrap = src.split("// Bootstrap:", 1)[1].split("}, [router])", 1)[0]
+    bootstrap = src.split("// Bootstrap:", 1)[1].split("}, [isPublicPage])", 1)[0]
     assert "restoreSession()" in bootstrap
     assert "refreshAccessToken()" not in bootstrap, "the load must refresh once, not twice"
 
@@ -520,7 +520,7 @@ def test_a_password_can_be_changed_from_the_console():
     src = _TEAM_PAGE.read_text()
     flat = re.sub(r"\s+", " ", src)
     assert 'api.post<{ message: string }>( "/auth/password", { current_password: pwCurrent, new_password: pwNew }, { baseURL: "/" }, )' in flat
-    # The success line is the server's: it knows how long other sessions last.
+    # The success line is the server's: it says what happened to the others.
     assert "setPwDone(`${res.data.message} This session stays signed in.`)" in src
     assert 'autoComplete="current-password"' in src
     assert 'aria-label="Confirm the new password"' in src
@@ -563,7 +563,6 @@ def test_auth_routes_are_not_called_under_the_api_v1_base():
 
 _WHY_PANEL = _DASH / "components" / "console" / "WhyPanel.tsx"
 _WHY_LIB = _DASH / "lib" / "why.ts"
-_WHY_TEST = _DASH / "lib" / "why.test.ts"
 
 
 def test_incident_page_feeds_the_why_panel_from_status_metrics_and_jobs():
@@ -661,9 +660,9 @@ def test_jobs_page_opens_the_job_named_in_the_url():
     assert "is not in this cluster&apos;s job list" in src
 
 
-def test_why_lib_unit_tests_pass():
-    """lib/why.ts holds every decision about what the panel shows and why a
-    field is missing; its node:test suite runs here and in the CI frontend job."""
+def test_lib_unit_tests_pass():
+    """lib/ holds the decisions about what pages show and why a field is
+    missing; its node:test suites run here and in the CI frontend job."""
     import shutil
     import subprocess
 
@@ -676,8 +675,40 @@ def test_why_lib_unit_tests_pass():
     if major < 23:
         pytest.skip(f"node {major} cannot run .ts files without a loader")
     run = subprocess.run(
-        [node, "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", str(_WHY_TEST)],
+        [node, "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", *map(str, sorted((_DASH / "lib").glob("*.test.ts")))],
         capture_output=True, text=True, cwd=_DASH, timeout=120,
     )
     assert run.returncode == 0, (run.stdout + run.stderr)[-3000:]
     assert re.search(r"^ℹ fail 0$", run.stdout, re.M), run.stdout[-2000:]
+
+
+def test_a_failed_sign_out_does_not_look_like_one():
+    """The browser used to drop its token and show /login whatever the server
+    said, leaving the session and its cookie live."""
+    auth = _AUTH.read_text()
+    logout = auth.split("const logout = ", 1)[1].split("}, [router])", 1)[0]
+    failed = logout.split("} catch {", 1)[1].split("}", 1)[0]
+    assert "return " in failed and "still signed in" in failed
+    assert logout.index("catch") < logout.index("endSession()") < logout.index('router.push("/login")')
+    # Every sign-out control goes through the one that shows the reason.
+    callers = [p.name for d in ("app", "components") for p in (_DASH / d).rglob("*.tsx") if "logout" in p.read_text()]
+    assert callers == ["SignOut.tsx"]
+    # A stream left to its idle grace would ask for a ticket it cannot have.
+    assert "onSessionEnd(" in (_DASH / "lib" / "useLiveStream.ts").read_text()
+
+
+def test_signed_out_pages_do_not_ask_for_a_session():
+    auth = _AUTH.read_text()
+    assert "if (!PUBLIC_PAGES.has(window.location.pathname)) await restoreSession()" in auth
+    assert "if (isPublicPage) return" in auth
+    assert "PUBLIC_PAGES.has(pathname)" in (_DASH / "proxy.ts").read_text()
+
+
+def test_the_slack_token_has_one_control():
+    team = _TEAM_PAGE.read_text()
+    assert "slack/bot-token" not in team
+    assert "/settings?tab=integrations" in team
+    settings = (_TEAM_PAGE.parent.parent / "settings" / "page.tsx").read_text()
+    assert "slack/bot-token" in settings
+    assert '.get("tab") === "integrations"' in settings
+    assert "unknown: ${slackLoadErr}" in settings

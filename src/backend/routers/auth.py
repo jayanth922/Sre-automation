@@ -34,10 +34,16 @@ def open_registration_enabled() -> bool:
     return (os.getenv("ALLOW_OPEN_REGISTRATION") or "").strip().lower() in _TRUTHY
 
 
-def _build_access_token(user: models.User) -> str:
+def _build_access_token(user: models.User, session_id: uuid.UUID) -> str:
+    """An access token for one sign-in.
+
+    `sid` is the refresh family. auth_deps refuses the token once that family
+    has no live row, so signing out ends it at once, not when it expires.
+    """
     return auth.create_access_token(
         data={
             "sub": user.email,
+            "sid": str(session_id),
             "role": user.role,
             "user_id": str(user.id),
             "org_id": str(user.org_id),
@@ -80,9 +86,19 @@ def _refresh_rejected(detail: str) -> HTTPException:
     )
 
 
+# Two tabs share one cookie and can refresh in the same moment. The second
+# presents the token the first just replaced; for this long that is a race,
+# not a replay.
+_ROTATION_GRACE = timedelta(seconds=10)
+
+
+def _refresh_expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=auth.REFRESH_TOKEN_EXPIRE_DAYS)
+
+
 async def _issue_refresh(db: AsyncSession, response: Response, user: models.User, family_id: uuid.UUID) -> None:
     raw = auth.generate_refresh_token()
-    expires_at = datetime.now(timezone.utc) + timedelta(days=auth.REFRESH_TOKEN_EXPIRE_DAYS)
+    expires_at = _refresh_expiry()
     await crud.create_refresh_session(db, user.id, auth.hash_refresh_token(raw), family_id, expires_at)
     _set_refresh_cookie(response, raw)
 
@@ -127,8 +143,9 @@ async def login_for_access_token(
         )
 
     # Start a fresh refresh-token family and set the httpOnly cookie.
-    await _issue_refresh(db, response, user, family_id=uuid.uuid4())
-    return {"access_token": _build_access_token(user), "token_type": "bearer"}
+    session_id = uuid.uuid4()
+    await _issue_refresh(db, response, user, family_id=session_id)
+    return {"access_token": _build_access_token(user, session_id), "token_type": "bearer"}
 
 
 @router.post("/refresh", response_model=schemas.Token, dependencies=[Depends(rate_limit(30, 60))])
@@ -137,8 +154,12 @@ async def refresh_access_token(
     response: Response,
     db: AsyncSession = Depends(database.get_db),
 ):
-    """Rotate the refresh token and mint a new access token. Detects reuse of a
-    rotated token and revokes the whole family."""
+    """Rotate the refresh token and mint a new access token.
+
+    A rotated token presented again means somebody kept a copy, so the whole
+    family is revoked. A token whose session has already ended is not that:
+    it is an old tab, and the reason says so.
+    """
     raw = request.cookies.get(auth.REFRESH_COOKIE_NAME)
     if not raw:
         raise HTTPException(status_code=401, detail="No refresh session")
@@ -147,13 +168,25 @@ async def refresh_access_token(
     if not session:
         raise _refresh_rejected("Invalid refresh session")
 
+    # A sign-out may have committed while this waited for the lock, so what
+    # was read before it no longer counts.
+    await crud.lock_user_sessions(db, session.user_id)
+    await db.refresh(session)
+    user = await db.get(models.User, session.user_id)
+
     now = datetime.now(timezone.utc)
     expires_at = session.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
 
-    # Reuse detection: a revoked token presented again → compromise the family.
     if session.revoked:
+        if not await crud.session_is_live(db, session.family_id, session.user_id):
+            raise _refresh_rejected("This session has ended")
+        rotated = await crud.last_rotated_session(db, session.family_id)
+        if rotated and rotated[0] == session.id and now - rotated[1] < _ROTATION_GRACE and user and user.is_active:
+            # The other tab's response carries the new cookie; this one must
+            # not overwrite it.
+            return {"access_token": _build_access_token(user, session.family_id), "token_type": "bearer"}
         await crud.revoke_refresh_family(db, session.family_id)
         raise _refresh_rejected("Refresh session reuse detected")
 
@@ -161,25 +194,40 @@ async def refresh_access_token(
         await crud.revoke_refresh_session(db, session)
         raise _refresh_rejected("Refresh session expired")
 
-    user = await db.get(models.User, session.user_id)
     if not user or not user.is_active:
         await crud.revoke_refresh_family(db, session.family_id)
         raise _refresh_rejected("User inactive")
 
     # Rotate: revoke the presented token, issue a new one in the same family.
-    await crud.revoke_refresh_session(db, session)
-    await _issue_refresh(db, response, user, family_id=session.family_id)
-    return {"access_token": _build_access_token(user), "token_type": "bearer"}
+    replacement = auth.generate_refresh_token()
+    await crud.rotate_refresh_session(db, session, auth.hash_refresh_token(replacement), _refresh_expiry())
+    _set_refresh_cookie(response, replacement)
+    return {"access_token": _build_access_token(user, session.family_id), "token_type": "bearer"}
 
 
 @router.post("/logout")
 async def logout(request: Request, response: Response, db: AsyncSession = Depends(database.get_db)):
-    """Revoke the refresh family and clear the cookie."""
+    """End this sign-in on the server, then clear the cookie.
+
+    Revoking the family stops its access tokens, WebSocket tickets and open
+    streams too. The bearer token names the same sign-in as the cookie, and
+    is honoured so that a caller without the cookie can still sign out. Other
+    sign-ins, this user's included, are left alone.
+    """
+    ended: set[uuid.UUID] = set()
     raw = request.cookies.get(auth.REFRESH_COOKIE_NAME)
     if raw:
         session = await crud.get_refresh_session_by_hash(db, auth.hash_refresh_token(raw))
         if session:
-            await crud.revoke_refresh_family(db, session.family_id)
+            ended.add(session.family_id)
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() == "bearer":
+        claims = auth.decode_access_token(bearer.strip())
+        session_id = auth.session_id_from_claims(claims)
+        if session_id and not (claims or {}).get("purpose"):
+            ended.add(session_id)
+    for family_id in ended:
+        await crud.revoke_refresh_family(db, family_id)
     _clear_refresh_cookie(response)
     return {"status": "logged_out"}
 
@@ -217,8 +265,9 @@ async def reset_password(
     """Change the signed-in user's password.
 
     A password is changed because it may be known to someone else, so every
-    refresh session the user holds is revoked, and this browser alone gets a
-    new one. Access tokens already issued still run out on their own clock.
+    session the user holds ends now, access tokens and open streams included,
+    and this browser alone gets a new one: its next request finds its access
+    token refused and refreshes with the new cookie.
     The rate limit is there because a stolen access token could otherwise
     guess the current password here without limit.
     """
@@ -242,9 +291,4 @@ async def reset_password(
     )
     await db.commit()
     await _issue_refresh(db, response, user, family_id=uuid.uuid4())
-    # Other sessions lose their refresh tokens now; an access token they already
-    # hold is not bound to a session and lives out its ACCESS_TOKEN_EXPIRE_MINUTES.
-    return {
-        "message": "Password updated. Every other session is signed out at its next refresh, "
-        f"within {auth.ACCESS_TOKEN_EXPIRE_MINUTES} minutes at most."
-    }
+    return {"message": "Password updated. Every other session is now signed out."}

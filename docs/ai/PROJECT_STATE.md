@@ -33,6 +33,8 @@ Rule: batch fixes, verify offline, then spend.
 - `infra/observability/` is generated from `self_slis.py` (`--check` in CI).
 - **Releases** (`docs/operations/releases.md`): only CI-built images by
   attested digest (`deploy_release.sh`); boot restarts the recorded release.
+- **Sessions**: tokens and tickets carry `sid`; take `crud.lock_user_sessions`
+  before changing a session.
 - **Tenant URLs** go through `tenant_url.py` rules (edge copy identical);
   read them only with `tenant_http.tenant_client`.
 - New artifact fields need a round-trip test.
@@ -41,20 +43,19 @@ Rule: batch fixes, verify offline, then spend.
 - **Incident evidence** (DECISIONS.md, 2026-12-21): transcripts, severity
   readings, ranked hypotheses and learning outcomes on the incident page. The
   reflector prompt changed; only the paid run can judge it.
-- PR #74: four bugs fixed (DECISIONS.md, 2026-12-21).
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
-  replayed in CI at $0. A deliberate severity, policy, runbook or grading
-  change needs `replay_eval.py accept`. Record the acceptance run into it.
+  replayed in CI at $0. A deliberate grading change needs `replay_eval.py accept`. Record the acceptance run into it.
 - **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
-  2026-12-21/22): every saved cluster setting is tested. `llm_base_url`,
-  `prometheus_url`, `loki_url` now reach the model and the agent's tools; the PR
-  awaits the owner's merge.
-- **Dev split: 7 of 8 scenarios pass
+  2026-12-21/22): every saved cluster setting is tested (PR #81).
+- **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
+  `tests/test_session_signout.py`), with the audit's minor items. Branch
+  `session-signout`: PR open.
+- **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21): bench trials beside dashboard, metric-query, Slack and
   second-tenant traffic. Rehearsed at $0 on the Codespace: nothing failed;
-  isolation is INCOMPLETE there because a halted platform sends no live events.
+  isolation is INCOMPLETE there (a halted platform sends no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `c699e84` (boot restores
@@ -81,11 +82,11 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4008 passed with Postgres; replay gate all MATCH. Set
+- Full suite: 4050 passed with Postgres; replay gate all MATCH. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (61 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (64 cases) pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -93,6 +94,7 @@ Rule: batch fixes, verify offline, then spend.
 - Deploy edge images with the control plane, or saved Prometheus/Loki URLs stay
   ignored; check Meridian's are reachable from the edge servers.
 - `k8s_api_server` is not SSRF-checked.
+- Forgot-password needs the owner's decision (`FRONTEND_AUDIT.md`).
 - Writes use the deployment's target; a different saved one is refused
   (`write_target.py`).
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
@@ -104,7 +106,6 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-1. Session sign-out and minor items (`FRONTEND_AUDIT.md`).
-2. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
+1. Leak scenario: once the shop's 1536Mi PR is merged and live, set the leak to
    320 KB and drop `blocked_reason`.
 Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (≈$11–12, cap $15).

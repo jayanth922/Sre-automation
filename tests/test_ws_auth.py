@@ -32,8 +32,13 @@ def test_ticket_without_organization_is_rejected():
 
 
 def test_valid_websocket_ticket_returns_claims():
-    payload = {"purpose": "ws", "org_id": "org-a", "user_id": "user-a"}
+    payload = {"purpose": "ws", "org_id": "org-a", "user_id": "user-a", "sid": "session-a"}
     assert validate_ws_ticket("token", decoder=lambda _ticket: payload) == payload
+
+
+def test_a_ticket_that_names_no_session_is_refused():
+    payload = {"purpose": "ws", "org_id": "org-a", "user_id": "user-a"}
+    assert validate_ws_ticket("token", decoder=lambda _ticket: payload) is None
 
 
 def test_organization_match_fails_closed():

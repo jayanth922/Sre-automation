@@ -157,12 +157,13 @@ def test_invitation_routers_are_mounted():
 
 
 def _route_set(name: str) -> str:
-    """One of the dashboard proxy's route sets, as the line that declares it."""
-    source = (_ROOT / "apps" / "dashboard" / "proxy.ts").read_text()
-    for line in source.splitlines():
-        if line.strip().startswith(f"const {name} = "):
-            return line
-    raise AssertionError(f"proxy.ts no longer declares {name}")
+    """One of the dashboard's route sets, as the line that declares it."""
+    dashboard = _ROOT / "apps" / "dashboard"
+    for path in (dashboard / "proxy.ts", dashboard / "lib" / "public-pages.ts"):
+        for line in path.read_text().splitlines():
+            if line.strip().removeprefix("export ").startswith(f"const {name} = "):
+                return line
+    raise AssertionError(f"the dashboard no longer declares {name}")
 
 
 def test_the_accept_page_is_reachable_with_or_without_a_session():

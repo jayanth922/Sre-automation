@@ -90,5 +90,6 @@ async def claim_installation(
         user.email,
     )
 
-    await _issue_refresh(db, response, user, family_id=uuid.uuid4())
-    return {"access_token": _build_access_token(user), "token_type": "bearer"}
+    session_id = uuid.uuid4()
+    await _issue_refresh(db, response, user, family_id=session_id)
+    return {"access_token": _build_access_token(user, session_id), "token_type": "bearer"}

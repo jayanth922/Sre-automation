@@ -116,6 +116,7 @@ def ws_ticket_for():
             "purpose": "ws",
             "org_id": tenant.org_id,
             "user_id": tenant.user_id,
+            "sid": str(uuid.uuid4()),
         }
 
     return _ticket

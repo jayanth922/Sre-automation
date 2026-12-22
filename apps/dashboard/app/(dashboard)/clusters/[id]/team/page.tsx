@@ -1,6 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
+import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote } from "@/components/console/ui"
@@ -44,6 +46,7 @@ function errorDetail(e: unknown, fallback: string): string {
 }
 
 export default function TeamPage() {
+  const { id } = useParams<{ id: string }>()
   const { user } = useAuth()
   const isAdmin = (user?.role ?? "member") === "admin"
   const meId = user?.user_id ?? ""
@@ -52,9 +55,6 @@ export default function TeamPage() {
   const [org, setOrg] = useState<Org | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [slackToken, setSlackToken] = useState("")
-  const [slackSaving, setSlackSaving] = useState(false)
-  const [slackErr, setSlackErr] = useState<string | null>(null)
   const [langfusePublicKey, setLangfusePublicKey] = useState("")
   const [langfuseSecretKey, setLangfuseSecretKey] = useState("")
   const [langfuseHost, setLangfuseHost] = useState("")
@@ -77,7 +77,6 @@ export default function TeamPage() {
   const [pwConfirm, setPwConfirm] = useState("")
   const [pwSaving, setPwSaving] = useState(false)
   const [pwErr, setPwErr] = useState<string | null>(null)
-  // The server says how soon other sessions end: it knows the token lifetime.
   const [pwDone, setPwDone] = useState<string | null>(null)
 
   const orgId = user?.org_id ?? ""
@@ -294,57 +293,22 @@ export default function TeamPage() {
         <div className="sx-mono" style={{ fontSize: 11, color: pwDone ? "var(--ok)" : "var(--ink3)", marginBottom: 18 }}>
           {pwProblem ??
             pwDone ??
-            "Changing it signs out your other sessions, each at its next refresh."}
+            "Changing it signs out your other sessions at once."}
         </div>
         {pwErr && <ErrorNote>{pwErr}</ErrorNote>}
 
         {orgErr && <ErrorNote>{orgErr}</ErrorNote>}
         <SectionTitle title="Slack" meta="incident notifications for your organization" />
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}>
-          <input
-            className="sx-input"
-            type="password"
-            autoComplete="new-password"
-            placeholder="xoxb-... bot token"
-            value={slackToken}
-            onChange={(e) => setSlackToken(e.target.value)}
-            disabled={!isAdmin || slackSaving}
-            style={{ flex: 1, maxWidth: 360 }}
-          />
-          <button
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-            disabled={!isAdmin || slackSaving || !slackToken.trim()}
-            onClick={async () => {
-              setSlackSaving(true)
-              setSlackErr(null)
-              try {
-                const { data } = await api.post<Org>("/organization/slack/bot-token", {
-                  bot_token: slackToken.trim(),
-                })
-                setOrg(data)
-                setSlackToken("")
-              } catch (e) {
-                const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-                setSlackErr(detail || "Could not save this Slack bot token.")
-              } finally {
-                setSlackSaving(false)
-              }
-            }}
-          >
-            {slackSaving ? "Saving…" : org?.slack_team_id ? "Update token" : "Connect"}
-          </button>
+        <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 10, marginBottom: 18 }}>
           {org?.slack_team_id ? (
             <span className="sx-badge ok">connected · {org.slack_team_id}</span>
+          ) : org ? (
+            "Not connected."
           ) : (
-            !isAdmin && <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>only admins can connect Slack</span>
-          )}
+            !orgErr && "Loading…"
+          )}{" "}
+          The bot token is managed in <Link href={`/clusters/${id}/settings?tab=integrations`}>Settings → Integrations</Link>.
         </div>
-        <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 18 }}>
-          Paste a Bot User OAuth Token from your Slack app&apos;s &quot;OAuth &amp; Permissions&quot; page
-          (Install to Workspace). Verified against Slack before saving.
-        </div>
-        {slackErr && <ErrorNote>{slackErr}</ErrorNote>}
 
         <SectionTitle title="Langfuse" meta="LLM tracing for your organization's agent runs" />
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}>

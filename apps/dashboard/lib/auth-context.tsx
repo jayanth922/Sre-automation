@@ -1,8 +1,10 @@
 "use client"
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react"
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import axios from "axios"
+
+import { PUBLIC_PAGES } from "./public-pages"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -18,7 +20,8 @@ export interface AuthUser {
 interface AuthContextValue {
   user: AuthUser | null
   login: (token: string) => void
-  logout: () => void
+  /** Ends the session on the server. Resolves to why it could not, or null. */
+  logout: () => Promise<string | null>
 }
 
 // ---------------------------------------------------------------------------
@@ -56,7 +59,7 @@ api.interceptors.request.use(async (config) => {
   // before the AuthProvider's, so without this the page's first requests go
   // out bare, 401, and are sent again after the refresh: twice the traffic
   // and a console full of errors on every load.
-  await restoreSession()
+  if (!PUBLIC_PAGES.has(window.location.pathname)) await restoreSession()
   if (accessToken) {
     config.headers = config.headers ?? {}
     config.headers["Authorization"] = `Bearer ${accessToken}`
@@ -96,6 +99,17 @@ function refreshAccessToken(): Promise<string | null> {
 
 let onAuthFail: () => void = () => {}
 
+// Told when the session ends, by sign-out or by the server refusing it, so
+// that whatever holds a connection on its behalf can drop it.
+const sessionEndListeners = new Set<() => void>()
+export function onSessionEnd(listener: () => void): void {
+  sessionEndListeners.add(listener)
+}
+function endSession() {
+  accessToken = null
+  sessionEndListeners.forEach((listener) => listener())
+}
+
 api.interceptors.response.use(
   (r) => r,
   async (error) => {
@@ -122,23 +136,28 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
+  const isPublicPage = PUBLIC_PAGES.has(usePathname())
   const [user, setUser] = useState<AuthUser | null>(null)
 
   useEffect(() => {
     onAuthFail = () => {
-      accessToken = null
+      endSession()
       setUser(null)
       if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
         router.push("/login")
       }
     }
+  }, [router])
+
+  useEffect(() => {
+    if (isPublicPage) return
     // Bootstrap: the access token is in memory only, so on every load we try to
     // mint one from the refresh cookie. Failure just means "not logged in".
     // Shared with the request interceptor, so the load refreshes once.
     void restoreSession().then(() => {
       if (accessToken) setUser(decodeJwt(accessToken))
     })
-  }, [router])
+  }, [isPublicPage])
 
   const login = useCallback(
     (newToken: string) => {
@@ -150,14 +169,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   )
 
   const logout = useCallback(async () => {
+    // A refresh in flight would hand this browser a new cookie after the
+    // server had cleared the old one.
+    if (refreshPromise) await refreshPromise
     try {
-      await axios.post("/auth/logout", {}, { withCredentials: true })
+      await axios.post("/auth/logout", {}, {
+        withCredentials: true,
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      })
     } catch {
-      /* best-effort */
+      // The session is still live on the server and its cookie is still here:
+      // showing the login page would only look signed out.
+      return "Couldn’t sign you out: the server did not confirm it. You are still signed in. Try again."
     }
-    accessToken = null
+    endSession()
     setUser(null)
     router.push("/login")
+    return null
   }, [router])
 
   const value = useMemo<AuthContextValue>(() => ({ user, login, logout }), [user, login, logout])
