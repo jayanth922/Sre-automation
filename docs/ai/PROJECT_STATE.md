@@ -54,9 +54,9 @@ Rule: batch fixes, verify offline, then spend.
 - **Owner decisions, 2026-12-22**: memory horizon 1800 s; no forgot-password.
 - **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22): a 429 made
   an existing runbook look missing.
-- **Preflight at $0, 2026-12-22** on `7b782ac`: all eight scenarios pass and
+- **Preflight at $0, 2026-12-22** on `1b537a6`: all eight scenarios pass and
   the edge servers use and reach the saved Prometheus/Loki URLs. Checkout
-  traffic was 2.05/s; the leak needs 2.
+  traffic was 2.24/s; the leak needs 2. Rehearsal: nothing failed.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
@@ -64,7 +64,7 @@ Rule: batch fixes, verify offline, then spend.
   INCOMPLETE there (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `7b782ac` (boot restores
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `1b537a6` (boot restores
   it). Meridian saves `github_repo` only, so
   `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
   placeholder, so no real PR can be raised.
@@ -108,8 +108,6 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-1. Deploy the CI release containing `paid-run-prep`.
-2. Rerun the preflight and rehearsal at $0. Low traffic fails the preflight
-   safely, before any spend.
+Every fix is deployed and rehearsed at $0. Get the owner's approval.
 Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
 leak, cap $15).
