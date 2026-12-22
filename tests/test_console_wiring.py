@@ -623,6 +623,18 @@ def test_why_panel_reads_the_approval_binding_from_its_route():
     assert '"/{incident_id}/approvals"' in route
 
 
+def test_why_panel_names_where_the_run_figures_come_from():
+    """The recorders are in memory; after a restart /agent-metrics serves the
+    summary the run saved on its job row, and the panel says which it shows."""
+    panel = _WHY_PANEL.read_text()
+    assert "evidenceWhy(metrics, metricsError)" in panel
+    assert ">Figures from<" in panel
+    route = (_ROOT / "src" / "sre_agent" / "api" / "v1" / "mission_control.py").read_text()
+    metrics_route = route.split('"/{incident_id}/agent-metrics"', 1)[1].split("@router.", 1)[0]
+    assert "await _saved_run_evidence(db, owned_incident)" in metrics_route
+    assert '"evidence_source": evidence_source' in metrics_route
+
+
 def test_jobs_page_opens_the_job_named_in_the_url():
     src = _JOBS_PAGE.read_text()
     assert 'new URLSearchParams(window.location.search).get("job")' in src

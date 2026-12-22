@@ -137,6 +137,23 @@ export interface SpendLedger {
   basis?: string
 }
 
+/** Where /agent-metrics took the run's cost and trace summary from. */
+export interface EvidenceSource {
+  /** `live_recorder`: this API process's in-memory recorders. `job_record`:
+   * the summary the run saved on its job row. `none`: neither holds one. */
+  kind?: string
+  root_trace_id?: string
+  job_id?: string
+  job_status?: string
+  /** `result` (finished, or paused for approval) or `last_error` (failed). */
+  column?: string
+  created_at?: string | null
+  completed_at?: string | null
+  accounting_scope?: string | null
+  resumed_after_approval?: boolean
+  newer_jobs_without_record?: number
+}
+
 export interface AgentMetrics {
   nodes: Record<string, { runs: number; errors: number; total_ms: number; avg_ms: number }>
   total_runs: number
@@ -144,6 +161,9 @@ export interface AgentMetrics {
   total_ms: number
   model_accounting?: ModelAccounting
   trace_completeness?: TraceCompleteness
+  evidence_source?: EvidenceSource
+  /** The half after approval, when a restart split the run's accounting there. */
+  after_approval?: { model_accounting?: ModelAccounting | null; trace_completeness?: TraceCompleteness | null }
   spend_ledger?: SpendLedger
 }
 
@@ -884,6 +904,56 @@ export function manifestWhy(
   }
 }
 
+export interface EvidenceWhy {
+  source: Field<string>
+  notes: { text: string; tone: "ok" | "warn" }[]
+}
+
+/** Where the run's cost and trace figures come from, in plain words. */
+export function evidenceWhy(metrics: AgentMetrics | null, metricsError: string | null): EvidenceWhy {
+  if (metricsError || !metrics) {
+    return { source: { missing: metricsError ? `Could not read /agent-metrics: ${metricsError}` : "Loading /agent-metrics." }, notes: [] }
+  }
+  const ev = metrics.evidence_source
+  const kind = text(ev?.kind)
+  if (!ev || !kind) return { source: { missing: "/agent-metrics did not say where these figures come from." }, notes: [] }
+  if (kind === "none") return { source: { missing: NOT_HERE }, notes: [] }
+  if (kind === "live_recorder") {
+    return {
+      source: { value: "live: this API process's recorders" },
+      notes: [{ text: "They hold the run from its first step until the API restarts.", tone: "ok" }],
+    }
+  }
+  if (kind !== "job_record") return { source: { value: kind }, notes: [] }
+  const id = text(ev.job_id).slice(0, 8) || "an unnamed job"
+  const time = ev.completed_at ? `completed ${fmtTime(ev.completed_at)}` : ev.created_at ? `created ${fmtTime(ev.created_at)}` : ""
+  const how = ev.column === "last_error" ? "when the run failed" : `(${text(ev.job_status) || "status not given"})`
+  const notes: EvidenceWhy["notes"] = [
+    {
+      text:
+        "This API process holds no live trace of the run: it has restarted since, or the run was on another " +
+        "replica. These are the summaries the run saved on its job when it ended or paused for approval.",
+      tone: "ok",
+    },
+  ]
+  const newer = num(ev.newer_jobs_without_record) ? ev.newer_jobs_without_record : 0
+  if (newer > 0) {
+    notes.push({
+      text: `${newer} newer job${newer === 1 ? "" : "s"} of this incident saved no summary: still running, or stopped before saving.`,
+      tone: "warn",
+    })
+  }
+  if (ev.accounting_scope === "split_at_approval") {
+    notes.push({
+      text: "A restart between the plan and its approval split the accounting in two; the figures below add both halves.",
+      tone: "warn",
+    })
+  } else if (ev.resumed_after_approval) {
+    notes.push({ text: "Includes the part of the run the approval resumed.", tone: "ok" })
+  }
+  return { source: { value: `saved on job ${id} ${how}${time ? `, ${time}` : ""}` }, notes }
+}
+
 export interface CostWhy {
   calls: Field<string>
   traceCost: Field<string>
@@ -893,8 +963,50 @@ export interface CostWhy {
 }
 
 const NOT_HERE =
-  "This API process recorded no model calls for the run. The recorders are in memory, so a run from " +
-  "before the API last restarted, or on another replica, does not show here."
+  "No run of this incident saved a summary, and this API process holds no live record of one. A run " +
+  "still going on another replica, or one that stopped before saving, does not show here."
+
+/** Why there is no figure when the accounting holds no model calls. */
+function noCalls(metrics: AgentMetrics): string {
+  const kind = metrics.evidence_source?.kind
+  if (kind === "job_record") return "The summary the run saved holds no model calls."
+  if (kind === "live_recorder") return "This API process has recorded no model calls for the run yet."
+  return NOT_HERE
+}
+
+interface Half {
+  calls: number
+  cost: number | null
+  bound?: string
+  unfinished: number
+  sources: string[]
+  tokens: Tokens | null
+  reasons: string
+}
+
+// Trace cost is published only on complete accounting; the root-scoped figure
+// is in trace_completeness when the root trace exists, else in
+// model_accounting (incident-scoped).
+function half(ma: ModelAccounting, tc: TraceCompleteness): Half {
+  return {
+    calls: num(ma.calls) ? ma.calls : 0,
+    cost: num(tc.cost_usd) ? tc.cost_usd : num(ma.cost_usd) ? ma.cost_usd : null,
+    bound: tc.cost_bound ?? ma.cost_bound,
+    unfinished: num(tc.unfinished_model_calls) ? tc.unfinished_model_calls : num(ma.unfinished_calls) ? ma.unfinished_calls : 0,
+    sources: (tc.cost_sources?.length ? tc.cost_sources : ma.cost_sources) ?? [],
+    tokens: tc.tokens ?? ma.tokens ?? null,
+    reasons: (ma.completeness_reasons ?? []).join(", "),
+  }
+}
+
+function tokenText(t: Tokens): string {
+  const extra = [
+    num(t.input) ? `${fmtInt(t.input)} in` : "",
+    num(t.output) ? `${fmtInt(t.output)} out` : "",
+    num(t.cache_read) && t.cache_read > 0 ? `${fmtInt(t.cache_read)} cache read` : "",
+  ].filter(Boolean)
+  return `${fmtInt(t.total ?? 0)}${extra.length ? ` (${extra.join(", ")})` : ""}`
+}
 
 export function costWhy(metrics: AgentMetrics | null, metricsError: string | null): CostWhy {
   if (metricsError || !metrics) {
@@ -902,37 +1014,52 @@ export function costWhy(metrics: AgentMetrics | null, metricsError: string | nul
     return { calls: { missing: why }, traceCost: { missing: why }, ledger: { missing: why }, tokens: { missing: why }, fallbacks: [] }
   }
   const ma = metrics.model_accounting ?? {}
-  const tc = metrics.trace_completeness ?? {}
-  const calls = num(ma.calls) ? ma.calls : 0
-  const accountingReasons = (ma.completeness_reasons ?? []).join(", ")
-  const incomplete = calls === 0
-    ? NOT_HERE
-    : `Not known: model accounting is incomplete${accountingReasons ? ` (${accountingReasons})` : ""}.`
+  const before = half(ma, metrics.trace_completeness ?? {})
+  const split = metrics.after_approval
+  const after = split ? half(split.model_accounting ?? {}, split.trace_completeness ?? {}) : null
+  const calls = before.calls + (after?.calls ?? 0)
+  const incompleteText = (h: Half) =>
+    `model accounting is incomplete${h.reasons ? ` (${h.reasons})` : ""}`
+  const incomplete = calls === 0 ? noCalls(metrics) : `Not known: ${incompleteText(before)}.`
 
-  // Trace cost is published only on complete accounting; the root-scoped
-  // figure is in trace_completeness when the root trace exists, else in
-  // model_accounting (incident-scoped).
-  const cost = num(tc.cost_usd) ? tc.cost_usd : num(ma.cost_usd) ? ma.cost_usd : null
-  const bound = tc.cost_bound ?? ma.cost_bound
-  const unfinished = num(tc.unfinished_model_calls) ? tc.unfinished_model_calls : num(ma.unfinished_calls) ? ma.unfinished_calls : 0
-  const sources = (tc.cost_sources?.length ? tc.cost_sources : ma.cost_sources) ?? []
   let traceCost: Field<string> = { missing: incomplete }
-  if (cost !== null) {
-    const parts = [fmtUsd(cost)]
-    parts.push(bound === "lower_bound" ? `a floor: ${unfinished} call(s) were cut off in flight` : "exact")
-    if (sources.length) parts.push(`priced by ${sources.join(", ")}`)
+  if (after) {
+    if (before.cost !== null && after.cost !== null) {
+      const floor = before.bound === "lower_bound" || after.bound === "lower_bound"
+      const cut = before.unfinished + after.unfinished
+      traceCost = {
+        value: [
+          fmtUsd(before.cost + after.cost),
+          floor ? `a floor: ${cut} call(s) were cut off in flight` : "exact",
+          `split at approval: ${fmtUsd(before.cost)} before + ${fmtUsd(after.cost)} after`,
+        ].join(" · "),
+      }
+    } else {
+      const side = (h: Half) => (h.cost !== null ? fmtUsd(h.cost) : `not known, ${incompleteText(h)}`)
+      traceCost = {
+        missing: `Not known in full: split at approval, before ${side(before)}; after ${side(after)}.`,
+      }
+    }
+  } else if (before.cost !== null) {
+    const parts = [fmtUsd(before.cost)]
+    parts.push(before.bound === "lower_bound" ? `a floor: ${before.unfinished} call(s) were cut off in flight` : "exact")
+    if (before.sources.length) parts.push(`priced by ${before.sources.join(", ")}`)
     traceCost = { value: parts.join(" · ") }
   }
 
-  const t = tc.tokens ?? ma.tokens
   let tokens: Field<string> = { missing: incomplete }
-  if (t && num(t.total)) {
-    const extra = [
-      num(t.input) ? `${fmtInt(t.input)} in` : "",
-      num(t.output) ? `${fmtInt(t.output)} out` : "",
-      num(t.cache_read) && t.cache_read > 0 ? `${fmtInt(t.cache_read)} cache read` : "",
-    ].filter(Boolean)
-    tokens = { value: `${fmtInt(t.total)}${extra.length ? ` (${extra.join(", ")})` : ""}` }
+  const bt = before.tokens
+  if (after) {
+    const at = after.tokens
+    if (bt && num(bt.total) && at && num(at.total)) {
+      tokens = {
+        value: `${fmtInt(bt.total + at.total)} (split at approval: ${fmtInt(bt.total)} before + ${fmtInt(at.total)} after)`,
+      }
+    } else if (calls > 0) {
+      tokens = { missing: "Not known in full: one half of the run split at approval has no complete token count." }
+    }
+  } else if (bt && num(bt.total)) {
+    tokens = { value: tokenText(bt) }
   }
 
   const sl = metrics.spend_ledger
@@ -946,11 +1073,13 @@ export function costWhy(metrics: AgentMetrics | null, metricsError: string | nul
   }
 
   return {
-    calls: calls > 0 ? { value: String(calls) } : { missing: NOT_HERE },
+    calls: calls > 0
+      ? { value: after ? `${calls} (${before.calls} before approval + ${after.calls} after)` : String(calls) }
+      : { missing: noCalls(metrics) },
     traceCost,
     ledger,
     tokens,
-    fallbacks: (ma.fallbacks ?? []).map(
+    fallbacks: [...(ma.fallbacks ?? []), ...(split?.model_accounting?.fallbacks ?? [])].map(
       (f) => `${f.from ?? "?"} → ${[f.to_provider, f.to_model].filter(Boolean).join("/") || "?"}`,
     ),
   }
@@ -964,7 +1093,7 @@ export interface ReasonLine {
 /** Plain words for a trace-completeness reason code; unknown codes pass through. */
 export function describeReason(code: string): string {
   if (code === "root_trace_not_recorded") {
-    return "This API process holds no trace of the run. The recorders are in memory, so a run from before the API last restarted, or on another replica, does not show here."
+    return "No run of this incident saved a trace summary, and this API process holds no live trace of one. A run still going on another replica, or one that stopped before saving, does not show here."
   }
   if (code === "root_span_missing") return "The run's root span was never started."
   if (code === "root_span_not_finalized") return "The run is still going, or stopped without closing its trace."

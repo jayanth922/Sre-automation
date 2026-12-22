@@ -845,6 +845,89 @@ async def get_incident_status(
         return {"status": "NOT_STARTED", "error": str(e)}
 
 
+# How many of an incident's newest jobs to search for a saved run summary.
+SAVED_EVIDENCE_JOBS = 20
+
+
+def _summary_or_none(value: Any) -> Optional[Dict[str, Any]]:
+    return value if isinstance(value, dict) else None
+
+
+def saved_run_evidence(job: Any) -> Optional[Dict[str, Any]]:
+    """The cost and trace summary a run saved on its job row, or None.
+
+    A run that finishes, or pauses for approval, writes both into ``result``
+    (``agent_runtime``; ``approval_flow.fold_resumed_run`` folds the resumed
+    half in). One that fails writes them into ``last_error``. They were
+    summarized while the process that ran the graph still held every record,
+    so they outlive the restart that empties the in-memory recorders.
+    """
+    for column in ("result", "last_error"):
+        raw = getattr(job, column, None)
+        if not raw:
+            continue
+        try:
+            body = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        accounting = _summary_or_none(body.get("model_accounting"))
+        trace = _summary_or_none(body.get("trace_completeness"))
+        if accounting is None and trace is None:
+            continue
+        created = getattr(job, "created_at", None)
+        completed = getattr(job, "completed_at", None)
+        status_value = getattr(job, "status", None)
+        evidence: Dict[str, Any] = {
+            "model_accounting": accounting,
+            "trace_completeness": trace,
+            "source": {
+                "kind": "job_record",
+                "job_id": str(job.id),
+                "job_status": str(getattr(status_value, "value", status_value)),
+                "column": column,
+                "created_at": created.isoformat() if created else None,
+                "completed_at": completed.isoformat() if completed else None,
+                "accounting_scope": body.get("accounting_scope"),
+                "resumed_after_approval": isinstance(
+                    body.get("resumed_after_approval"), dict
+                ),
+            },
+        }
+        after_accounting = _summary_or_none(body.get("model_accounting_after_approval"))
+        after_trace = _summary_or_none(body.get("trace_completeness_after_approval"))
+        if after_accounting is not None or after_trace is not None:
+            evidence["after_approval"] = {
+                "model_accounting": after_accounting,
+                "trace_completeness": after_trace,
+            }
+        return evidence
+    return None
+
+
+async def _saved_run_evidence(
+    db: AsyncSession, incident: models.Incident
+) -> Optional[Dict[str, Any]]:
+    """The newest saved run summary among the incident's newest jobs, with how
+    many newer jobs saved none (a run still going, or one that died first)."""
+    rows = await db.execute(
+        select(models.Job)
+        .where(
+            models.Job.incident_id == incident.id,
+            models.Job.cluster_id == incident.cluster_id,
+        )
+        .order_by(desc(models.Job.created_at), desc(models.Job.id))
+        .limit(SAVED_EVIDENCE_JOBS)
+    )
+    for newer, job in enumerate(rows.scalars().all()):
+        evidence = saved_run_evidence(job)
+        if evidence is not None:
+            evidence["source"]["newer_jobs_without_record"] = newer
+            return evidence
+    return None
+
+
 @router.get("/{incident_id}/agent-metrics")
 async def get_incident_agent_metrics(
     incident_id: str,
@@ -852,7 +935,14 @@ async def get_incident_agent_metrics(
     db: AsyncSession = Depends(database.get_db),
     owned_incident: models.Incident = Depends(get_owned_incident),
 ):
-    """Per-incident node telemetry plus fail-closed root-run evidence."""
+    """Per-incident node telemetry plus fail-closed root-run evidence.
+
+    The run's cost, tokens and trace completeness come from this process's
+    recorders while they hold the incident's root trace. They are in memory,
+    so after a restart, or for a run on another replica, they come from the
+    summary the run saved on its job row instead; ``evidence_source`` says
+    which, and ``kind: "none"`` that neither holds anything.
+    """
     from sre_agent.model_accounting import get_model_accounting_recorder
     from sre_agent.observability import get_recorder
     from sre_agent.trace_evidence import get_run_trace_recorder
@@ -869,6 +959,8 @@ async def get_incident_agent_metrics(
         "cost_usd": None,
         "tokens": None,
     }
+    evidence_source: Dict[str, Any] = {"kind": "none"}
+    after_approval: Optional[Dict[str, Any]] = None
     if root_trace_ids:
         root_trace_id = str(root_trace_ids[-1])
         model_accounting = accounting_recorder.summary(
@@ -878,13 +970,27 @@ async def get_incident_agent_metrics(
             root_trace_id=root_trace_id,
             model_accounting=model_accounting,
         )
+        evidence_source = {"kind": "live_recorder", "root_trace_id": root_trace_id}
+    else:
+        saved = await _saved_run_evidence(db, owned_incident)
+        if saved is not None:
+            if saved["model_accounting"] is not None:
+                model_accounting = saved["model_accounting"]
+            if saved["trace_completeness"] is not None:
+                trace_completeness = saved["trace_completeness"]
+            evidence_source = saved["source"]
+            after_approval = saved.get("after_approval")
 
-    return {
+    response = {
         **get_recorder().summary(incident_id),
         "model_accounting": model_accounting,
         "trace_completeness": trace_completeness,
+        "evidence_source": evidence_source,
         "spend_ledger": await _incident_spend_ledger(incident_id),
     }
+    if after_approval is not None:
+        response["after_approval"] = after_approval
+    return response
 
 
 async def _incident_spend_ledger(incident_id: str) -> dict:
