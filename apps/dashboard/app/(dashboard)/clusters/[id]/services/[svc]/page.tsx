@@ -23,6 +23,7 @@ import {
   incidentService,
   round,
   serviceBudgetView,
+  windowText,
 } from "@/lib/console"
 
 const RANGES: [number, string, string][] = [
@@ -180,7 +181,7 @@ export default function ServiceDetailPage() {
   const marked = related.filter((i) => spans.some((s) => s.id === i.id))
   const cover = rules && watching(rules, name)
   const budget = budgets?.target_percent != null ? budgets.services.find((b) => b.name === name) : undefined
-  const left = budget && serviceBudgetView(budget, budgets?.target_percent ?? 100, budgets?.window_days ?? 30)
+  const left = budget && serviceBudgetView(budget, budgets?.target_percent ?? 100, budgets?.window_days ?? 1)
   const tone = (v: number | null, l: { warn: number; crit: number }) =>
     v === null ? undefined : v >= l.crit ? ("alert" as const) : v >= l.warn ? ("warn" as const) : undefined
   const time = (i: number) =>
@@ -289,7 +290,7 @@ export default function ServiceDetailPage() {
 
           {left && budgets && (
             <>
-              <SectionTitle title="Error budget" meta={`${budgets.target_percent}% of requests should succeed over ${budgets.window_days} days`} />
+              <SectionTitle title="Error budget" meta={`${budgets.target_percent}% of requests should succeed over ${windowText(budgets.window_days)}`} />
               <div className="sx-bud wide">
                 <BudgetRow name="Left to spend" remaining={left.remaining} tone={left.tone} left={left.left} why={left.why} />
               </div>

@@ -166,8 +166,12 @@ const spanOf = (hours: number) => {
   return `${n} ${hours >= 48 ? "day" : "hour"}${n === 1 ? "" : "s"}`
 }
 
+/** The budget's window as it follows "over". */
+export const windowText = (days: number) => (days === 1 ? "the last 24 hours" : `${days} days`)
+
 /** One service's budget in words. No reading never reads as a full budget, and
- *  under half a window of readings is no verdict: one bad hour would decide it. */
+ *  under an hour of readings is no verdict. A demo cluster is off between
+ *  sessions, with no requests to miss, so gaps alone do not void a budget. */
 export function serviceBudgetView(s: ServiceBudgets["services"][number], targetPercent: number, windowDays: number) {
   if (s.consumed_percent === null || s.failed_percent === null) {
     return { remaining: null, tone: "unknown" as const, left: "No reading", why: "No requests were measured" }
@@ -184,7 +188,7 @@ export function serviceBudgetView(s: ServiceBudgets["services"][number], targetP
   const held = s.measured_hours / (windowDays * 24)
   const over = held < 0.98 ? ` in the ${spanOf(s.measured_hours)} on record` : ""
   const why = `${Number(s.failed_percent.toFixed(2))}% of requests failed${over}, ${allowed}% allowed. ${now}`
-  if (held < 0.5) return { remaining: null, tone: "unknown" as const, left: "Too little history", why }
+  if (s.measured_hours < 1) return { remaining: null, tone: "unknown" as const, left: "Too little history", why }
   return {
     remaining,
     tone,
@@ -197,9 +201,10 @@ export function serviceBudgetView(s: ServiceBudgets["services"][number], targetP
 export function budgetHistory(b: ServiceBudgets): string | null {
   const hours = Math.max(0, ...b.services.map((s) => s.measured_hours))
   if (hours >= b.window_days * 24 * 0.98) return null
-  return `Prometheus holds only ${spanOf(hours)} of readings for these ${b.window_days} days, so ${
-    hours < b.window_days * 12 ? "it is too early to say how much budget is left" : "older failures are not counted"
-  }.`
+  const span = b.window_days === 1 ? "the last 24 hours" : `the last ${b.window_days} days`
+  return hours < 1
+    ? `Prometheus has under an hour of readings for ${span}, so it is too early to say how much budget is left.`
+    : `Prometheus has ${spanOf(hours)} of readings for ${span}, and the budgets cover only those.`
 }
 
 export interface MetricsSnapshot {

@@ -37,18 +37,18 @@ def _vector(**values):
 def _answers():
     cfg = mp.resolve(json.dumps(mp.EXAMPLES), "shop")
     return {
-        mp.q_service_requests(cfg, "30d"): _vector(cart="1000", checkout="1000", idle="0"),
-        mp.q_service_requests(cfg, "30d", errors_only=True): _vector(checkout="65"),
+        mp.q_service_requests(cfg, "1d"): _vector(cart="1000", checkout="1000", idle="0"),
+        mp.q_service_requests(cfg, "1d", errors_only=True): _vector(checkout="65"),
         mp.q_service_requests(cfg, "1h"): _vector(cart="100", checkout="100"),
         mp.q_service_requests(cfg, "1h", errors_only=True): _vector(checkout="2"),
-        f"count_over_time(({mp.q_service_total(cfg)})[30d:5m])": _vector(cart="324", checkout="324"),
+        f"count_over_time(({mp.q_service_total(cfg)})[1d:5m])": _vector(cart="324", checkout="324"),
     }
 
 
 def test_a_budget_is_failures_against_the_target_the_agent_uses(monkeypatch):
     answers = _answers()
     body = _budgets(monkeypatch, lambda query: answers[query])
-    assert (body["target_percent"], body["window_days"]) == (99.0, 30)
+    assert (body["target_percent"], body["window_days"]) == (99.0, 1)
     cart, checkout, idle = body["services"]
     # Requests with no error series is a real zero.
     assert (cart["consumed_percent"], cart["burn_rate_1h"], cart["measured_hours"]) == (0.0, 0.0, 27.0)
@@ -61,7 +61,7 @@ def test_a_budget_is_failures_against_the_target_the_agent_uses(monkeypatch):
 def test_a_failed_error_count_is_never_a_full_budget(monkeypatch):
     cfg = mp.resolve(json.dumps(mp.EXAMPLES), "shop")
     answers = _answers()
-    answers[mp.q_service_requests(cfg, "30d", errors_only=True)] = httpx.Response(503, text="overloaded")
+    answers[mp.q_service_requests(cfg, "1d", errors_only=True)] = httpx.Response(503, text="overloaded")
     with pytest.raises(HTTPException) as refused:
         _budgets(monkeypatch, lambda query: answers[query])
     assert refused.value.status_code == 502

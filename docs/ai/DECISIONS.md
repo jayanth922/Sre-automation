@@ -3264,13 +3264,19 @@ counts what was stripped. A new tool shape passes through until it is added.
 
 **Rejected.** Summarising with a model: it costs a call and can invent.
 
-## A 30-day budget is not judged on a few hours of readings (2026-12-22)
+## Error budgets cover the last 24 hours (2026-12-22)
 
-**Decision.** With under half the window recorded, a budget reads "Too little
-history" and shows the failure rate with the hours it covers. Severity is not
-affected; it uses recent burn rate.
+**Decision.** The dashboard's service budgets use a 1-day window, and a new own
+SLO defaults to one. A budget says how many hours it
+rests on and needs at least one. Severity is unchanged.
 
-**Reason.** 29 hours of readings made three services look "All spent".
+**Reason.** Sentinel is demoed in short sessions, so Prometheus never holds 30
+days. The shop is off between sessions, so those hours have no requests to miss.
+
+**Consequences.** An outage leaves the budget after a day, and about 14 minutes
+of total failure spends it at a 99% target.
+
+**Rejected.** A persistent Prometheus volume with 30-day retention.
 
 ## Advice is kept, and rests on what the record says (2026-12-22)
 

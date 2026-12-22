@@ -30,6 +30,7 @@ import {
   fmtDateTimeUTC,
   round,
   timeAgo,
+  windowText,
 } from "@/lib/console"
 
 interface BudgetRow extends BudgetView {
@@ -235,7 +236,7 @@ export default function OverviewPage() {
 
           <SectionTitle
             title="Error budgets"
-            meta={svcBudgets?.target_percent != null ? `${svcBudgets.target_percent}% of requests must succeed over ${svcBudgets.window_days} days` : undefined}
+            meta={svcBudgets?.target_percent != null ? `${svcBudgets.target_percent}% of requests must succeed over ${windowText(svcBudgets.window_days)}` : undefined}
             action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>}
           />
           {failNote(failed.budgets, svcBudgets !== null)}
@@ -250,7 +251,7 @@ export default function OverviewPage() {
                   remaining={b.remaining}
                   tone={b.tone}
                   left={b.remaining === null ? "No reading" : `${b.remaining}% left`}
-                  why={`Your SLO: ${b.slo.target}% over ${b.slo.window_days} days`}
+                  why={`Your SLO: ${b.slo.target}% over ${windowText(b.slo.window_days)}`}
                 />
               ))}
             </div>

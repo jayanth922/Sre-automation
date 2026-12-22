@@ -8,9 +8,9 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
 import { ServiceBudgetList } from "@/components/console/Budgets"
-import { type SLO, type SLOStatus, type BudgetView, type ServiceBudgets, apiErrorDetail, budgetView, burnText, round } from "@/lib/console"
+import { type SLO, type SLOStatus, type BudgetView, type ServiceBudgets, apiErrorDetail, budgetView, burnText, round, windowText } from "@/lib/console"
 
-const emptyForm = { name: "", sli_metric: "", target: "99.9", window_days: "30" }
+const emptyForm = { name: "", sli_metric: "", target: "99.9", window_days: "1" }
 
 interface Row extends BudgetView {
   slo: SLO
@@ -201,7 +201,7 @@ export default function SlosPage() {
           </div>
           <div style={{ flex: "1 1 140px" }}>
             <label className="sx-label" htmlFor="slo-window">Window, days</label>
-            <input id="slo-window" className="sx-input" inputMode="numeric" placeholder="30" value={form.window_days} onChange={(e) => setForm({ ...form, window_days: e.target.value })} />
+            <input id="slo-window" className="sx-input" inputMode="numeric" placeholder="1" value={form.window_days} onChange={(e) => setForm({ ...form, window_days: e.target.value })} />
           </div>
         </div>
         {createError && <div className="sx-help crit" role="alert">{createError}</div>}
@@ -229,7 +229,7 @@ export default function SlosPage() {
           </p>
           <SectionTitle
             title="Every service"
-            meta={budgets?.target_percent != null ? `${budgets.target_percent}% of requests must succeed over ${budgets.window_days} days` : undefined}
+            meta={budgets?.target_percent != null ? `${budgets.target_percent}% of requests must succeed over ${windowText(budgets.window_days)}` : undefined}
             action={<Link href={`/clusters/${id}/settings`} className="more">Change the target in Settings</Link>}
           />
           {budgetsErr ? (
@@ -258,7 +258,7 @@ export default function SlosPage() {
                     <div style={{ minWidth: 0 }}>
                       <b>{r.slo.name}</b>
                       <div className="m">
-                        {r.current === null ? "Not measured" : `Averaging ${round(r.current, 2)}%`} against a target of {r.slo.target}% over {r.slo.window_days} days
+                        {r.current === null ? "Not measured" : `Averaging ${round(r.current, 2)}%`} against a target of {r.slo.target}% over {windowText(r.slo.window_days)}
                       </div>
                       <div className="sx-track" style={{ marginTop: 12, maxWidth: 520 }}>
                         <span style={{ width: `${r.remaining ?? 0}%`, background: r.tone === "unknown" ? "var(--ink3)" : `var(--${r.tone})` }} />

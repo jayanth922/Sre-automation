@@ -373,9 +373,9 @@ async def get_cluster_services(
     return await fetch_service_health(cluster)
 
 
-# The period the severity thresholds are written for (14.4x empties a budget in
-# two days only if it is a 30-day one), so the dashboard and the agent agree.
-_BUDGET_DAYS = 30
+# One day, because demo sessions are too short for Prometheus to hold 30. The
+# agent's severity uses burn rate, which does not depend on this window.
+_BUDGET_DAYS = 1
 _BUDGET_STEP_MINUTES = 5
 
 
@@ -447,12 +447,12 @@ async def get_service_budgets(
 
     rows: List[Dict[str, Any]] = []
     for name in sorted(total):
-        month, hour = ratio(failed, total, name), ratio(hour_failed, hour_total, name)
+        window_ratio, hour = ratio(failed, total, name), ratio(hour_failed, hour_total, name)
         rows.append(
             {
                 "name": name,
-                "failed_percent": None if month is None else round(month * 100, 3),
-                "consumed_percent": None if month is None else round(month / allowed * 100, 1),
+                "failed_percent": None if window_ratio is None else round(window_ratio * 100, 3),
+                "consumed_percent": None if window_ratio is None else round(window_ratio / allowed * 100, 1),
                 "burn_rate_1h": None if hour is None else round(hour / allowed, 2),
                 "measured_hours": round(steps.get(name, 0.0) * _BUDGET_STEP_MINUTES / 60, 1),
             }
