@@ -36,9 +36,8 @@ Rule: batch fixes, verify offline, then spend.
 - New artifact fields need a round-trip test.
 
 ## Completed or verified work
-- PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
-  pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63–#72 merged: 19-page audit, "Why this happened" panel, Approval card.
+- PRs #62–#72 merged: Jira removed (Slack only), 19-page dashboard audit,
+  "Why this happened" panel, Approval card.
 - PR #74: the four known bugs fixed (DECISIONS.md, 2026-12-21): alert waits
   for the rule's `for:`; failed runs write `RB-AUTO-…-negative`; memory near
   its limit floors severity (`memory_saturation_query`);
@@ -51,11 +50,17 @@ Rule: batch fixes, verify offline, then spend.
 - Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
   every gradable criterion** (`3e216fc`, `docs/ai/AI_RESULTS.md`); the leak
   scenario is blocked (meridian-shop limit).
+- **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
+  2026-12-21): bench trials beside dashboard, metric-query, Slack and
+  second-tenant traffic. Rehearsed at $0 on the Codespace: nothing failed;
+  isolation is INCOMPLETE there because a halted platform sends no live events.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `1bf637a` (boot restores
-  it). Wake: `codespace_boot.sh` twice.
-  `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `c699e84` (boot restores
+  it); `metrics_config` re-sent. Meridian saves `github_repo` only, so
+  `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
+  placeholder, so no real PR can be raised. Preflight fails on a mismatch.
+  Wake: `codespace_boot.sh` twice.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
@@ -66,9 +71,6 @@ Rule: batch fixes, verify offline, then spend.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge failed all 12 real
   causal chains; it opens no gate.
-- Before the paid run: deploy a CI release ≥ PR #74 (migration), then
-  re-send `examples/meridian/deployment/metrics-config.json` as the Meridian
-  cluster's `metrics_config` (adds `memory_saturation_query`).
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
@@ -76,11 +78,10 @@ Rule: batch fixes, verify offline, then spend.
   `components/console/` (`WhyPanel.tsx`), `lib/{auth-context,console,why}`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
-- Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
+- Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3860 passed, 10 skipped (no Postgres), 3 xfailed. For the
-  Postgres tests, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
+- Full suite: 3883 passed, 3 xfailed with Postgres. For it, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -92,8 +93,7 @@ Rule: batch fixes, verify offline, then spend.
 - **Saved but still ignored** (fix needs protected files; owner to decide):
   `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools.
 - Writes use the deployment's target; a different saved one is refused
-  (`write_target.py`). Before the paid run, check the Meridian cluster's saved
-  API server and repo; if set, set `EXECUTOR_K8S_API_SERVER`/`GITHUB_REPO`.
+  (`write_target.py`).
 - **One paid run, at the end** (owner, 2026-12-21; DECISIONS.md): none
   before; price it and get approval. ≈$53.81 spent.
 - Refresh model prices by 2027-01-17.
@@ -103,6 +103,7 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Acceptance harness: bench scenarios end to end while dashboard, NL-query,
-Slack and approval requests run alongside, with the settings checks. Rehearse
-at $0 (dry run), then price the one paid run.
+The one paid acceptance run, once the owner approves the price (expected
+≈$11–12, cap $15): `reports/codespace-acceptance-20261221/paid_run.sh PAY`
+(gitignored, on the Mac). Then read every failed check, record the runs into
+the replay gate, and update `AI_RESULTS.md`.
