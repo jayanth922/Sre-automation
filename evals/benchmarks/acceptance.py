@@ -82,7 +82,7 @@ CLUSTER_PATHS = (
     "health", "incidents", "incidents/awaiting-approval", "audit", "jobs", "lock",
     "services", "connections", "metrics", "analytics", "runbooks", "slos",
 )
-INCIDENT_PATHS = ("status", "transcript", "logs", "approvals", "agent-metrics", "remediation-gates")
+INCIDENT_PATHS = ("status", "transcript", "logs", "approvals", "evidence", "agent-metrics", "remediation-gates")
 
 Inside = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 

@@ -220,6 +220,41 @@ def handed_off_only(
     )
 
 
+LearningOutcome = Literal["stored", "stored_negative", "not_stored", "failed"]
+
+
+def learning_outcome(
+    outcome: LearningOutcome, reason: str, reference: Any = None
+) -> dict[str, Any]:
+    """What became of one learned artifact, and why, for the act report.
+
+    `stored`: kept as a success to reuse. `stored_negative`: kept as what not
+    to repeat. `not_stored`: deliberately, or for want of somewhere to put it.
+    `failed`: a write was attempted and did not happen. Exceptions go in by
+    type name only; their text can carry a connection string.
+    """
+    return {
+        "outcome": outcome,
+        "reason": reason,
+        "reference": str(reference) if reference else None,
+    }
+
+
+def writes_frozen_outcome(arm: str) -> dict[str, Any]:
+    return learning_outcome(
+        "not_stored",
+        "learned-memory writes are switched off for this process "
+        f"(SENTINEL_ABLATION_ARM={arm})",
+    )
+
+
+def not_a_success_reason(eligibility: Any) -> str:
+    """Why a run may not become a successful exemplar, in its own reasons."""
+    reasons = "; ".join(str(r) for r in (_get(eligibility, "reasons") or []))
+    outcome = str(_get(eligibility, "outcome_class") or "unknown")
+    return f"the run was not a verified success ({outcome}{': ' + reasons if reasons else ''})"
+
+
 def assess_learning_eligibility(
     *,
     act_report: Any = None,

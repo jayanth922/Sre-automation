@@ -66,6 +66,10 @@ export interface ActReport {
   severity?: string
   policy_severity?: string | null
   severity_rationale?: string
+  /** One entry per severity input: {field, value, source, observed_at, unknown}. */
+  severity_evidence?: unknown
+  /** {skill, memory, runbook}, each {outcome, reason, reference}. */
+  learning_outcomes?: unknown
   plan_present?: boolean
   aggregate_decision?: string | null
   action_reports?: ActionReport[]
@@ -229,6 +233,8 @@ export interface GraphStatusLite {
 /** One incident timeline event, as far as the panel reads it. */
 export interface TimelineEventLite {
   event_type?: string | null
+  title?: string | null
+  created_at?: string | null
   payload?: unknown
 }
 
@@ -1162,4 +1168,361 @@ export function completenessWhy(metrics: AgentMetrics | null, metricsError: stri
     rootTraceId: text(tc.root_trace_id) || undefined,
     reasons,
   }
+}
+
+// ---------------------------------------------------------------------------
+// What severity was measured from
+// ---------------------------------------------------------------------------
+
+function record(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
+
+function records(v: unknown): Record<string, unknown>[] {
+  return Array.isArray(v) ? v.map(record).filter((r) => r !== null) : []
+}
+
+function strings(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(text).filter(Boolean) : []
+}
+
+const SEVERITY_FIELD: Record<string, string> = {
+  error_rate: "error rate (0 to 1)",
+  error_rate_slope: "error rate change per minute",
+  slo_breached: "SLO breached",
+  slo_burn_rate: "SLO burn rate",
+}
+
+export interface SeverityReading {
+  field: string
+  /** Missing when the input had no usable reading. */
+  value: Field<string>
+  source: string
+  observed: string
+}
+
+/** The readings the severity rules used, one per input. An input with no
+ * reading is listed as unknown: it is why a severity can be rounded up. */
+export function severityEvidenceWhy(report: ActReport | null | undefined): Field<SeverityReading[]> {
+  const raw = report?.severity_evidence
+  if (!Array.isArray(raw)) return { missing: "Not recorded in this act report." }
+  const rows = records(raw)
+  if (rows.length === 0) return { missing: "The act report lists no readings for its severity." }
+  return {
+    value: rows.map((r) => {
+      const name = text(r.field)
+      const v = r.value
+      let value: Field<string>
+      if (r.unknown === true) value = { missing: "Unknown: no usable reading was taken." }
+      else if (num(v)) value = { value: fmtNum(v) }
+      else if (typeof v === "boolean") value = { value: v ? "yes" : "no" }
+      else if (text(v)) value = { value: text(v) }
+      else value = { missing: "No value recorded." }
+      return {
+        field: SEVERITY_FIELD[name] ?? (name.replace(/_/g, " ") || "unnamed reading"),
+        value,
+        source: text(r.source) || "source not recorded",
+        observed: fmtTime(text(r.observed_at)) || "time not recorded",
+      }
+    }),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hypotheses, in the order the model ranked them
+// ---------------------------------------------------------------------------
+
+export interface RankedHypothesis {
+  rank: number
+  hypothesis: string
+  confidence: Field<string>
+  service?: string
+  faultMode?: string
+  /** Why it was chosen (first) or ranked lower (the rest). */
+  why: Field<string>
+}
+
+export interface Reflection {
+  key: string
+  /** `reflection 2 of 3`, over every run of this incident. */
+  label: string
+  at: string
+  ranking: Field<RankedHypothesis[]>
+  evidence: { claim: string; source: string }[]
+  unknowns: { text: string; decisive: boolean }[]
+  notes: { text: string; tone: "sub" | "warn" }[]
+}
+
+function confidenceField(v: unknown): Field<string> {
+  return num(v) ? { value: fmtNum(v) } : { missing: "not given" }
+}
+
+function reflectionFrom(p: Record<string, unknown>): Pick<Reflection, "ranking" | "evidence" | "unknowns" | "notes"> {
+  const none = { evidence: [], unknowns: [], notes: [] }
+  if (p.status === "failed") {
+    const why = text(p.error_type)
+    return {
+      ...none,
+      ranking: { missing: `The reflection step failed${why ? ` (${why})` : ""}, so no hypothesis was formed.` },
+    }
+  }
+  if (p.status === "no_findings") {
+    return { ...none, ranking: { missing: "No specialist had reported a finding, so there was nothing to rank." } }
+  }
+  const rows = records(p.ranking).filter((r) => text(r.hypothesis))
+  if (rows.length === 0) return { ...none, ranking: { missing: "This reflection's ranking could not be read." } }
+  const decisive = new Set(strings(p.decisive_unknowns))
+  const notes: Reflection["notes"] = []
+  if (p.alternatives_reported === false) {
+    notes.push({
+      text: "The model returned no readable list of alternatives, so whether it weighed any is not known.",
+      tone: "warn",
+    })
+  } else if (rows.length === 1) {
+    notes.push({ text: "The model reported weighing no alternative.", tone: "sub" })
+  }
+  if (p.output_cut_off === true) {
+    notes.push({ text: "The model's answer was cut off at its length limit, so parts may be missing.", tone: "warn" })
+  }
+  const again = strings(p.reinvestigating)
+  if (again.length > 0) {
+    notes.push({ text: `Not settled: sent back for more evidence to ${again.join(", ")}.`, tone: "sub" })
+  }
+  return {
+    ranking: {
+      value: rows.map((r, i) => {
+        const why = text(i === 0 ? r.reasoning : r.why_ranked_lower)
+        return {
+          rank: num(r.rank) ? r.rank : i + 1,
+          hypothesis: text(r.hypothesis),
+          confidence: confidenceField(r.confidence),
+          service: text(r.affected_service) || undefined,
+          faultMode: text(r.fault_mode) || undefined,
+          why: why ? { value: why } : { missing: "The model gave no reason." },
+        }
+      }),
+    },
+    evidence: records(p.evidence).map((e) => ({
+      claim: text(e.claim) || "claim not recorded",
+      source: [text(e.source), text(e.reference)].filter(Boolean).join(": ") || "source not recorded",
+    })),
+    // The decisive ones are named separately and are not always repeated in `unknowns`.
+    unknowns: [...new Set([...decisive, ...strings(p.unknowns)])].map((t) => ({ text: t, decisive: decisive.has(t) })),
+    notes,
+  }
+}
+
+/**
+ * Every reflection on this incident, oldest first. Runs from before rankings
+ * were stored kept only the final hypothesis, on their summary event; that is
+ * shown as what it is, without inventing the ranking around it.
+ */
+export function hypothesesWhy(events: readonly TimelineEventLite[]): Field<Reflection[]> {
+  const found = events.filter((e) => e.event_type === "hypotheses")
+  if (found.length > 0) {
+    return {
+      value: found.map((e, i) => ({
+        key: `reflection-${i}`,
+        label: `reflection ${i + 1} of ${found.length}`,
+        at: fmtTime(e.created_at) || "time not recorded",
+        ...reflectionFrom(record(e.payload) ?? {}),
+      })),
+    }
+  }
+  for (let i = events.length - 1; i >= 0; i--) {
+    const p = events[i].event_type === "summary" ? record(events[i].payload) : null
+    if (!p || !text(p.hypothesis)) continue
+    return {
+      value: [
+        {
+          key: "summary",
+          label: "final hypothesis only",
+          at: fmtTime(events[i].created_at) || "time not recorded",
+          ranking: {
+            value: [
+              {
+                rank: 1,
+                hypothesis: text(p.hypothesis),
+                confidence: confidenceField(p.confidence),
+                why: { missing: "Its reasoning was not recorded." },
+              },
+            ],
+          },
+          evidence: [],
+          unknowns: [],
+          notes: [
+            { text: "This run stored no ranking, so any alternatives it weighed are not known.", tone: "warn" },
+          ],
+        },
+      ],
+    }
+  }
+  return { missing: "No reflection has been recorded for this incident." }
+}
+
+// ---------------------------------------------------------------------------
+// What the run learned, or why it learned nothing
+// ---------------------------------------------------------------------------
+
+export const LEARNING_STATUS: Record<string, { label: string; tone: string }> = {
+  stored: { label: "stored", tone: "ok" },
+  stored_negative: { label: "stored as what not to repeat", tone: "warn" },
+  not_stored: { label: "not stored", tone: "neutral" },
+  failed: { label: "failed", tone: "crit" },
+}
+
+export interface LearningRow {
+  name: string
+  outcome: Field<{ label: string; tone: string; reason: string; reference?: string; href?: string }>
+}
+
+const LEARNED: [string, string][] = [
+  ["skill", "Skill"],
+  ["memory", "Incident memory"],
+  ["runbook", "Runbook"],
+]
+
+export function learningWhy(source: Field<ReportSource>): Field<LearningRow[]> {
+  if (isMissing(source)) return { missing: "Without an act report there is no record of what this run learned." }
+  if (source.value.stage === "proposal") {
+    return { missing: "The act step has not finished. A run learns only after its fix ran and was checked." }
+  }
+  const outcomes = record(source.value.report.learning_outcomes)
+  if (!outcomes) return { missing: "This act report does not record what was learned, or why nothing was." }
+  return {
+    value: LEARNED.map(([key, name]) => {
+      const o = record(outcomes[key])
+      const outcome = text(o?.outcome)
+      if (!o || !outcome) return { name, outcome: { missing: "Not recorded." } }
+      const reference = text(o.reference) || undefined
+      return {
+        name,
+        outcome: {
+          value: {
+            ...(LEARNING_STATUS[outcome] ?? { label: outcome, tone: "neutral" }),
+            reason: text(o.reason) || "no reason recorded",
+            reference,
+            href: reference && /^https:\/\//.test(reference) ? reference : undefined,
+          },
+        },
+      }
+    }),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Specialist evidence: the stored transcripts behind each finding
+// ---------------------------------------------------------------------------
+
+/** One row of `/incidents/{id}/evidence`. */
+export interface EvidenceArtifact {
+  id: string
+  kind: string
+  source: string
+  schema_version: number
+  content_sha256: string
+  byte_count: number
+  stored_byte_count: number
+  created_at: string
+}
+
+/** Text the server cut to a limit, with how much it left out. */
+export interface BoundedText {
+  text: string
+  omitted_chars: number
+}
+
+/** `/incidents/{id}/evidence/{artifact_id}`: digest checked, credentials removed. */
+export interface EvidenceDetail extends EvidenceArtifact {
+  message_count: number
+  omitted_messages: number
+  messages: {
+    type: string
+    tool_name?: string | null
+    tool_status?: string | null
+    content: BoundedText
+    tool_calls: { name: string; arguments: BoundedText }[]
+  }[]
+  raw_response: BoundedText
+  tool_failures: Record<string, string>[]
+}
+
+export interface EvidenceRow {
+  id: string
+  agent: string
+  sha: string
+  size: string
+  stored: string
+  notes: string[]
+}
+
+export interface SpecialistEvidence {
+  rows: Field<EvidenceRow[]>
+  /** Findings on the timeline with no stored transcript behind them. */
+  unbacked: string[]
+}
+
+export function agentLabel(agent: string): string {
+  return agent.replace(/_agent$/, "").replace(/_/g, " ") || "unnamed specialist"
+}
+
+function fmtBytes(n: number): string {
+  return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`
+}
+
+function findingNotes(p: Record<string, unknown>): string[] {
+  const notes: string[] = []
+  const failures = Array.isArray(p.tool_failures) ? p.tool_failures.length : 0
+  if (failures > 0) notes.push(`${failures} tool call${failures === 1 ? "" : "s"} failed`)
+  const budget = record(p.specialist_turn_budget)
+  if (budget && text(budget.cut_short)) notes.push(`stopped early: ${text(budget.cut_short)}`)
+  else if (budget?.exhausted === true) notes.push(`used all ${num(budget.limit) ? budget.limit : "of its"} turns`)
+  return notes
+}
+
+export function specialistEvidenceWhy(
+  artifacts: EvidenceArtifact[] | null,
+  error: string | null,
+  events: readonly TimelineEventLite[],
+  metadata: Record<string, unknown> | null,
+): SpecialistEvidence {
+  const byArtifact = new Map<string, string[]>()
+  const errors = record(metadata?.evidence_artifact_errors) ?? {}
+  const unbacked: string[] = []
+  for (const e of events) {
+    if (e.event_type !== "finding") continue
+    const p = record(e.payload)
+    if (!p) continue
+    const id = text(record(p.evidence_artifact_ref)?.artifact_id)
+    if (id) {
+      const seen = byArtifact.get(id) ?? []
+      byArtifact.set(id, [...new Set([...seen, ...findingNotes(p)])])
+      continue
+    }
+    const agent = text(p.agent_name) || text(e.title)
+    const failed = text(errors[text(p.agent_name)])
+    unbacked.push(
+      `${agentLabel(agent)}: its finding has no stored transcript` +
+        (failed ? ` (saving it failed: ${failed}).` : "; why was not recorded."),
+    )
+  }
+  let rows: Field<EvidenceRow[]>
+  if (!artifacts) {
+    rows = { missing: error ? `The stored evidence could not be read: ${error}` : "Loading the stored evidence." }
+  } else if (artifacts.length === 0) {
+    rows = { missing: "No specialist transcript is stored for this incident." }
+  } else {
+    rows = {
+      value: artifacts.map((a) => ({
+        id: a.id,
+        agent: agentLabel(a.source),
+        sha: a.content_sha256,
+        size: fmtBytes(a.byte_count),
+        stored: fmtTime(a.created_at),
+        notes: byArtifact.get(a.id) ?? [],
+      })),
+    }
+    if (error) unbacked.push(`This list may be out of date; the last refresh failed: ${error}`)
+  }
+  return { rows, unbacked }
 }

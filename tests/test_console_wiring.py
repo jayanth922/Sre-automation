@@ -623,6 +623,25 @@ def test_why_panel_reads_the_approval_binding_from_its_route():
     assert '"/{incident_id}/approvals"' in route
 
 
+def test_why_panel_shows_evidence_hypotheses_and_learning():
+    src = _INCIDENT_PAGE.read_text()
+    assert "`/incidents/${incidentId}/evidence`" in src
+    for prop in ("events={events}", "artifacts={artifacts}", "artifactsError={artifactsErr}"):
+        assert prop in src, prop
+    panel = _WHY_PANEL.read_text()
+    # One transcript is read when opened, never with the list.
+    assert "`/incidents/${incidentId}/evidence/${row.id}`" in panel
+    for call in ("severityEvidenceWhy(report)", "hypothesesWhy(events)", "learningWhy(source)"):
+        assert call in panel, call
+    # A model's own confidence must not read as a measured one.
+    assert "are not calibrated" in panel
+    assert "omitted_chars" in panel and "omitted_messages" in panel
+    # The event type and report key the panel reads are the ones written.
+    graph = (_ROOT / "src" / "sre_agent" / "graph_builder.py").read_text()
+    assert 'event_type="hypotheses"' in graph
+    assert '"learning_outcomes"' in graph
+
+
 def test_why_panel_names_where_the_run_figures_come_from():
     """The recorders are in memory; after a restart /agent-metrics serves the
     summary the run saved on its job row, and the panel says which it shows."""

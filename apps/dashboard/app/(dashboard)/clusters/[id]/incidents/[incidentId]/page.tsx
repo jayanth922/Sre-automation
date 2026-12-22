@@ -20,6 +20,7 @@ import {
 import {
   type AgentMetrics,
   type ApprovalRecord,
+  type EvidenceArtifact,
   type GraphStatusLite,
   type JobLite,
   type LiveResult,
@@ -248,6 +249,9 @@ export default function IncidentConsolePage() {
   // Each approval request: the plan hash it bound, who decided it, when it lapses.
   const [approvals, setApprovals] = useState<ApprovalRecord[] | null>(null)
   const [approvalsErr, setApprovalsErr] = useState<string | null>(null)
+  // The specialists' stored transcripts, listed here and read one at a time.
+  const [artifacts, setArtifacts] = useState<EvidenceArtifact[] | null>(null)
+  const [artifactsErr, setArtifactsErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [gates, setGates] = useState<GateApproval[]>([])
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -309,6 +313,16 @@ export default function IncidentConsolePage() {
     }
   }, [incidentId])
 
+  const loadEvidence = useCallback(async () => {
+    try {
+      const { data } = await api.get<EvidenceArtifact[]>(`/incidents/${incidentId}/evidence`)
+      setArtifacts(data)
+      setArtifactsErr(null)
+    } catch (e) {
+      setArtifactsErr(apiErrorDetail(e, "the request failed"))
+    }
+  }, [incidentId])
+
   const loadGates = useCallback(async () => {
     try {
       const { data } = await api.get<GateApproval[]>(`/incidents/${incidentId}/remediation-gates`)
@@ -342,7 +356,8 @@ export default function IncidentConsolePage() {
     loadGates()
     loadJobs()
     loadApprovals()
-  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals])
+    loadEvidence()
+  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals, loadEvidence])
 
   // Graph state and gates can change without a stream frame (an interrupt
   // waiting on a person), so they are polled while the incident is live. A
@@ -368,8 +383,9 @@ export default function IncidentConsolePage() {
       loadGates()
       loadJobs()
       loadApprovals()
+      loadEvidence()
     }
-  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals])
+  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals, loadEvidence])
 
   const freshness = useFreshness(updatedAt)
 
@@ -489,6 +505,9 @@ export default function IncidentConsolePage() {
             approvals={approvals}
             approvalsError={approvalsErr}
             approvalLink={approvalLink(whySource, events)}
+            events={events}
+            artifacts={artifacts}
+            artifactsError={artifactsErr}
           />
 
           {/* timeline */}

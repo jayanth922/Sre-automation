@@ -49,6 +49,7 @@ class _Ablation:
     def __init__(self, writes: bool):
         self.writes_learned_memory = writes
         self.reads_learned_memory = writes
+        self.arm = SimpleNamespace(name="full")
 
 
 def _live_results():
@@ -449,6 +450,13 @@ def test_an_experiment_freezes_runbook_generation_with_the_rest_of_memory(
     )
 
     assert bool(written) is writes
+    outcome = payload.pop("learning_outcomes")["runbook"]
+    if not writes:
+        assert outcome["outcome"] == "not_stored"
+        assert "SENTINEL_ABLATION_ARM=full" in outcome["reason"]
+    else:
+        assert outcome["outcome"] == ("stored" if verified else "stored_negative")
+        assert outcome["reference"] == "https://notion.test/runbook"
     if not writes:
         assert payload == {"generated_runbook": None}
     elif verified:
@@ -482,4 +490,6 @@ def test_a_handoff_to_a_person_writes_no_runbook(monkeypatch):
             human_approved=False,
         )
     )
+    outcome = payload.pop("learning_outcomes")["runbook"]
+    assert outcome["outcome"] == "not_stored" and "handed_off" in outcome["reason"]
     assert payload == {"generated_runbook": None}

@@ -1,7 +1,9 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
 import Link from "next/link"
+import { api } from "@/lib/auth-context"
+import { apiErrorDetail } from "@/lib/console"
 import {
   type ActionWhy,
   type AgentMetrics,
@@ -9,19 +11,32 @@ import {
   type ApprovalRecord,
   type ApprovalsWhy,
   type Binding,
+  type BoundedText,
+  type EvidenceArtifact,
+  type EvidenceDetail,
+  type EvidenceRow,
   type Field,
   type JobLite,
+  type LearningRow,
+  type Reflection,
   type ReportSource,
+  type SeverityReading,
+  type SpecialistEvidence,
+  type TimelineEventLite,
   actionWhys,
   approvalsWhy,
   completenessWhy,
   costWhy,
   evidenceWhy,
   fmtNum,
+  hypothesesWhy,
   isMissing,
+  learningWhy,
   manifestWhy,
   planWhy,
   probeWhy,
+  severityEvidenceWhy,
+  specialistEvidenceWhy,
 } from "@/lib/why"
 
 /** A value, or the reason it is absent, in place of the value. */
@@ -169,6 +184,274 @@ function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
   )
 }
 
+/** A card whose whole body is the reason there is nothing to show. */
+function MissingBody({ why }: { why: string }) {
+  return (
+    <div className="sx-why-grid">
+      <span className="na">{why}</span>
+    </div>
+  )
+}
+
+function SeverityReadings({ f }: { f: Field<SeverityReading[]> }) {
+  if (isMissing(f)) return <span className="na">{f.missing}</span>
+  return (
+    <ul className="facts">
+      {f.value.map((r, i) => (
+        <li key={`${i}:${r.field}`}>
+          <span className="fk">{r.field}</span> <F f={r.value} />{" "}
+          <span className="fk">
+            {r.source}
+            {!isMissing(r.value) && `, ${r.observed}`}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function ReflectionView({ r }: { r: Reflection }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div className="sub">
+        {r.label} · <span className="mono">{r.at}</span>
+      </div>
+      {isMissing(r.ranking) ? (
+        <MissingBody why={r.ranking.missing} />
+      ) : (
+        <dl className="sx-why-grid">
+          {r.ranking.value.map((h) => (
+            <div key={h.rank} style={{ display: "contents" }}>
+              <dt className="mono">{h.rank}.</dt>
+              <dd>
+                {h.hypothesis}
+                <div className="sub">
+                  confidence <F f={h.confidence} />
+                  {h.service && ` · service ${h.service}`}
+                  {h.faultMode && ` · fault ${h.faultMode}`}
+                </div>
+                <div className="sub">
+                  {h.rank === 1 ? "Why: " : "Why lower: "}
+                  <F f={h.why} />
+                </div>
+              </dd>
+            </div>
+          ))}
+          {r.evidence.length > 0 && (
+            <>
+              <dt>Cites</dt>
+              <dd>
+                <ul className="facts">
+                  {r.evidence.map((e, i) => (
+                    <li key={i}>
+                      {e.claim} <span className="fk">{e.source}</span>
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          )}
+          {r.unknowns.length > 0 && (
+            <>
+              <dt>Unknown</dt>
+              <dd>
+                <ul className="facts">
+                  {r.unknowns.map((u) => (
+                    <li key={u.text}>
+                      {u.text}
+                      {u.decisive && <span className="warnc"> (could change the answer)</span>}
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
+      {r.notes.map((n) => (
+        <div key={n.text} className={n.tone === "warn" ? "warnc" : "sub"}>
+          {n.text}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function HypothesesCard({ f }: { f: Field<Reflection[]> }) {
+  return (
+    <div className="sx-action" style={{ marginBottom: 10 }}>
+      <div className="at">Hypotheses</div>
+      {isMissing(f) ? (
+        <MissingBody why={f.missing} />
+      ) : (
+        <>
+          <div className="sub" style={{ marginBottom: 6 }}>
+            In the order the model ranked them. The confidences are its own and are not calibrated.
+          </div>
+          {f.value.map((r) => (
+            <ReflectionView key={r.key} r={r} />
+          ))}
+        </>
+      )}
+    </div>
+  )
+}
+
+function LearningCard({ f }: { f: Field<LearningRow[]> }) {
+  return (
+    <div className="sx-action" style={{ marginBottom: 10 }}>
+      <div className="at">What it learned</div>
+      {isMissing(f) ? (
+        <MissingBody why={f.missing} />
+      ) : (
+        <dl className="sx-why-grid">
+          {f.value.map((row) => (
+            <div key={row.name} style={{ display: "contents" }}>
+              <dt>{row.name}</dt>
+              <dd>
+                <F
+                  f={row.outcome}
+                  show={(o) => (
+                    <>
+                      <span className={`sx-badge ${o.tone}`}>{o.label}</span> {o.reason}
+                      {o.reference && (
+                        <div className="sub mono">
+                          {o.href ? (
+                            <a href={o.href} target="_blank" rel="noreferrer">
+                              {o.reference}
+                            </a>
+                          ) : (
+                            o.reference
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                />
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  )
+}
+
+function Bounded({ t }: { t: BoundedText }) {
+  return (
+    <>
+      {t.text ? <pre className="sx-logbox">{t.text}</pre> : <span className="na">empty</span>}
+      {t.omitted_chars > 0 && (
+        <div className="warnc">{t.omitted_chars.toLocaleString("en-US")} more characters are stored but not shown.</div>
+      )}
+    </>
+  )
+}
+
+function TranscriptView({ d }: { d: EvidenceDetail }) {
+  return (
+    <div>
+      <div className="sub">The content matched its stored digest on this read. Credentials are removed before display.</div>
+      {d.omitted_messages > 0 && (
+        <div className="warnc">
+          {d.omitted_messages} of {d.message_count} messages are stored but not shown.
+        </div>
+      )}
+      {d.messages.length === 0 && <div className="na">The specialist recorded no messages.</div>}
+      {d.messages.map((m, i) => (
+        <div key={i} style={{ marginTop: 8 }}>
+          <span className="sub mono">
+            {i + 1}. {m.type}
+            {m.tool_name && ` · ${m.tool_name}`}
+            {m.tool_status && ` · ${m.tool_status}`}
+          </span>
+          {(m.content.text || m.tool_calls.length === 0) && <Bounded t={m.content} />}
+          {m.tool_calls.map((c, j) => (
+            <div key={j}>
+              <span className="sub mono">calls {c.name}</span>
+              <Bounded t={c.arguments} />
+            </div>
+          ))}
+        </div>
+      ))}
+      <div style={{ marginTop: 8 }}>
+        <span className="sub mono">final report</span>
+        <Bounded t={d.raw_response} />
+      </div>
+      {d.tool_failures.length > 0 && (
+        <ul className="facts">
+          {d.tool_failures.map((f, i) => (
+            <li key={i} className="warnc">
+              {Object.entries(f)
+                .map(([k, v]) => `${k}: ${v}`)
+                .join(" · ")}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** One stored transcript, read only when opened: it can be large. */
+function EvidenceItem({ incidentId, row }: { incidentId: string; row: EvidenceRow }) {
+  const [detail, setDetail] = useState<EvidenceDetail | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const { data } = await api.get<EvidenceDetail>(`/incidents/${incidentId}/evidence/${row.id}`)
+      setDetail(data)
+    } catch (e) {
+      setError(apiErrorDetail(e, "the request failed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open && !detail && !busy) load()
+      }}
+    >
+      <summary className="sx-tracesum">
+        {row.agent} · {row.size} · {row.stored} · <span title={row.sha}>sha256 {row.sha.slice(0, 12)}…</span>
+        {row.notes.length > 0 && <span className="warnc"> · {row.notes.join(" · ")}</span>}
+      </summary>
+      {busy && <div className="na">Loading the transcript.</div>}
+      {error && <div className="warnc">{error}</div>}
+      {detail && <TranscriptView d={detail} />}
+    </details>
+  )
+}
+
+function SpecialistEvidenceCard({ incidentId, ev }: { incidentId: string; ev: SpecialistEvidence }) {
+  return (
+    <div className="sx-action" style={{ marginBottom: 10 }}>
+      <div className="at">Specialist evidence</div>
+      {isMissing(ev.rows) ? (
+        <MissingBody why={ev.rows.missing} />
+      ) : (
+        <>
+          <div className="sub">What each specialist asked its tools and what came back. Open one to read it.</div>
+          {ev.rows.value.map((row) => (
+            <EvidenceItem key={row.id} incidentId={incidentId} row={row} />
+          ))}
+        </>
+      )}
+      {ev.unbacked.map((n, i) => (
+        <div key={i} className="warnc">
+          {n}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function WhyPanel({
   clusterId,
   incidentId,
@@ -180,6 +463,9 @@ export function WhyPanel({
   approvals,
   approvalsError,
   approvalLink,
+  events,
+  artifacts,
+  artifactsError,
 }: {
   clusterId: string
   incidentId: string
@@ -191,6 +477,9 @@ export function WhyPanel({
   approvals: ApprovalRecord[] | null
   approvalsError: string | null
   approvalLink: ApprovalLink | null
+  events: readonly TimelineEventLite[]
+  artifacts: EvidenceArtifact[] | null
+  artifactsError: string | null
 }) {
   const report = isMissing(source) ? null : source.value.report
   const plan = planWhy(report)
@@ -201,6 +490,8 @@ export function WhyPanel({
   const evidence = evidenceWhy(metrics, metricsError)
   const completeness = completenessWhy(metrics, metricsError)
   const approval = approvalsWhy(approvals, approvalsError, approvalLink)
+  const graphMetadata = isMissing(source) ? null : source.value.metadata
+  const specialists = specialistEvidenceWhy(artifacts, artifactsError, events, graphMetadata)
 
   return (
     <section className="sx-why" aria-label="Why this happened">
@@ -209,6 +500,9 @@ export function WhyPanel({
         <span className="tag">{isMissing(source) ? "no act report" : `from ${source.value.source}`}</span>
         <span className="rule" />
       </div>
+
+      <SpecialistEvidenceCard incidentId={incidentId} ev={specialists} />
+      <HypothesesCard f={hypothesesWhy(events)} />
 
       {isMissing(source) ? (
         <div className="sx-action na" style={{ marginBottom: 10 }}>
@@ -228,6 +522,10 @@ export function WhyPanel({
               {plan.unknownTelemetry && (
                 <div className="warnc">Some telemetry was missing, so severity was escalated rather than guessed.</div>
               )}
+            </dd>
+            <dt>Measured from</dt>
+            <dd>
+              <SeverityReadings f={severityEvidenceWhy(report)} />
             </dd>
           </dl>
           {plan.noActions && (
@@ -291,6 +589,8 @@ export function WhyPanel({
           </>
         )}
       </div>
+
+      <LearningCard f={learningWhy(source)} />
 
       <div className="sx-action sx-why-strip">
         <div className="at">Run</div>

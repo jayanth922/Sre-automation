@@ -1290,7 +1290,10 @@ def apply_skill_learning(
     from .verified_learning import (
         assess_learning_eligibility,
         build_negative_exemplar,
+        learning_outcome,
         live_executed_actions,
+        not_a_success_reason,
+        writes_frozen_outcome,
     )
 
     store = store or get_skill_store()
@@ -1344,6 +1347,7 @@ def apply_skill_learning(
         logger.info(
             "🧪 Ablation: learned-memory writes frozen — skill outcome not recorded"
         )
+        outcome = writes_frozen_outcome(ablation.arm.name)
     elif eligibility.eligible_for_success and live:
         recorded = record_successful_remediation(
             store,
@@ -1357,7 +1361,16 @@ def apply_skill_learning(
             run_manifest_sha256=run_manifest_sha256,
             config_fingerprint=config_fingerprint,
         )
-    elif incident_id and eligibility.outcome_class != "handed_off":
+        outcome = learning_outcome(
+            "stored",
+            "the fix ran live and its recovery was verified",
+            getattr(recorded, "skill_id", None),
+        )
+    elif eligibility.outcome_class == "handed_off":
+        outcome = learning_outcome("not_stored", not_a_success_reason(eligibility))
+    elif not incident_id:
+        outcome = learning_outcome("not_stored", "the run carries no incident id")
+    else:
         try:
             negative = build_negative_exemplar(
                 eligibility=eligibility,
@@ -1388,11 +1401,28 @@ def apply_skill_learning(
                 config_fingerprint=config_fingerprint,
             )
             store.add_negative(negative.to_dict())
+            outcome = learning_outcome(
+                "stored_negative",
+                not_a_success_reason(eligibility),
+                getattr(negative, "exemplar_id", None),
+            )
         except Exception as exc:
             logger.warning("negative exemplar not recorded: %s", exc)
             negative = None
+            outcome = learning_outcome(
+                "failed", f"the negative example could not be stored ({type(exc).__name__})"
+            )
+    save_error = getattr(store, "last_save_error", None)
+    if save_error and outcome["outcome"] in ("stored", "stored_negative"):
+        outcome = learning_outcome(
+            "failed",
+            f"the skill file could not be written ({save_error}); the lesson is "
+            "held in this process only and is lost when it restarts",
+            outcome["reference"],
+        )
 
     return {
+        "skill_outcome": outcome,
         "proposed_skills": [s.brief() for s in proposed],
         "recorded_skill": recorded.brief() if recorded else None,
         "negative_exemplar": negative.to_dict() if negative else None,

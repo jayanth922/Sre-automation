@@ -1,7 +1,7 @@
 // Run: `npm test` (node --test; Node 24 strips the types itself).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import type { ActReport, AgentMetrics, ApprovalRecord, Field, JobLite, ReportSource, TimelineReports } from "./why.ts"
+import type { ActReport, AgentMetrics, ApprovalRecord, EvidenceArtifact, Field, JobLite, ReportSource, TimelineReports } from "./why.ts"
 import {
   actionWhys,
   approvalLink,
@@ -11,10 +11,14 @@ import {
   describeReason,
   evidenceWhy,
   fmtTime,
+  hypothesesWhy,
+  learningWhy,
   manifestWhy,
   planWhy,
   probeWhy,
   reportSource,
+  severityEvidenceWhy,
+  specialistEvidenceWhy,
   timelineReports,
 } from "./why.ts"
 
@@ -832,4 +836,182 @@ test("a request the run names but the table lacks is reported", () => {
   const empty = approvalsWhy([], null, link)
   assert.ok(empty.orphan)
   missing(empty.rows)
+})
+
+// ------------------------------------------------------ severity readings
+
+test("an unknown severity input is named, not shown as zero", () => {
+  const rows = value(
+    severityEvidenceWhy({
+      severity_evidence: [
+        { field: "error_rate", value: 0.24, source: "metrics_agent:q", observed_at: "2026-12-21T12:00:00Z", unknown: false },
+        { field: "slo_breached", value: false, source: "metrics_agent:s", observed_at: "", unknown: false },
+        { field: "affected_pods", value: null, source: "not_measured", observed_at: "", unknown: true },
+        { field: "saturation", value: null, source: "" },
+      ],
+    }),
+  )
+  assert.equal(value(rows[0].value), "0.24")
+  assert.equal(rows[0].observed, "2026-12-21 12:00 UTC")
+  assert.equal(value(rows[1].value), "no")
+  assert.match(missing(rows[2].value), /Unknown/)
+  assert.match(missing(rows[3].value), /No value/)
+  assert.equal(rows[3].source, "source not recorded")
+})
+
+test("no severity readings is said two ways: not recorded, and none listed", () => {
+  assert.match(missing(severityEvidenceWhy({})), /Not recorded/)
+  assert.match(missing(severityEvidenceWhy({ severity_evidence: [] })), /no readings/)
+})
+
+// ------------------------------------------------------------- hypotheses
+
+const ranked = (extra: Record<string, unknown> = {}) => ({
+  event_type: "hypotheses",
+  created_at: "2026-12-21T12:00:00Z",
+  payload: {
+    status: "ranked",
+    alternatives_reported: true,
+    ranking: [
+      { rank: 1, hypothesis: "bad deploy", confidence: 0.8, reasoning: "timing", affected_service: "checkout" },
+      { rank: 2, hypothesis: "database", confidence: null, why_ranked_lower: null },
+    ],
+    ...extra,
+  },
+})
+
+test("every reflection keeps its own ranking, in order", () => {
+  const got = value(
+    hypothesesWhy([
+      ranked({ reinvestigating: ["logs_agent"], unknowns: ["traffic"], decisive_unknowns: ["who sends it"] }),
+      ranked(),
+    ]),
+  )
+  assert.deepEqual(got.map((r) => r.label), ["reflection 1 of 2", "reflection 2 of 2"])
+  const [first, second] = value(got[0].ranking)
+  assert.equal(value(first.confidence), "0.8")
+  assert.equal(value(first.why), "timing")
+  assert.match(missing(second.confidence), /not given/)
+  assert.match(missing(second.why), /gave no reason/)
+  assert.deepEqual(got[0].unknowns, [
+    { text: "who sends it", decisive: true },
+    { text: "traffic", decisive: false },
+  ])
+  assert.match(got[0].notes[0].text, /logs_agent/)
+  assert.deepEqual(got[1].notes, [])
+})
+
+test("no alternatives weighed differs from no list returned", () => {
+  const one = { ranking: [{ rank: 1, hypothesis: "bad deploy" }] }
+  const note = (extra: Record<string, unknown>) => value(hypothesesWhy([ranked({ ...one, ...extra })]))[0].notes
+  assert.match(note({ alternatives_reported: true })[0].text, /reported weighing no alternative/)
+  assert.match(note({ alternatives_reported: false })[0].text, /not known/)
+  assert.match(note({ alternatives_reported: false, output_cut_off: true })[1].text, /cut off/)
+})
+
+test("a failed, empty or unreadable reflection shows no hypothesis", () => {
+  const why = (payload: unknown) =>
+    missing(value(hypothesesWhy([{ event_type: "hypotheses", payload }]))[0].ranking)
+  assert.match(why({ status: "failed", error_type: "TimeoutError" }), /TimeoutError/)
+  assert.match(why({ status: "no_findings" }), /nothing to rank/)
+  assert.match(why(null), /could not be read/)
+})
+
+test("an older run shows its final hypothesis and says no ranking was stored", () => {
+  const [only] = value(hypothesesWhy([{ event_type: "summary", payload: { hypothesis: "bad deploy", confidence: 0.7 } }]))
+  assert.equal(value(only.ranking)[0].hypothesis, "bad deploy")
+  assert.match(only.notes[0].text, /stored no ranking/)
+  assert.match(missing(hypothesesWhy([{ event_type: "summary", payload: {} }])), /No reflection/)
+})
+
+// --------------------------------------------------------------- learning
+
+const from = (stage: ReportSource["stage"], report: ActReport): Field<ReportSource> => ({
+  value: { report, stage, source: "test", metadata: null },
+})
+
+test("each learned artifact says what became of it and why", () => {
+  const rows = value(
+    learningWhy(
+      from("act", {
+        learning_outcomes: {
+          skill: { outcome: "not_stored", reason: "writes are switched off", reference: null },
+          runbook: { outcome: "stored", reason: "ok", reference: "https://notion.test/p" },
+        },
+      }),
+    ),
+  )
+  const [skill, memory, runbook] = rows
+  assert.equal(value(skill.outcome).reason, "writes are switched off")
+  assert.match(missing(memory.outcome), /Not recorded/)
+  assert.equal(value(runbook.outcome).href, "https://notion.test/p")
+})
+
+test("only an https reference becomes a link", () => {
+  const [skill] = value(
+    learningWhy(from("act", { learning_outcomes: { skill: { outcome: "stored", reason: "x", reference: "javascript:alert(1)" } } })),
+  )
+  assert.equal(value(skill.outcome).href, undefined)
+})
+
+test("learning is missing for a plan, an old report and no report, each for its own reason", () => {
+  assert.match(missing(learningWhy(from("proposal", { learning_outcomes: {} }))), /act step has not finished/)
+  assert.match(missing(learningWhy(from("act", {}))), /does not record/)
+  assert.match(missing(learningWhy({ missing: "gone" })), /Without an act report/)
+})
+
+// ---------------------------------------------------- specialist evidence
+
+const ARTIFACT: EvidenceArtifact = {
+  id: "a1",
+  kind: "specialist_trace",
+  source: "metrics_agent",
+  schema_version: 1,
+  content_sha256: HASH_A,
+  byte_count: 2048,
+  stored_byte_count: 700,
+  created_at: "2026-12-21T12:00:00Z",
+}
+
+test("an artifact carries what its finding said about the run", () => {
+  const got = specialistEvidenceWhy(
+    [ARTIFACT],
+    null,
+    [
+      {
+        event_type: "finding",
+        payload: {
+          agent_name: "metrics_agent",
+          evidence_artifact_ref: { artifact_id: "a1" },
+          tool_failures: [{ tool: "q" }],
+          specialist_turn_budget: { turns: 8, limit: 8, exhausted: true },
+        },
+      },
+    ],
+    null,
+  )
+  const [row] = value(got.rows)
+  assert.equal(row.agent, "metrics")
+  assert.equal(row.size, "2.0 KB")
+  assert.deepEqual(row.notes, ["1 tool call failed", "used all 8 turns"])
+  assert.deepEqual(got.unbacked, [])
+})
+
+test("a finding without a transcript is named, with the storage error when known", () => {
+  const events = [
+    { event_type: "finding", payload: { agent_name: "logs_agent" } },
+    { event_type: "finding", payload: { agent_name: "github_agent" } },
+  ]
+  const got = specialistEvidenceWhy([], null, events, { evidence_artifact_errors: { logs_agent: "OSError" } })
+  assert.match(missing(got.rows), /No specialist transcript/)
+  assert.match(got.unbacked[0], /logs.*saving it failed: OSError/)
+  assert.match(got.unbacked[1], /github.*why was not recorded/)
+})
+
+test("an evidence list that failed to load is not an empty one", () => {
+  assert.match(missing(specialistEvidenceWhy(null, "403", [], null).rows), /could not be read: 403/)
+  assert.match(missing(specialistEvidenceWhy(null, null, [], null).rows), /Loading/)
+  const stale = specialistEvidenceWhy([ARTIFACT], "timeout", [], null)
+  assert.equal(value(stale.rows).length, 1)
+  assert.match(stale.unbacked[0], /out of date/)
 })
