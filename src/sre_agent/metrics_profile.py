@@ -51,6 +51,7 @@ EXAMPLES: Dict[str, str] = {
 # That is the safe direction to fail, so these stay optional.
 SEVERITY_KEYS: List[str] = [
     "saturation_query",
+    "memory_saturation_query",
     "slo_target",
     "latency_slo_seconds",
     "latency_slo_target",
@@ -77,6 +78,15 @@ SEVERITY_EXAMPLES: Dict[str, str] = {
         '/ max(kube_pod_container_resource_limits{resource="memory",container="$service"}), '
         '"resource", "memory", "", "")'
         ")"
+    ),
+    # Memory alone, as a fraction of the limit: 1.0 is the limit, where the
+    # container is OOM-killed. The saturation ratio above cannot stand in for
+    # it, because its outer `max` drops the `resource` label that says which
+    # ratio won. Severity reads both this and its trend: a leak that has not
+    # failed a request yet is still minutes from killing the service.
+    "memory_saturation_query": (
+        'max(process_resident_memory_bytes{job="$service"}) '
+        '/ max(kube_pod_container_resource_limits{resource="memory",container="$service"})'
     ),
     # Availability target as a fraction, e.g. 0.99 for "99% of requests
     # succeed". The error budget is 1 - slo_target.
@@ -280,7 +290,22 @@ def q_sev_saturation(c: Dict[str, str], service: str = "") -> Optional[str]:
     cluster's, not ours to parse — an operator who wants a cluster-wide
     number simply omits the placeholder.
     """
-    query = c.get("saturation_query")
+    return _scoped_query(c, "saturation_query", service)
+
+
+def q_sev_memory_saturation(c: Dict[str, str], service: str = "") -> Optional[str]:
+    """The cluster's memory-to-limit expression, scoped as `q_sev_saturation`
+    is, or None if it set none."""
+    return _scoped_query(c, "memory_saturation_query", service)
+
+
+def q_trend_per_second(query: str, window: str, step: str = "30s") -> str:
+    """The per-second slope of `query` over the last `window`."""
+    return f"deriv(({query})[{window}:{step}])"
+
+
+def _scoped_query(c: Dict[str, str], key: str, service: str) -> Optional[str]:
+    query = c.get(key)
     if not query:
         return None
     if SERVICE_PLACEHOLDER not in query:

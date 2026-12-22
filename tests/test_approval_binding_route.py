@@ -30,6 +30,7 @@ def _request(**overrides):
         "created_at": NOW - timedelta(minutes=10),
         "expires_at": NOW + timedelta(minutes=20),
         "decided_at": None,
+        "decided_by": None,
     }
     row.update(overrides)
     return SimpleNamespace(**row)
@@ -80,6 +81,38 @@ def test_a_deleted_approver_leaves_the_decision_without_a_name():
     assert view["approver"] is None
     assert view["approver_user_id"] is None
     assert view["effective_status"] == "approved"
+
+
+def test_the_view_says_whether_a_person_or_the_harness_decided():
+    harness = _request(
+        status=models.ApprovalStatus.APPROVED,
+        approver_user_id=APPROVER,
+        decided_at=NOW,
+        decided_by="harness",
+    )
+    assert mission_control.approval_view(harness, _approver(), NOW)["decided_by"] == "harness"
+    # Decided before the column existed: not recorded, not guessed.
+    legacy = _request(status=models.ApprovalStatus.APPROVED, approver_user_id=APPROVER, decided_at=NOW)
+    assert mission_control.approval_view(legacy, _approver(), NOW)["decided_by"] is None
+
+
+def test_a_person_is_the_default_decider():
+    request = schemas.ApprovalDecisionRequest(approval_request_id=uuid.uuid4(), action_hash=HASH)
+    assert request.approved_by == "human"
+    harness = schemas.ApprovalDecisionRequest(
+        approval_request_id=uuid.uuid4(), action_hash=HASH, approved_by="harness"
+    )
+    assert harness.approved_by == "harness"
+
+
+def test_an_unknown_decider_is_refused():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        schemas.ApprovalDecisionRequest(
+            approval_request_id=uuid.uuid4(), action_hash=HASH, approved_by="robot"
+        )
 
 
 def test_a_plain_string_status_is_accepted():
@@ -150,6 +183,7 @@ def test_every_row_satisfies_the_response_schema():
                 status=models.ApprovalStatus.APPROVED,
                 approver_user_id=APPROVER,
                 decided_at=NOW,
+                decided_by="harness",
             ),
             _approver(),
         ),
@@ -157,6 +191,8 @@ def test_every_row_satisfies_the_response_schema():
     ]
     result, _ = _list(rows)
     parsed = [schemas.ActionApprovalResponse.model_validate(item) for item in result]
+    assert parsed[0].decided_by == "harness"
+    assert parsed[1].decided_by is None
     assert parsed[0].approver is not None
     assert parsed[0].approver.email == "oncall@example.com"
     assert parsed[1].approver is None

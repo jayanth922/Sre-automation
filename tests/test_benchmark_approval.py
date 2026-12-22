@@ -143,7 +143,13 @@ def test_the_pending_interrupt_is_approved_by_its_own_hash(monkeypatch, tmp_path
 
     url, payload = client.posts[0]
     assert url == "https://platform.test/api/v1/incidents/incident-1/approve"
-    assert payload == {"approval_request_id": REQUEST_A, "action_hash": HASH_A}
+    # `approved_by` marks the approval row as the harness's: the admin account
+    # it signs in as would otherwise read as a person's decision.
+    assert payload == {
+        "approval_request_id": REQUEST_A,
+        "action_hash": HASH_A,
+        "approved_by": "harness",
+    }
     assert client.gets == ["https://platform.test/api/v1/incidents/incident-1/status"]
 
 

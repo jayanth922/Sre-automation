@@ -1039,6 +1039,8 @@ def approval_view(
         "status": stored,
         "effective_status": effective,
         "approver_user_id": request.approver_user_id,
+        # `human`, `harness`, or None: undecided, or decided before it was kept.
+        "decided_by": getattr(request, "decided_by", None),
         "approver": (
             {
                 "id": approver.id,
@@ -1248,6 +1250,7 @@ async def approve_incident_action(
         .values(
             status=models.ApprovalStatus.APPROVED,
             approver_user_id=user.id,
+            decided_by=approval.approved_by,
             decided_at=now,
         )
     )
@@ -1263,11 +1266,13 @@ async def approve_incident_action(
             input={
                 "approved_plan": (interrupt_report or {}).get("actions") or interrupt_report,
                 "approved_by": str(user.id),
+                "decided_by": approval.approved_by,
                 "incident_id": str(owned_incident.id),
             },
             metadata={
                 "incident_id": str(owned_incident.id),
                 "approval_request_id": str(pending.id),
+                "decided_by": approval.approved_by,
             },
         ) as traced_run:
             output = await graph.ainvoke(

@@ -25,6 +25,7 @@ UNKNOWN → human approval), which is the safe direction to fail.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Dict, Optional, Tuple
 
 import httpx
@@ -229,6 +230,19 @@ async def measure_severity_signals(
             raw, _ = await _scalar(client, base, q_sat)
             if raw is not None:
                 record("saturation", _clamp01(raw), q_sat)
+
+        # Memory and its trend, so a leak that has failed nothing yet is read
+        # as the outage it is about to become. Not clamped at 1.0: past the
+        # limit is still past it. The trend is kept only beside a reading.
+        q_mem = mp.q_sev_memory_saturation(profile, service)
+        if q_mem:
+            mem, _ = await _scalar(client, base, q_mem)
+            if mem is not None and math.isfinite(mem):
+                record("memory_saturation", max(0.0, mem), q_mem)
+                q_trend = mp.q_trend_per_second(q_mem, SEVERITY_WINDOW)
+                slope, _ = await _scalar(client, base, q_trend)
+                if slope is not None and math.isfinite(slope):
+                    record("memory_saturation_slope", slope, q_trend)
 
     if measured:
         logger.info(

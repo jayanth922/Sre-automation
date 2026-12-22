@@ -47,6 +47,14 @@ const METRIC_FIELDS: {
     help: "Must return 0.0–1.0, not a percentage. $service is replaced with the alerting service's name, so the reading describes that service rather than a cluster-wide average. The example takes the larger of CPU and memory use. Separate from the CPU query above, whose unit is yours to choose.",
   },
   {
+    key: "memory_saturation_query",
+    label: "Memory-to-limit query (optional)",
+    def: 'max(process_resident_memory_bytes{job="$service"}) / max(kube_pod_container_resource_limits{resource="memory",container="$service"})',
+    kind: "input",
+    optional: true,
+    help: "Memory as a fraction of its limit, where 1.0 is the limit and the container is killed. $service is replaced as above. Severity reads it and its trend: a leak that will reach the limit within 15 minutes is rated at least SEV2 for a user-facing service (SEV3 otherwise), though no request has failed yet. The saturation query cannot stand in for it, because its max() hides which resource it read.",
+  },
+  {
     key: "slo_target",
     label: "Availability SLO target (optional)",
     def: "0.99",

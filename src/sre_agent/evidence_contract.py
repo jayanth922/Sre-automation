@@ -105,6 +105,8 @@ SEVERITY_METRICS: Mapping[str, Any] = {
     "slo_burn_rate": _as_float,
     "saturation": _as_float,
     "error_rate_slope": _as_float,
+    "memory_saturation": _as_float,
+    "memory_saturation_slope": _as_float,
     "duration_seconds": _as_float,
     "affected_pods": _as_int,
     "affected_services": _as_int,

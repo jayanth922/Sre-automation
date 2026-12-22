@@ -298,6 +298,9 @@ class IncidentTranscriptResponse(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     approval_request_id: uuid.UUID
     action_hash: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    # Who is deciding. A person by default; the benchmark harness says so, and
+    # the approval row then never records its decision as a person's.
+    approved_by: Literal["human", "harness"] = "human"
 
 
 class GateApprovalDecisionRequest(BaseModel):
@@ -347,6 +350,9 @@ class ActionApprovalResponse(BaseModel):
     effective_status: str
     approver_user_id: Optional[uuid.UUID] = None
     approver: Optional[ApprovalApprover] = None
+    # `human` or `harness`. Null when undecided, or decided before it was
+    # recorded: the approver account alone cannot tell the two apart.
+    decided_by: Optional[Literal["human", "harness"]] = None
     created_at: datetime
     expires_at: datetime
     decided_at: Optional[datetime] = None

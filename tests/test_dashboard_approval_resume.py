@@ -46,9 +46,11 @@ class _Db:
             thread_id=THREAD,
             expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
+        self.writes = []
 
     async def execute(self, statement):
         if not statement.is_select:
+            self.writes.append(statement)
             return SimpleNamespace(rowcount=1)
         entity = statement.column_descriptions[0]["entity"]
         row = self.incident if entity is models.Incident else self.approval
@@ -107,7 +109,7 @@ def approve(monkeypatch):
     monkeypatch.setattr(mission_control, "record_resumed_run", record)
     monkeypatch.setattr(tracing, "trace_run", trace_run)
 
-    def run(graph):
+    def run(graph, approved_by="human"):
         context = SimpleNamespace(
             organization_id=str(ORG),
             cluster_id=str(CLUSTER),
@@ -120,10 +122,15 @@ def approve(monkeypatch):
 
         monkeypatch.setattr(agent_runtime, "get_agent_runtime", runtime)
         db = _Db()
+        run.db = db
         return asyncio.run(
             mission_control.approve_incident_action(
                 str(INCIDENT),
-                SimpleNamespace(approval_request_id=APPROVAL, action_hash=ACTION_HASH),
+                SimpleNamespace(
+                    approval_request_id=APPROVAL,
+                    action_hash=ACTION_HASH,
+                    approved_by=approved_by,
+                ),
                 SimpleNamespace(id=USER, org_id=ORG),
                 db,
                 db.incident,
@@ -169,3 +176,19 @@ def test_a_remediation_that_crashes_is_recorded_as_one(approve):
             },
         )
     ]
+
+
+def _decided_by(db):
+    """The `decided_by` the approval CAS wrote."""
+    (cas,) = [w for w in db.writes if w.table.name == "approval_requests"]
+    params = cas.compile().params
+    assert params["status"] == models.ApprovalStatus.APPROVED
+    return params["decided_by"]
+
+
+@pytest.mark.parametrize("approved_by", ["human", "harness"])
+def test_the_approval_row_records_who_decided(approve, approved_by):
+    """The harness signs in as an admin account, so the approver alone reads as
+    a person's decision; the row says which it was."""
+    approve(_Graph(), approved_by=approved_by)
+    assert _decided_by(approve.db) == approved_by

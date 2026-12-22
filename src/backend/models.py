@@ -641,6 +641,10 @@ class ApprovalRequest(Base):
     approver_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # `human` or `harness`. The benchmark harness signs in
+    # as an admin account, so the approver alone cannot tell the two apart.
+    # NULL: not decided, or decided before this was recorded.
+    decided_by: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     decided_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

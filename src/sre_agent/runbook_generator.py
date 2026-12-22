@@ -73,8 +73,22 @@ class RunbookInput:
     skill_id: Optional[str] = None
 
 
+def is_verified_success(inp: RunbookInput) -> bool:
+    """Whether this write-up records a verified recovery."""
+    return str(inp.verification_status or "").strip().lower() == "resolved"
+
+
 def runbook_id(inp: RunbookInput) -> str:
-    return f"RB-AUTO-{inp.failure_class}-{inp.service}".replace(" ", "-")
+    """The page key: one verified page and one negative page per class and service.
+
+    Pages are upserted by title, and the title starts with this id. With one
+    key for both outcomes, a failed run archived the verified runbook and put
+    its own postmortem in that page's place, so the next incident of the class
+    found only what did not work. A negative write-up therefore has its own
+    key, and only a verified recovery can replace the verified page.
+    """
+    base = f"RB-AUTO-{inp.failure_class}-{inp.service}".replace(" ", "-")
+    return base if is_verified_success(inp) else f"{base}-negative"
 
 
 def runbook_filename(inp: RunbookInput) -> str:
@@ -142,7 +156,7 @@ def input_from_act(
 
 def _frontmatter(inp: RunbookInput) -> Dict[str, Any]:
     outcome = str(inp.verification_status or "pending").lower()
-    success = outcome == "resolved"
+    success = is_verified_success(inp)
     tags = sorted(
         {
             inp.service,
@@ -200,7 +214,7 @@ def generate_runbook_markdown(inp: RunbookInput) -> str:
         "- If this recurs, the agent will propose the stored skill automatically.\n"
         if inp.skill_id else ""
     )
-    resolved = str(inp.verification_status or "").lower() == "resolved"
+    resolved = is_verified_success(inp)
     remediation = (
         "Remediation (what the agent applied)" if resolved
         else "Remediation attempted (not a verified fix: do not repeat it as one)"

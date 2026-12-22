@@ -179,6 +179,10 @@ class RecoveryOracleTracker:
     failure_observed: bool = False
     consecutive_passes: int = 0
     recovered_at: Optional[datetime] = None
+    # Set while the harness holds the alert for the rule's `for:`. No alert has
+    # fired yet, so a healthy reading then is the hold restarting, not the
+    # incident recovering, and it must not count toward recovery.
+    alert_pending: bool = False
 
     def __post_init__(self) -> None:
         if self.started_at.tzinfo is None:
@@ -252,6 +256,12 @@ class RecoveryOracleTracker:
             if self.probe.require_failure_observation and not self.failure_observed:
                 detail = (
                     "healthy signal observed before the oracle was armed by a fault"
+                )
+                self.consecutive_passes = 0
+            elif self.alert_pending:
+                detail = (
+                    "healthy signal while the alert was pending: the rule's hold "
+                    "restarts and nothing has fired to recover from"
                 )
                 self.consecutive_passes = 0
             else:
@@ -398,6 +408,40 @@ def parse_prometheus_value(payload: Any) -> Optional[float]:
     return parsed
 
 
+def alert_rules_named(payload: Any, alert_name: str) -> list[dict[str, Any]]:
+    """The alerting rules called `alert_name` in a /api/v1/rules answer, each
+    with its hold (`for:`) in seconds and its labels.
+
+    Prometheus reports `for:` as `duration`, in seconds. A rule whose duration
+    does not read as a non-negative number is left out rather than guessed.
+    """
+    groups = ((payload or {}).get("data") or {}).get("groups") or []
+    found: list[dict[str, Any]] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        for rule in group.get("rules") or []:
+            if not isinstance(rule, dict) or rule.get("type", "alerting") != "alerting":
+                continue
+            if str(rule.get("name") or "") != alert_name:
+                continue
+            try:
+                hold = float(rule.get("duration") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(hold) or hold < 0:
+                continue
+            labels = rule.get("labels")
+            found.append(
+                {
+                    "group": group.get("name"),
+                    "for_seconds": hold,
+                    "labels": labels if isinstance(labels, dict) else {},
+                }
+            )
+    return found
+
+
 class PrometheusOracleClient:
     """Minimal direct Prometheus client, independent of Sentinel and MCP."""
 
@@ -415,6 +459,17 @@ class PrometheusOracleClient:
             {"Authorization": f"Bearer {bearer_token}"} if bearer_token else {}
         )
         self._timeout_seconds = timeout_seconds
+
+    async def alert_rules(self, client: Any, alert_name: str) -> list[dict[str, Any]]:
+        """The alerting rules named `alert_name` that this Prometheus evaluates."""
+        response = await client.get(
+            f"{self._base_url}/api/v1/rules",
+            params={"type": "alert"},
+            headers=self._headers,
+            timeout=self._timeout_seconds,
+        )
+        response.raise_for_status()
+        return alert_rules_named(response.json(), alert_name)
 
     async def query(self, client: Any, probe: RecoveryProbe) -> Optional[float]:
         response = await client.get(
