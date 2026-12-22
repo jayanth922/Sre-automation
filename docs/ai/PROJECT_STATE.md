@@ -48,14 +48,14 @@ Rule: batch fixes, verify offline, then spend.
 - **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
   2026-12-21/22): every saved cluster setting is tested (PR #81).
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
-  `tests/test_session_signout.py`), with the audit's minor items. Branch
-  `session-signout`: PR open.
+  `tests/test_session_signout.py`), with the audit's minor items
+  (PR #82, open).
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21): bench trials beside dashboard, metric-query, Slack and
   second-tenant traffic. Rehearsed at $0 on the Codespace: nothing failed;
-  isolation is INCOMPLETE there (a halted platform sends no live events).
+  isolation is INCOMPLETE there (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `c699e84` (boot restores
