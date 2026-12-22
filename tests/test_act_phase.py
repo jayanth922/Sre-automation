@@ -26,6 +26,8 @@ from sre_agent.act_phase import (  # noqa: E402
     execute_live_action_request,
     extract_incident_signals,
     live_outcome_summary,
+    needs_reading_before_write,
+    reading_before_write,
     verify_live,
 )
 from sre_agent.approval_flow import compute_action_hash  # noqa: E402
@@ -754,8 +756,8 @@ def test_verify_live_keeps_the_probes_reading_before_the_write(monkeypatch):
 
 
 def test_verify_live_says_when_nothing_was_read_before_the_write():
-    """The error-rate fallback takes no reading before the write: the key is
-    there and null, never silently absent."""
+    """Called with no reading from before the write, the error-rate fallback
+    keeps the key null and says why, never silently absent."""
     alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
 
     async def caller(tool, args):
@@ -764,6 +766,65 @@ def test_verify_live_says_when_nothing_was_read_before_the_write():
     out = asyncio.run(verify_live(_state(alert), caller))
     assert "original_value" in out and out["original_value"] is None
     assert out["threshold"] == 0.05
+    assert out["original_reading"]["not_taken"] == "no reading was taken before the write"
+    assert out["original_reading"]["promql"] == out["promql"]
+
+
+def test_only_a_mutation_on_the_error_rate_path_needs_a_reading_first():
+    no_alert = _state(FakeAlert("critical", {"service": "checkout-service"}))
+    alerted = _state(FakeAlert("critical", {"service": "checkout-service"}, alert_name="CheckoutErrors"))
+
+    def req(action_type):
+        return {"action": {"action_type": action_type}}
+
+    assert needs_reading_before_write(no_alert, [req("escalate"), req("restart")]) is True
+    assert needs_reading_before_write(no_alert, [req("escalate")]) is False
+    assert needs_reading_before_write(no_alert, []) is False
+    # The alert path's "before" is the alert itself (1.0).
+    assert needs_reading_before_write(alerted, [req("restart")]) is False
+
+
+def test_a_reading_before_the_write_says_why_it_was_not_taken():
+    state = _state(FakeAlert("critical", {"service": "checkout-service"}))
+    calls = []
+
+    async def caller(tool, args):
+        calls.append(args["query"])
+        return [{"value": [0, "0.25"]}]
+
+    async def failing(tool, args):
+        raise TimeoutError("prometheus")
+
+    async def empty(tool, args):
+        return []
+
+    taken = asyncio.run(reading_before_write(state, caller, write_started=False))
+    assert taken["value"] == 0.25 and taken["taken_at"] and "not_taken" not in taken
+    assert calls == [taken["promql"]]
+
+    rejoined = asyncio.run(reading_before_write(state, caller, write_started=True))
+    assert rejoined["value"] is None and "re-entered" in rejoined["not_taken"]
+    unknown = asyncio.run(reading_before_write(state, caller, write_started=None))
+    assert "could not say" in unknown["not_taken"]
+    assert len(calls) == 1  # neither of those read the metric
+
+    failed = asyncio.run(reading_before_write(state, failing, write_started=False))
+    assert failed["not_taken"] == "the metric query failed (TimeoutError)" and failed["taken_at"] is None
+    blank = asyncio.run(reading_before_write(state, empty, write_started=False))
+    assert blank["value"] is None and blank["not_taken"] == "the metric query returned no value"
+
+
+def test_verify_live_compares_against_the_reading_before_the_write():
+    state = _state(FakeAlert("critical", {"service": "checkout-service"}))
+
+    async def caller(tool, args):
+        return [{"value": [0, "0.02"]}]
+
+    before = {"value": 0.2, "taken_at": "2026-12-21T10:00:00+00:00", "promql": "q"}
+    out = json.loads(json.dumps(asyncio.run(verify_live(state, caller, reading_before=before))))
+    assert (out["original_value"], out["current_value"]) == (0.2, 0.02)
+    assert out["improvement_pct"] == pytest.approx(90.0)
+    assert out["original_reading"] == before
 
 
 @pytest.mark.parametrize("alert_name", ["InventorySlowQueries", ""])

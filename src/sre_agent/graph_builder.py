@@ -842,6 +842,7 @@ async def _act_gate_node(
                 from .temporal_client import (
                     execute_or_join_workflow,
                     temporal_enabled,
+                    workflow_started,
                 )
 
                 if not incident_id:
@@ -865,6 +866,36 @@ async def _act_gate_node(
                     f"incident-live-remediation-{incident_id}-"
                     f"{current_action_hash[:12]}"
                 )
+                # The error-rate probe reads its metric only after the write;
+                # its "before" has to be read here, and only while Temporal
+                # holds no workflow for this plan (a rejoined one may have
+                # written already). Never fatal: the write does not wait on it.
+                reading_before = None
+                from .act_phase import needs_reading_before_write
+
+                if needs_reading_before_write(state, action_requests):
+                    from .act_phase import reading_before_write
+                    from .executor import build_metrics_tool_caller
+
+                    try:
+                        started = await workflow_started(workflow_id)
+                        if started is False:
+                            metrics_caller = await build_metrics_tool_caller(
+                                execution_context
+                            )
+                        reading_before = await reading_before_write(
+                            state, metrics_caller, write_started=started
+                        )
+                    except Exception as reading_err:
+                        logger.warning(
+                            "Reading before the write failed (non-fatal): %s",
+                            type(reading_err).__name__,
+                        )
+                        reading_before = {
+                            "value": None,
+                            "taken_at": None,
+                            "not_taken": f"no metrics tool to read it with ({type(reading_err).__name__})",
+                        }
                 durable_result = await execute_or_join_workflow(
                     LiveRemediationWorkflow.run,
                     [
@@ -937,11 +968,17 @@ async def _act_gate_node(
                         not in NON_MUTATING_ACTIONS
                         for item in live_results
                     ):
-                        metrics_caller = await build_metrics_tool_caller(
-                            execution_context
-                        )
+                        if metrics_caller is None:
+                            metrics_caller = await build_metrics_tool_caller(
+                                execution_context
+                            )
                         wait = int(os.getenv("VERIFICATION_WAIT_SECONDS", "0"))
-                        report_payload["verification"] = await verify_live(state, metrics_caller, wait_seconds=wait)
+                        report_payload["verification"] = await verify_live(
+                            state,
+                            metrics_caller,
+                            wait_seconds=wait,
+                            reading_before=reading_before,
+                        )
                         logger.info(f"⚙️  ACT: verification → {report_payload['verification']['status']}")
                 except Exception as verify_err:
                     logger.warning(f"Verification failed (non-fatal): {verify_err}")

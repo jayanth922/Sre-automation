@@ -12,6 +12,7 @@ importable, so the dependency-light unit suite still runs everywhere.
 """
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -492,3 +493,141 @@ def test_no_plan_skips_act_cleanly():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def _live_error_rate_run(monkeypatch, started):
+    """An autonomous restart on an incident with no alert name, so the probe
+    falls back to the error rate. Records the order of metric reads and the
+    Temporal start."""
+    from sre_agent import act_phase, approval_flow, executor, temporal_client
+    from sre_agent.confidence_calibration import CalibratedConfidence
+
+    def fake_calibrated(raw, task, *args, **kwargs):
+        return CalibratedConfidence(
+            task="diagnosis" if task == "hypothesis" else "remediation",
+            raw_confidence=0.9 if raw is None else raw,
+            calibrated_probability=0.99,
+            artifact_version="mock",
+            artifact_sha256="mock",
+            autonomy_threshold=0.8,
+        )
+
+    async def unresolved(**_kwargs):
+        return False
+
+    events = []
+
+    async def metrics(tool, args):
+        written = any(kind == "write" for kind, _ in events)
+        events.append(("read", args["query"]))
+        return [{"value": [0, "0.01" if written else "0.4"]}]
+
+    async def build_caller(_context):
+        events.append(("build_caller", None))
+        return metrics
+
+    async def workflow_started(workflow_id):
+        events.append(("asked_temporal", workflow_id))
+        return started
+
+    async def execute_or_join(workflow, args, *, workflow_id, **_kwargs):
+        events.append(("write", workflow_id))
+        return {
+            "status": "COMPLETED",
+            "live_results": [
+                {"action_type": "restart", "target": "checkout-service", "status": "EXECUTED",
+                 "command": "restart checkout-service", "detail": "done"},
+            ],
+        }
+
+    monkeypatch.setattr(act_phase, "_configured_confidence", fake_calibrated)
+    monkeypatch.setattr(
+        act_phase,
+        "_configured_remediation_confidence",
+        lambda *_args, **_kwargs: (0.9, fake_calibrated(0.9, "remediation")),
+    )
+    monkeypatch.setattr(act_phase, "apply_skill_learning", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(approval_flow, "incident_is_resolved", unresolved)
+    monkeypatch.setattr(temporal_client, "temporal_enabled", lambda: True)
+    monkeypatch.setattr(temporal_client, "execute_or_join_workflow", execute_or_join)
+    monkeypatch.setattr(temporal_client, "workflow_started", workflow_started)
+    monkeypatch.setattr(executor, "build_metrics_tool_caller", build_caller)
+    monkeypatch.setenv("EXECUTOR_LIVE", "true")
+    monkeypatch.setenv("VERIFICATION_WAIT_SECONDS", "0")
+
+    alert = AlertContext(
+        alert_name="",
+        severity="warning",
+        labels={
+            "service": "checkout-service",
+            "namespace": "demo-app",
+            "error_rate": "0.02",
+            "slo_burn_rate": "0.5",
+            "saturation": "0.1",
+            "affected_services": "1",
+            "affected_pods": "1",
+            "dependency_count": "0",
+            "duration_seconds": "60",
+            "customer_scope": "single",
+            "slo_breached": "false",
+            "still_escalating": "false",
+            "error_rate_slope": "0",
+        },
+        annotations={},
+    )
+    plan = RemediationPlan(
+        plan_id="p-live-error-rate",
+        hypothesis="integration test",
+        actions=[
+            RemediationAction(
+                action_type="restart",
+                target="checkout-service",
+                parameters={"namespace": "demo-app"},
+                safety_check="ok",
+            ),
+        ],
+        estimated_duration="2m",
+        risk_level="low",
+        requires_approval=False,
+        verification_metrics=["error_rate"],
+    )
+    state = _state(plan, alert)
+    state["incident_id"] = "incident-live-error-rate"
+    state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
+    context = SimpleNamespace(organization_id="org-1", cluster_id="cluster-1", environment="production")
+    report = asyncio.run(_act_gate_node(state, context))["metadata"]["act_report"]
+    return report, events
+
+
+def test_error_rate_probe_reads_before_the_write_when_none_has_started(monkeypatch):
+    """The fallback probe's "before" used to be empty: nothing read the metric
+    until after the write. It is read once, ahead of the Temporal start, with
+    the same caller the probe then reuses."""
+    report, events = _live_error_rate_run(monkeypatch, started=False)
+
+    kinds = [kind for kind, _ in events]
+    assert kinds == ["asked_temporal", "build_caller", "read", "write", "read"]
+    assert events[2][1] == events[4][1]  # the same error-rate query both times
+    v = json.loads(json.dumps(report["verification"]))  # how it reaches the timeline
+    assert v["signal"] == "error_rate"
+    assert (v["original_value"], v["current_value"]) == (0.4, 0.01)
+    assert v["improvement_pct"] == pytest.approx(97.5)
+    assert v["status"] == "RESOLVED"
+    assert v["original_reading"]["value"] == 0.4
+    assert v["original_reading"]["taken_at"]
+    assert "not_taken" not in v["original_reading"]
+
+
+@pytest.mark.parametrize("started, why", [(True, "re-entered"), (None, "could not say")])
+def test_error_rate_probe_takes_no_before_reading_once_the_write_may_have_run(monkeypatch, started, why):
+    """A job-worker restart re-enters ACT and joins the workflow, whose writes
+    may have run: a reading then could be an "after" labelled "before"."""
+    report, events = _live_error_rate_run(monkeypatch, started=started)
+
+    kinds = [kind for kind, _ in events]
+    assert kinds == ["asked_temporal", "write", "build_caller", "read"]
+    v = report["verification"]
+    assert v["original_value"] is None
+    assert v["original_reading"]["value"] is None
+    assert why in v["original_reading"]["not_taken"]
+    assert v["status"] == "RESOLVED"  # the verdict never depended on it

@@ -296,10 +296,45 @@ test("the probe shows after and threshold, and says the before reading was not k
 })
 
 test("a before reading the probe never took says so, unlike one an older report left out", () => {
-  // verify_live's error-rate fallback reads nothing before the write and
-  // reports original_value: null (act_phase.py).
+  // Reports from before act_phase.reading_before_write: original_value null,
+  // no original_reading.
   const probe = value(probeWhy({ verification: { status: "RESOLVED", original_value: null, current_value: 0.01, signal: "error_rate" } }))
   assert.match(missing(probe.before), /Not taken: this signal is read only after the write/)
+})
+
+test("the error-rate probe's before reading shows when it was read, or why it was not", () => {
+  const taken = value(
+    probeWhy({
+      verification: {
+        status: "RESOLVED",
+        original_value: 0.4,
+        current_value: 0.01,
+        signal: "error_rate",
+        original_reading: { value: 0.4, taken_at: "2026-12-21T10:02:09+00:00", promql: "q" },
+      },
+    }),
+  )
+  assert.match(value(taken.before), /^0\.4.* \(read 2026-12-21 10:02 UTC, before the write\)$/)
+
+  const rejoined = value(
+    probeWhy({
+      verification: {
+        status: "RESOLVED",
+        original_value: null,
+        current_value: 0.01,
+        signal: "error_rate",
+        original_reading: {
+          value: null,
+          taken_at: null,
+          not_taken: "the act step re-entered a remediation already under way, so a reading now could follow the write",
+        },
+      },
+    }),
+  )
+  assert.equal(
+    missing(rejoined.before),
+    "Not taken: the act step re-entered a remediation already under way, so a reading now could follow the write.",
+  )
 })
 
 test("an alert probe glosses its readings and shows a before reading when one is recorded", () => {
