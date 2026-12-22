@@ -204,6 +204,29 @@ async def execute_or_join_workflow(
     return await handle.result()
 
 
+async def workflow_started(workflow_id: str) -> Optional[bool]:
+    """Whether Temporal already holds a workflow with this id.
+
+    ``False`` only when Temporal answers NOT_FOUND. ``None`` when it cannot
+    say (disabled, unreachable, any other error), so a caller that needs to
+    know a write has not begun never mistakes silence for "not started".
+    """
+    try:
+        client = await get_temporal_client()
+        if client is None:
+            return None
+        from temporalio.service import RPCError, RPCStatusCode
+
+        try:
+            await client.get_workflow_handle(workflow_id).describe()
+        except RPCError as exc:
+            return False if exc.status == RPCStatusCode.NOT_FOUND else None
+        return True
+    except Exception as exc:
+        logger.warning("Could not tell whether workflow %s started: %s", workflow_id, type(exc).__name__)
+        return None
+
+
 async def signal_workflow(
     workflow_id: str,
     signal_name: str,

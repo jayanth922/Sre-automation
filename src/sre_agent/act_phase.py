@@ -1483,8 +1483,79 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _error_rate_promql(state: Any) -> str:
+    """The fallback probe's query: the service's error rate over 5 minutes."""
+    from .nl_query import QueryIntent, build_promql
+    from .skill_store import signature_from_alert
+
+    service = signature_from_alert(_get(state, "alert_context")).service
+    return build_promql(
+        QueryIntent("error_rate", None if service == "unknown" else service, "5m")
+    )
+
+
+def needs_reading_before_write(
+    state: Any, action_requests: List[Dict[str, Any]]
+) -> bool:
+    """Whether the probe after these writes needs a reading taken first.
+
+    The alert path has its own "before": the alert was firing (1.0). The
+    error-rate fallback reads its metric only after the write, so without a
+    reading taken here its "before" stays empty. Only a mutation is probed, so
+    only a plan with one needs it.
+    """
+    alert_name = str(_get(_get(state, "alert_context"), "alert_name", "") or "").strip()
+    if alert_name:
+        return False
+    return any(
+        str((_get(request, "action", {}) or {}).get("action_type", "")).lower()
+        not in NON_MUTATING_ACTIONS
+        for request in action_requests
+    )
+
+
+async def reading_before_write(
+    state: Any, tool_caller: Any, *, write_started: Optional[bool]
+) -> Dict[str, Any]:
+    """The error rate the fallback probe compares against, or why none was taken.
+
+    ``write_started`` is whether Temporal already holds the remediation
+    workflow for this plan. A job-worker restart re-enters ACT and joins that
+    workflow, whose writes may have run already, so a reading taken then
+    could follow the write and is not taken at all. ``None`` (Temporal could
+    not say) is treated the same way: a "before" that may be an "after" is
+    worse than none.
+    """
+    from datetime import datetime, timezone
+
+    from .verification import parse_prom_value
+
+    promql = _error_rate_promql(state)
+    reading: Dict[str, Any] = {"value": None, "taken_at": None, "promql": promql}
+    if write_started is not False:
+        reading["not_taken"] = (
+            "the act step re-entered a remediation already under way, so a reading now could follow the write"
+            if write_started
+            else "Temporal could not say whether the write had already started"
+        )
+        return reading
+    try:
+        response = await tool_caller("get_metric", {"query": promql})
+    except Exception as exc:
+        reading["not_taken"] = f"the metric query failed ({type(exc).__name__})"
+        return reading
+    reading["taken_at"] = datetime.now(timezone.utc).isoformat()
+    reading["value"] = parse_prom_value(response)
+    if reading["value"] is None:
+        reading["not_taken"] = "the metric query returned no value"
+    return reading
+
+
 async def verify_live(
-    state: Any, tool_caller: Any, wait_seconds: int = 0
+    state: Any,
+    tool_caller: Any,
+    wait_seconds: int = 0,
+    reading_before: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Confirm a remediation worked by waiting for the incident's alert to clear.
 
@@ -1492,9 +1563,10 @@ async def verify_live(
     call it over, and the only threshold here that isn't invented — so that is
     what gets re-checked, polled until it clears or the budget runs out.
     Incidents with no alert behind them (a manually opened one) fall back to the
-    service's error rate. Injected caller → testable without a live cluster.
+    service's error rate, compared against ``reading_before`` (from
+    :func:`reading_before_write`) when one was taken. Injected caller →
+    testable without a live cluster.
     """
-    from .nl_query import QueryIntent, build_promql
     from .skill_store import signature_from_alert
     from .verification import alert_state_promql, verify_alert_cleared, verify_remediation
 
@@ -1539,18 +1611,30 @@ async def verify_live(
             "alert_name": alert_name,
         }
 
-    promql = build_promql(
-        QueryIntent("error_rate", None if service == "unknown" else service, "5m")
-    )
+    promql = _error_rate_promql(state)
     threshold = float(os.getenv("VERIFY_ERROR_THRESHOLD", "0.05"))
 
-    # No reading is taken before the write, so `original_value` stays None
-    # here and says so, rather than being left out.
+    # The verdict reads only the current value against the threshold; the
+    # reading before the write adds `improvement_pct` and the panel's
+    # "before". Without one, `original_value` stays None and
+    # `original_reading` says why, rather than either being left out.
+    before = reading_before if isinstance(reading_before, dict) else {
+        "value": None,
+        "taken_at": None,
+        "promql": promql,
+        "not_taken": "no reading was taken before the write",
+    }
+    value = before.get("value")
     outcome = await verify_remediation(
-        promql, threshold, tool_caller, wait_seconds=wait_seconds
+        promql,
+        threshold,
+        tool_caller,
+        original_value=float(value) if isinstance(value, (int, float)) else None,
+        wait_seconds=wait_seconds,
     )
     return {
         **asdict(outcome),
         "promql": promql,
         "signal": "error_rate",
+        "original_reading": before,
     }

@@ -48,6 +48,9 @@ export interface Verification {
   promql?: string
   signal?: string
   alert_name?: string
+  /** The error-rate fallback's reading from before the write
+   * (act_phase.reading_before_write), or why none was taken. */
+  original_reading?: { value?: number | null; taken_at?: string | null; promql?: string; not_taken?: string }
 }
 
 export interface LiveResult {
@@ -638,11 +641,7 @@ export function probeWhy(report: ActReport | null | undefined, stage: ReportStag
     value: {
       status: text(v.status) || "UNKNOWN",
       signal: signal === "alert_state" && text(v.alert_name) ? `alert ${text(v.alert_name)}` : signal || "unrecorded signal",
-      before: before !== null
-        ? { value: before }
-        : "original_value" in v
-          ? { missing: "Not taken: this signal is read only after the write." }
-          : { missing: "Not recorded: reports written before the reading was kept hold only the probe's last reading." },
+      before: beforeField(v, before),
       after: after !== null ? { value: after } : { missing: "No reading: the probe's query returned nothing." },
       threshold: threshold !== null ? { value: threshold } : { missing: "Not recorded." },
       improvement: num(v.improvement_pct) ? `${v.improvement_pct.toFixed(1)}%` : undefined,
@@ -650,6 +649,16 @@ export function probeWhy(report: ActReport | null | undefined, stage: ReportStag
       promql: text(v.promql) || undefined,
     },
   }
+}
+
+function beforeField(v: Verification, before: string | null): Field<string> {
+  const r = v.original_reading
+  if (before !== null) {
+    return { value: r?.taken_at ? `${before} (read ${fmtTime(r.taken_at)}, before the write)` : before }
+  }
+  if (text(r?.not_taken)) return { missing: `Not taken: ${text(r?.not_taken)}.` }
+  if ("original_value" in v) return { missing: "Not taken: this signal is read only after the write." }
+  return { missing: "Not recorded: reports written before the reading was kept hold only the probe's last reading." }
 }
 
 // ---------------------------------------------------------------------------

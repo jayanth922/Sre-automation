@@ -125,3 +125,65 @@ async def test_execute_or_join_attaches_to_existing_workflow(monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class _Handle:
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    async def describe(self):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return object()
+
+
+def _client_with(outcome):
+    class _Client:
+        def get_workflow_handle(self, workflow_id):
+            return _Handle(outcome)
+
+    async def fake_get_client():
+        return _Client()
+
+    return fake_get_client
+
+
+@pytest.mark.parametrize(
+    "outcome, want",
+    [
+        ("exists", True),
+        ("not_found", False),
+        ("unavailable", None),
+        ("other", None),
+    ],
+)
+def test_workflow_started_is_false_only_on_not_found(monkeypatch, outcome, want):
+    """The act step reads the error rate "before the write" only on False, so
+    silence or an error must never read as "not started"."""
+    import asyncio
+
+    from temporalio.service import RPCError, RPCStatusCode
+
+    raised = {
+        "exists": None,
+        "not_found": RPCError("no such workflow", RPCStatusCode.NOT_FOUND, b""),
+        "unavailable": RPCError("down", RPCStatusCode.UNAVAILABLE, b""),
+        "other": RuntimeError("boom"),
+    }[outcome]
+    monkeypatch.setattr(tc, "get_temporal_client", _client_with(raised))
+    assert asyncio.run(tc.workflow_started("wf-1")) is want
+
+
+def test_workflow_started_is_unknown_without_a_client(monkeypatch):
+    import asyncio
+
+    async def no_client():
+        return None
+
+    async def unreachable():
+        raise RuntimeError("Temporal enabled in production but unreachable")
+
+    monkeypatch.setattr(tc, "get_temporal_client", no_client)
+    assert asyncio.run(tc.workflow_started("wf-1")) is None
+    monkeypatch.setattr(tc, "get_temporal_client", unreachable)
+    assert asyncio.run(tc.workflow_started("wf-1")) is None
