@@ -1527,12 +1527,13 @@ async def verify_live(
             # these rules) plus a rollout to come back.
             min_clear_seconds=int(os.getenv("VERIFY_ALERT_MIN_CLEAR_SECONDS", "180")),
         )
+        # Every outcome field, copied whole: a hand-picked list dropped
+        # `original_value`, so the dashboard's probe "before" always read "Not
+        # recorded". On this path it is 1.0: the alert was firing when it
+        # opened the incident, and the gateway refuses a write to an incident
+        # already RESOLVED, so no resolve had arrived when the write began.
         return {
-            "status": outcome.status,
-            "current_value": outcome.current_value,
-            "threshold": outcome.threshold,
-            "improvement_pct": outcome.improvement_pct,
-            "detail": outcome.detail,
+            **asdict(outcome),
             "promql": alert_state_promql(alert_name, service),
             "signal": "alert_state",
             "alert_name": alert_name,
@@ -1543,15 +1544,13 @@ async def verify_live(
     )
     threshold = float(os.getenv("VERIFY_ERROR_THRESHOLD", "0.05"))
 
+    # No reading is taken before the write, so `original_value` stays None
+    # here and says so, rather than being left out.
     outcome = await verify_remediation(
         promql, threshold, tool_caller, wait_seconds=wait_seconds
     )
     return {
-        "status": outcome.status,
-        "current_value": outcome.current_value,
-        "threshold": threshold,
-        "improvement_pct": outcome.improvement_pct,
-        "detail": outcome.detail,
+        **asdict(outcome),
         "promql": promql,
         "signal": "error_rate",
     }

@@ -730,6 +730,66 @@ def test_verify_live_checks_the_alert_that_opened_the_incident(monkeypatch):
     assert out["alert_name"] == "InventorySlowQueries"
 
 
+def test_verify_live_keeps_the_probes_reading_before_the_write(monkeypatch):
+    """The dashboard's probe "before" reads `verification.original_value`.
+
+    A hand-picked copy of the outcome left it out, so every incident showed
+    "Not recorded" although the probe had the value: 1.0, the alert that
+    opened the incident was firing. JSON round trip: that is how the act
+    report reaches the timeline and the checkpoint.
+    """
+    monkeypatch.setenv("VERIFY_ALERT_MIN_CLEAR_SECONDS", "0")
+    alert = FakeAlert(
+        "warning",
+        {"service": "inventory-service", "namespace": "demo-app"},
+        alert_name="InventorySlowQueries",
+    )
+
+    async def caller(tool, args):
+        return '{"result":[],"series_total":0}'
+
+    out = json.loads(json.dumps(asyncio.run(verify_live(_state(alert), caller))))
+    assert (out["original_value"], out["current_value"]) == (1.0, 0.0)
+    assert out["improvement_pct"] == 100.0
+
+
+def test_verify_live_says_when_nothing_was_read_before_the_write():
+    """The error-rate fallback takes no reading before the write: the key is
+    there and null, never silently absent."""
+    alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
+
+    async def caller(tool, args):
+        return [{"value": [0, "0.01"]}]
+
+    out = asyncio.run(verify_live(_state(alert), caller))
+    assert "original_value" in out and out["original_value"] is None
+    assert out["threshold"] == 0.05
+
+
+@pytest.mark.parametrize("alert_name", ["InventorySlowQueries", ""])
+def test_verify_live_reports_every_field_of_the_probes_outcome(monkeypatch, alert_name):
+    """Both signal paths carry the whole VerificationOutcome, so a field added
+    there cannot be dropped on the way into the act report again."""
+    from dataclasses import fields
+
+    from sre_agent.verification import VerificationOutcome
+
+    monkeypatch.setenv("VERIFY_ALERT_MIN_CLEAR_SECONDS", "0")
+    alert = FakeAlert(
+        "warning",
+        {"service": "inventory-service", "namespace": "demo-app"},
+        alert_name=alert_name,
+    )
+
+    async def caller(tool, args):
+        if args["query"].startswith("ALERTS"):
+            return '{"result":[],"series_total":0}'
+        return [{"value": [0, "0.01"]}]
+
+    out = asyncio.run(verify_live(_state(alert), caller))
+    assert {f.name for f in fields(VerificationOutcome)} <= set(out)
+
+
 # The longest averaging window in the shipped alert rules (`rate(...[5m])`).
 # A correct fix cannot clear such an alert any sooner than this.
 ALERT_AVERAGING_WINDOW_SECONDS = 300
