@@ -41,19 +41,13 @@ Rule: batch fixes, verify offline, then spend.
 - PRs #63–#69 merged: 19-page audit (`docs/ai/FRONTEND_AUDIT.md`),
   Connections, password, invitations, the "Why this happened" panel and its
   one act report (`reportSource`), confirmed on the Codespace ($0).
-- PR #70 merged (master `c2716fa`): `GET /incidents/{id}/approvals` and
-  the Why panel's Approval card. Clicked through ($0): 0 issues.
-- PR #71 merged (master `1bf637a`): after a restart `/agent-metrics` serves
-  the run's saved job-row summaries (`evidence_source`, `after_approval`);
-  the panel's "Figures from" row. Clicked through at `1bf637a` ($0): 0 issues.
-- Branch `probe-baseline` (offline-verified): the error-rate probe reads
-  its "before" ahead of the Temporal start, only when Temporal answers
-  NOT_FOUND (`verification.original_reading`). Audit item 3 closes with it.
-- Rehearsals 4–8 VERIFIED_RECOVERED; 8 is reference.
-- **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
-  pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
-  - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`); leak scenario
-    blocked (meridian-shop limit).
+- PRs #70–#72 merged (master `b7e712b`): the approvals route and Approval
+  card; `/agent-metrics` serving saved job-row summaries after a restart
+  ("Figures from"); the error-rate probe's "before" reading
+  (`verification.original_reading`). #70–#71 clicked through ($0, 0 issues).
+- Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
+  every gradable criterion** (`3e216fc`, `docs/ai/AI_RESULTS.md`); the leak
+  scenario is blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `1bf637a` (boot restores
@@ -63,14 +57,15 @@ Rule: batch fixes, verify offline, then spend.
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
   how it shows what the agent did and why, not SaaS features. Audit items
-  1–3 are done once `probe-baseline` merges; 4–5 are demoted.
+  1–3 done; 4–5 demoted.
 - Learning on teaches the agent each run: back up and clear learned items
   first (with approval).
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge failed all 12 real
   causal chains; it opens no gate.
 - Not fixed: the bench alerts before the rule's hold; a failed run can
-  overwrite a verified `RB-AUTO-*` page; a no-error leak measures SEV4.
+  overwrite a verified `RB-AUTO-*` page; a no-error leak measures SEV4; the
+  ApprovalRequest row has no harness marker.
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
@@ -92,8 +87,8 @@ Rule: batch fixes, verify offline, then spend.
   touching prompts or models.
 
 ## Known blockers or risks
-- No paid run without pricing and approval. ≈$53.81 spent.
-- The ApprovalRequest row has no harness marker.
+- **One paid run, at the end** (owner, 2026-12-21; DECISIONS.md): none
+  before; price it and get approval. ≈$53.81 spent.
 - Refresh model prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
@@ -101,7 +96,14 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Merge `probe-baseline` once CI is green. Then, in a fresh session, size
-roadmap step 7's other half: replay evals as a CI gate (DECISIONS.md,
-2026-10-19). Read this file and `evals/benchmarks/release_evidence.py`
-first. Optional paid, with approval: dev batch n=3 on `3e216fc` (≈$23).
+Build what is left, then the one paid acceptance run. One session each, in
+order; batch the fixes and verify offline:
+1. Fix the "Not fixed" bugs under Active problem.
+2. Replay evals as a CI gate (roadmap step 7; start from
+   `evals/benchmarks/release_evidence.py`).
+3. Settings take effect: each saved cluster setting has a reader
+   (`approval_flow`, `policy_engine`, `agent_runtime`, `severity_telemetry`,
+   `runbook_generator`), but no test changes one and checks the next run.
+4. Acceptance harness: bench scenarios end to end while dashboard, NL-query,
+   Slack and approval requests run alongside, with the settings checks.
+   Rehearse at $0 (dry run), then price the paid run.

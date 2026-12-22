@@ -2840,3 +2840,23 @@ unchanged.
 **Rejected.** Using the LLM to write PromQL in the console: a read-only page
 doesn't need a model call, and validating free-form PromQL is the harder
 problem.
+
+## One paid acceptance run, once everything is built (2026-12-21)
+
+**Decision.** No paid run until the project is built. Then exactly one: bench
+scenarios end to end while dashboard, NL-query, Slack and approval requests
+run alongside, with checks that saved cluster settings changed what the
+agent did. The cancelled dev batch (n=3 on `3e216fc`, ≈$23) stays cancelled.
+
+**Reason.** The owner wants one run that shows the whole system working under
+ordinary use, not batches that each test one part.
+
+**Consequences.** Remaining work is ordered to serve that run: known bugs,
+replay evals in CI, settings-effect tests, and an acceptance harness that
+drives the concurrent requests and checks settings. The harness is rehearsed
+at $0 against the dry run's faked edges first, so the paid run finds no
+harness bugs. The run is priced and approved before launch. Its structured
+grade stays `INCOMPLETE` on the judge criteria (2026-12-20 decision).
+
+**Rejected alternative.** More paid batches along the way. Each would test a
+build that is about to change.
