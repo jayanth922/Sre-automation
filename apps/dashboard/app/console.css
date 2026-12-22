@@ -55,7 +55,9 @@
 .sx-nav .ct.approve{color:var(--person);background:var(--person-t)}
 .sx-nav .ct.approve ~ .ct{margin-left:0}
 .sx-rail .sp{flex:1;min-height:20px}
-.sx-who{border-top:1px solid var(--rule);padding:14px 24px 16px;font-size:13px;line-height:1.5}
+/* Pinned: the entries above are taller than a laptop window, which used to leave
+   Sign out below the fold of a sidebar nobody thinks to scroll. */
+.sx-who{position:sticky;bottom:0;flex:none;background:var(--panel);border-top:1px solid var(--rule);padding:12px 20px 14px 24px;font-size:13px;line-height:1.5}
 .sx-who a{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;text-decoration:none}
 .sx-who a:hover{text-decoration:underline}
 

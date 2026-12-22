@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
+import { SignOut } from "@/components/console/SignOut"
 import { Rail } from "@/components/console/Rail"
 import { ClusterContext } from "@/components/console/ClusterContext"
 import { BreakGlassBanner, LockProvider } from "@/components/console/BreakGlass"
@@ -122,9 +123,12 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
             <div className="sx-empty err" role="alert">
               Could not load this cluster. Check the API connection and try again.
             </div>
-            <button className="sx-btn primary" style={{ marginTop: 14 }} onClick={() => window.location.reload()}>
-              Retry
-            </button>
+            <div className="sx-btnrow">
+              <button className="sx-btn primary" onClick={() => window.location.reload()}>
+                Retry
+              </button>
+              <SignOut className="sx-btn">Sign out</SignOut>
+            </div>
           </main>
         </div>
       )

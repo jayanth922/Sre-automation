@@ -114,10 +114,10 @@ export function Rail({ cluster, openIncidents, awaitingApproval = 0, approvalDeg
         <Link href={`${base}/team#account`} title="Your account: change your password">
           {user?.email ?? "—"}
         </Link>
-        <span style={{ color: "var(--ink3)" }}>{cap(user?.role ?? "member")}</span>{" "}
-        <SignOut className="sx-link" style={{ marginLeft: 8 }}>
-          Sign out
-        </SignOut>
+        <div className="sx-row" style={{ justifyContent: "space-between", marginTop: 6 }}>
+          <span style={{ color: "var(--ink3)" }}>{cap(user?.role ?? "member")}</span>
+          <SignOut className="sx-btn small">Sign out</SignOut>
+        </div>
       </div>
     </aside>
   )

@@ -691,6 +691,9 @@ def test_a_failed_sign_out_does_not_look_like_one():
     # Every sign-out control goes through the one that shows the reason.
     callers = [p.name for d in ("app", "components") for p in (_DASH / d).rglob("*.tsx") if "logout" in p.read_text()]
     assert callers == ["SignOut.tsx"]
+    # The sidebar is taller than a laptop window; its footer must not scroll away.
+    who = re.search(r"^\.sx-who\{([^}]*)\}", (_DASH / "app" / "console.css").read_text(), re.M).group(1)
+    assert "position:sticky" in who and "bottom:0" in who
     # A stream left to its idle grace would ask for a ticket it cannot have.
     assert "onSessionEnd(" in (_DASH / "lib" / "useLiveStream.ts").read_text()
 
