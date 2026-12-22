@@ -3174,3 +3174,15 @@ user who has forgotten it has no way back in through the product.
   that was read still authorizes its fix when another page was not.
 - **Not done:** the runbook server fetches up to five full pages per search
   for excerpts and has no retry of its own. It is a protected release path.
+
+## The dashboard is an account of what the agent did (2026-12-22)
+
+- **Decision:** Every page leads with a sentence built from recorded facts
+  (`lib/account.ts`, `lib/audit.ts`), and colour says who acted: petrol for the
+  agent, plum for a person. Green, amber and red are only for state. An unknown
+  is named, never timed or coloured as healthy. Approvals stay in Slack.
+- **Reason:** The console exists to show what the agent did and why.
+- **Consequences:** The two bar fills (`--agent`, `--person-bar`) are chosen to
+  stay apart for colour-blind readers; the plum used for text is not, so do not
+  use it as a fill. Fixes approved by the test harness are never drawn as a
+  person's decision. Markdown is parsed to data, never to an HTML string.

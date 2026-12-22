@@ -20,10 +20,10 @@ interface Toast {
   detail?: string
 }
 
-const META: Record<Toast["kind"], { tone: string; label: string; icon: string }> = {
-  opened: { tone: "crit", label: "Incident opened", icon: "●" },
-  awaiting_approval: { tone: "warn", label: "Needs your approval", icon: "⏸" },
-  resolved: { tone: "ok", label: "Incident resolved", icon: "✓" },
+const META: Record<Toast["kind"], { tone: string; label: string }> = {
+  opened: { tone: "crit", label: "Incident opened" },
+  awaiting_approval: { tone: "warn", label: "Needs your approval" },
+  resolved: { tone: "ok", label: "Incident resolved" },
 }
 
 export function IncidentToasts() {
@@ -108,10 +108,10 @@ export function IncidentToasts() {
         }
         return (
           <div key={t.id} className={`sx-toast ${m.tone}`}>
-            <span className="ic" aria-hidden>{m.icon}</span>
+            <span className={`sx-sq ${m.tone}`} aria-hidden />
             <button className="body" onClick={go} title={t.incidentId ? "Open incident" : undefined}>
-              <div className="lbl">{m.label}</div>
-              <div className="ttl">{t.title}</div>
+              <span className="lbl">{m.label}</span>
+              <span className="ttl">{t.title}</span>
             </button>
             <button className="x" onClick={() => dismiss(t.id)} aria-label="Dismiss">×</button>
           </div>

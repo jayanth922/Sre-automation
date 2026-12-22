@@ -25,7 +25,7 @@ export function SignOut({ className, style, children }: { className?: string; st
         {children}
       </button>
       {err && (
-        <div role="alert" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--crit)", marginTop: 6 }}>
+        <div role="alert" className="sx-help crit">
           {err}
         </div>
       )}

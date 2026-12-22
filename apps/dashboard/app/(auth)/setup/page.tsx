@@ -1,19 +1,10 @@
 "use client"
 
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-
-const shell: CSSProperties = {
-  minHeight: "100vh",
-  background: "var(--paper)",
-  color: "var(--ink)",
-  fontFamily: "var(--font-sans), 'Hanken Grotesk', sans-serif",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: "48px 24px",
-}
+import { ErrorNote } from "@/components/console/ui"
+import { AuthField, AuthShell } from "@/components/auth/AuthShell"
 
 /**
  * Claiming a fresh install.
@@ -80,122 +71,42 @@ export default function SetupPage() {
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        throw new Error(data.detail || "Setup failed.")
+        throw new Error(data.detail || "Setup did not finish. Try again.")
       }
       const data = await res.json()
       // The claim signs you in, so there is no second trip through /login.
       login(data.access_token)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Setup failed.")
+      setError(err instanceof Error ? err.message : "Setup did not finish. Try again.")
     } finally {
       setLoading(false)
     }
   }
 
   if (checking) {
-    return (
-      <div style={shell}>
-        <div style={{ color: "var(--ink2)", fontSize: 13.5 }}>Checking this installation…</div>
-      </div>
-    )
+    return <AuthShell intro="Checking whether this installation is already set up." />
   }
 
   return (
-    <div style={shell}>
-      <div style={{ width: "100%", maxWidth: 460 }}>
-        <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-          <span className="tick" /> Sentinel
+    <AuthShell
+      title="Set up Sentinel"
+      intro="Create the first account. It becomes the admin of a new organization, and everyone after you joins by invitation. You connect clusters, Slack and the model afterwards, in Settings."
+    >
+      <form onSubmit={handleClaim} className="sx-form">
+        <AuthField id="setup-org" label="Organization name" value={form.organizationName} onChange={(e) => set("organizationName", e.target.value)} placeholder="Platform Engineering" autoComplete="organization" required />
+        <AuthField id="setup-name" label="Full name (optional)" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} autoComplete="name" />
+        <AuthField id="setup-email" label="Email" value={form.email} onChange={(e) => set("email", e.target.value)} type="email" autoComplete="username" required />
+        <AuthField id="setup-password" label="Password" value={form.password} onChange={(e) => set("password", e.target.value)} type="password" minLength={8} autoComplete="new-password" help="At least 8 characters." required />
+        <AuthField id="setup-confirm" label="Password again" value={form.confirm} onChange={(e) => set("confirm", e.target.value)} type="password" minLength={8} autoComplete="new-password" required />
+        <div className="sx-note warn" style={{ margin: 0 }}>
+          <b>Back up your encryption keys.</b> Sentinel keeps them in the <code>sentinel_keys</code> Docker volume. Back it
+          up together with the database: without the keys, a restored database cannot read your saved credentials.
         </div>
-        <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Set up Sentinel</h1>
-        <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 20, lineHeight: 1.6 }}>
-          Nobody has claimed this installation yet. Create the first account — it becomes the
-          administrator of a new organisation, and everyone after you joins by invitation.
-          Providers, Slack, clusters and the rest are configured in Settings afterwards; there is
-          nothing to edit on disk.
-        </p>
-
-        <form onSubmit={handleClaim} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div>
-            <label className="sx-label" htmlFor="setup-org">Organization name</label>
-            <input
-              id="setup-org"
-              className="sx-input"
-              placeholder="Platform Engineering"
-              value={form.organizationName}
-              onChange={(e) => set("organizationName", e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="setup-name">Full name</label>
-            <input
-              id="setup-name"
-              className="sx-input"
-              placeholder="optional"
-              value={form.fullName}
-              onChange={(e) => set("fullName", e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="setup-email">Email</label>
-            <input
-              id="setup-email"
-              className="sx-input"
-              type="email"
-              value={form.email}
-              onChange={(e) => set("email", e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="setup-password">Password</label>
-            <input
-              id="setup-password"
-              className="sx-input"
-              type="password"
-              minLength={8}
-              value={form.password}
-              onChange={(e) => set("password", e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="setup-confirm">Confirm password</label>
-            <input
-              id="setup-confirm"
-              className="sx-input"
-              type="password"
-              minLength={8}
-              value={form.confirm}
-              onChange={(e) => set("confirm", e.target.value)}
-              required
-            />
-          </div>
-
-          <div
-            className="sx-empty"
-            style={{ padding: 12, textAlign: "left", fontSize: 12.5, lineHeight: 1.6, color: "var(--ink2)" }}
-          >
-            <strong style={{ color: "var(--ink)" }}>Back up your encryption keys.</strong> On first
-            boot Sentinel generated a keystore in the <code>sentinel_keys</code> Docker volume. It
-            is what decrypts the credentials you are about to save in Settings — back it up
-            together with the database, because a database restored without it cannot read them.
-          </div>
-
-          {error && (
-            <div
-              className="sx-empty"
-              style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 12, textAlign: "left" }}
-            >
-              {error}
-            </div>
-          )}
-
-          <button className="sx-btn primary" type="submit" disabled={loading} style={{ maxWidth: 220 }}>
-            {loading ? "Setting up…" : "Create admin account"}
-          </button>
-        </form>
-      </div>
-    </div>
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <button className="sx-btn primary wide" type="submit" disabled={loading}>
+          {loading ? "Creating your account" : "Create admin account"}
+        </button>
+      </form>
+    </AuthShell>
   )
 }

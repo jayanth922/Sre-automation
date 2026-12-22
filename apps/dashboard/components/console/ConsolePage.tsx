@@ -27,19 +27,14 @@ export function ConsolePage({ crumb, title, live, updated, children }: ConsolePa
             <div className="sx-stamp">
               <span className={`sx-live${live ? "" : " off"}`}>
                 <span className="b" />
-                {live ? "LIVE · streaming" : "offline"}
+                {live ? "Live" : "Not connected, reload to update"}
               </span>
-              {updated && (
-                <>
-                  <br />
-                  {updated}
-                </>
-              )}
+              {updated && <span style={{ marginLeft: 10 }}>{updated}</span>}
             </div>
           )}
         </div>
       </div>
-      <div className="sx-body sx-view">{children}</div>
+      <div className="sx-body">{children}</div>
     </>
   )
 }

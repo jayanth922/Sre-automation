@@ -6,18 +6,25 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { ErrorNote, Spinner, useFreshness } from "@/components/console/ui"
+import { ErrorNote, SectionTitle, Spinner, useFreshness } from "@/components/console/ui"
+import { Account } from "@/components/console/Account"
+import { Markdown } from "@/components/console/Markdown"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
- 
-  apiErrorDetail,
+ apiErrorDetail,
+  fmtDateTimeUTC,
+  fmtSpan,
+  fmtTimeUTC,
+  incidentName,
+  incidentService,
   sourceTag,
   sev,
   statusBadge,
   timeAgo,
-  elapsed,
 } from "@/lib/console"
+import { accountSentence, accountSpans, actionText, executedActions, totalText } from "@/lib/account"
+import { opening, plainText } from "@/lib/markdown"
 import {
   type AgentMetrics,
   type ApprovalRecord,
@@ -26,6 +33,8 @@ import {
   type JobLite,
   type LiveResult,
   approvalLink,
+  approvalsWhy,
+  hypothesesWhy,
   isMissing,
   reportSource,
   timelineReports,
@@ -74,7 +83,7 @@ interface GateApproval {
 }
 
 const GATE_LABEL: Record<GateApproval["gate"], string> = {
-  start_fix: "Start fix in Temporal",
+  start_fix: "Start the fix",
   raise_pr: "Raise pull request",
   retry_fix: "Retry the fix",
   close_incident: "Hand off to manual review",
@@ -98,41 +107,18 @@ function pretty(s: string): string {
   return s.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-// Investigation text from the agent is prose/markdown-ish, not chat — render
-// paragraphs and bullet lists instead of dumping it as one unbroken blob.
-function FormattedText({ text }: { text: string }) {
-  const blocks = text.trim().split(/\n\s*\n/)
+const LONG = 320
+
+/** What the agent wrote at one step: its opening, with the rest one click away. */
+function StepText({ text }: { text: string }) {
+  if (text.length <= LONG) return <div className="ed" style={{ whiteSpace: "normal" }}><Markdown text={text} /></div>
   return (
     <>
-      {blocks.map((block, i) => {
-        const lines = block.split("\n").map((l) => l.trim()).filter(Boolean)
-        if (lines.length === 0) return null
-        const bulleted = lines.every((l) => /^[-*•]\s+/.test(l))
-        const numbered = lines.every((l) => /^\d+[.)]\s+/.test(l))
-        if (lines.length > 1 && (bulleted || numbered)) {
-          const items = lines.map((l) => l.replace(/^[-*•]\s+/, "").replace(/^\d+[.)]\s+/, ""))
-          const List = numbered ? "ol" : "ul"
-          return (
-            <List key={i} className="sx-fmt-list">
-              {items.map((it, j) => (
-                <li key={j}>{it}</li>
-              ))}
-            </List>
-          )
-        }
-        if (lines.length === 1 && /^#{1,4}\s+/.test(lines[0])) {
-          return (
-            <div key={i} className="sx-fmt-h">
-              {lines[0].replace(/^#{1,4}\s+/, "")}
-            </div>
-          )
-        }
-        return (
-          <p key={i} className="sx-fmt-p">
-            {lines.join(" ")}
-          </p>
-        )
-      })}
+      <div className="ed">{opening(plainText(text) || text, LONG)}</div>
+      <details>
+        <summary className="sx-tracesum">Read all of it</summary>
+        <div style={{ marginTop: 10 }}><Markdown text={text} /></div>
+      </details>
     </>
   )
 }
@@ -189,7 +175,7 @@ function SandboxVerifyCard({ codeFix }: { codeFix: Record<string, unknown> }) {
           {runs.map(([label, r]) => (
             <span key={label} role="cell" className={r?.signature_found ? "hit" : undefined}>
               {!r ? <span className="na">—</span>
-                : r.signature_found ? `present · line ${r.signature_line}` : "absent"}
+                : r.signature_found ? `present on line ${r.signature_line}` : "absent"}
             </span>
           ))}
         </div>
@@ -198,7 +184,7 @@ function SandboxVerifyCard({ codeFix }: { codeFix: Record<string, unknown> }) {
         r?.excerpt && r.excerpt.length > 0 ? (
           <details key={label}>
             <summary className="sx-tracesum">
-              {label} log · {r.excerpt_kind === "signature" ? "around the signature" : "last lines"}
+              {label}: log {r.excerpt_kind === "signature" ? "around the failure" : "ending"}
               {" "}({r.excerpt.length} of {r.total_lines ?? r.excerpt.length} lines)
             </summary>
             <pre className="sx-logbox">
@@ -216,7 +202,7 @@ function SandboxVerifyCard({ codeFix }: { codeFix: Record<string, unknown> }) {
       )}
       {patch && (
         <details>
-          <summary className="sx-tracesum">Patch under test · {patch.split("\n").length} lines</summary>
+          <summary className="sx-tracesum">Patch under test, {patch.split("\n").length} lines</summary>
           <pre className="sx-logbox">{patch}</pre>
         </details>
       )}
@@ -384,7 +370,7 @@ export default function IncidentConsolePage() {
 
   if (loading) {
     return (
-      <ConsolePage crumb="incidents" title="Incident" live={connected}>
+      <ConsolePage crumb={<Link href={`/clusters/${id}/incidents`}>Incidents</Link>} title="Incident" live={connected}>
         <Spinner />
       </ConsolePage>
     )
@@ -392,9 +378,9 @@ export default function IncidentConsolePage() {
 
   if (!tx) {
     return (
-      <ConsolePage crumb="incidents" title={txErr?.missing ? "Incident not found" : "Incident"} live={false}>
+      <ConsolePage crumb={<Link href={`/clusters/${id}/incidents`}>Incidents</Link>} title={txErr?.missing ? "Incident not found" : "Incident"} live={false}>
         {txErr?.missing ? (
-          <div className="sx-empty">No incident with this id exists in your organization.</div>
+          <div className="sx-empty">No incident with this id exists in your organization. It may have been deleted, or the link may be cut short.</div>
         ) : (
           <ErrorNote>Couldn’t load this incident: {txErr?.detail}</ErrorNote>
         )}
@@ -411,7 +397,7 @@ export default function IncidentConsolePage() {
   // cluster's investigation as this one's.
   if (tx.incident.cluster_id !== id) {
     return (
-      <ConsolePage crumb="incidents" title="Incident not found" live={false}>
+      <ConsolePage crumb={<Link href={`/clusters/${id}/incidents`}>Incidents</Link>} title="Incident not found" live={false}>
         <div className="sx-empty">
           This incident belongs to a different cluster. Open it from that
           cluster&apos;s incident list.
@@ -457,38 +443,77 @@ export default function IncidentConsolePage() {
   const verification = actReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
 
+  // The three answers at the top. Each falls back to why it has none.
+  const service = incidentService(inc.title)
+  const hyp = hypothesesWhy(events)
+  const lastRanked = isMissing(hyp) ? undefined : [...hyp.value].reverse().find((r) => !isMissing(r.ranking) && r.ranking.value.length > 0)
+  const topCause = lastRanked && !isMissing(lastRanked.ranking) ? lastRanked.ranking.value[0].hypothesis : null
+  const executed = executedActions(actReport)
+  const planned = actReport?.action_reports ?? []
+  const approvalView = approvalsWhy(approvals, approvalsErr, approvalLink(whySource, events))
+  const closedBy = isMissing(approvalView.rows) ? null : (approvalView.rows.value.find((r) => r.link) ?? approvalView.rows.value[0])
+  const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+  const now = updatedAt || new Date(inc.created_at).getTime()
+  const opened = new Date(inc.created_at).getTime()
+  const sinceOpen = (iso: string) => `${fmtSpan(new Date(iso).getTime() - opened)} in`
+
   return (
     <ConsolePage
       crumb={
         <>
-          <Link href={`/clusters/${id}/incidents`}>Incidents</Link> / {inc.id.slice(0, 8)}
+          <Link href={`/clusters/${id}/incidents`}>Incidents</Link>
+          {service && <span>on <Link href={`/clusters/${id}/services/${encodeURIComponent(service)}`}>{service}</Link></span>}
         </>
       }
-      title={inc.title}
+      title={incidentName(inc.title)}
       live={connected}
       updated={freshness}
     >
-      <Link href={`/clusters/${id}/incidents`} className="sx-back">
-        ← Incidents
-      </Link>
+      <Account
+        sentence={accountSentence(inc, actReport, awaitingApproval)}
+        context={
+          <>
+            <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
+            <span className={`sx-badge ${sv.tone === "sel" ? "neutral" : sv.tone}`}>{sv.label}</span>
+            <span title={fmtDateTimeUTC(inc.created_at)}>Opened {timeAgo(inc.created_at)}</span>
+            <span>{totalText(inc, now)}</span>
+          </>
+        }
+        spans={accountSpans(inc, events, approvals, now)}
+        answers={[
+          {
+            q: "Cause",
+            a: topCause ? opening(topCause, 230) : tx.summary ? opening(plainText(tx.summary), 230) : "The agent has not named a cause.",
+            note: topCause ? "The agent’s own ranking, not independently confirmed" : undefined,
+          },
+          {
+            q: executed.length > 0 ? "Fix" : planned.length > 0 ? "Proposed fix" : "Fix",
+            a: executed.length > 0
+              ? executed.map((x) => upper(actionText(x, "done"))).join(". ")
+              : planned.length > 0
+                ? planned.map((x) => upper(actionText(x, "todo"))).join(". ")
+                : "No change was made.",
+            note: closedBy
+              ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}`
+              : undefined,
+          },
+          {
+            q: "Did it work?",
+            a: verification
+              ? <><span className={`sx-badge ${liveStatusTone(verification.status === "RESOLVED" ? "OK" : verification.status)}`}>{verification.status === "RESOLVED" ? "Recovered" : upper((verification.status || "unknown").toLowerCase())}</span></>
+              : executed.length > 0 ? "No recovery check was recorded." : "Nothing ran, so there is nothing to check.",
+            note: verification?.detail ? upper(verification.detail) : undefined,
+          },
+        ]}
+      />
 
       <div className="sx-console">
         <div>
-          {/* header line */}
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
-            <span className={`sx-badge ${sv.tone}`}>{sv.label}</span>
-            <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
-            <span className="sx-mono" style={{ fontSize: 12, color: "var(--ink2)" }}>
-              opened {timeAgo(inc.created_at)} · {inc.resolved_at ? `resolved in ${elapsed(inc.created_at, inc.resolved_at)}` : `${elapsed(inc.created_at)} elapsed`}
-            </span>
-          </div>
-
-          {inc.description && (
-            <div className="sx-origin">
-              {/* The incident row does not record whether an alert or a person opened
-                  it, so the page says only what the description says. */}
-              <b>Origin.</b> {inc.description.split("\n\n")[0]}
-            </div>
+          {tx.summary && (
+            <>
+              <SectionTitle title="What the agent reported" />
+              <div style={{ marginTop: 12 }}><Markdown text={tx.summary} /></div>
+            </>
           )}
 
           <WhyPanel
@@ -505,17 +530,14 @@ export default function IncidentConsolePage() {
             events={events}
             artifacts={artifacts}
             artifactsError={artifactsErr}
-          />
-
-          {/* timeline */}
-          <div className="sx-phase" style={{ marginTop: 10 }}>
-            <span className="lbl">Investigation</span>
-            <span className="tag">{events.length} events · OODA</span>
-            <span className="rule" />
+          >
+          <div id="steps" className="sx-secttl" style={{ marginBottom: 14 }}>
+            <h2>The investigation, step by step</h2>
+            <span className="meta">{events.length} steps</span>
           </div>
 
           {events.length === 0 ? (
-            <div className="sx-empty">The agent hasn’t emitted investigation steps yet. This view updates live as it works.</div>
+            <div className="sx-empty">The agent has not recorded a step yet. Steps appear here as it works.</div>
           ) : (
             events.map((ev, idx) => {
               if (ev.event_type === "trace_step") {
@@ -538,16 +560,15 @@ export default function IncidentConsolePage() {
                         {pretty(step)}
                         <span className={`sx-badge ${badgeCls}`} style={{ marginLeft: 8 }}>{status}</span>
                       </div>
-                      {ev.content && <div className="ed"><FormattedText text={ev.content} /></div>}
+                      {ev.content && <StepText text={ev.content} />}
                       {blob && (
                         <details>
-                          <summary className="sx-tracesum">{diff ? "diff" : "logs"} ({blob.length} chars)</summary>
+                          <summary className="sx-tracesum">{diff ? "Show the diff" : "Show the logs"}</summary>
                           <pre className="sx-logbox">{blob}</pre>
                         </details>
                       )}
                       <div className="src">
-                        <span className="sx-t2 tool">trace</span>
-                        {String(ev.payload?.source ?? "executor")} · {timeAgo(ev.created_at)}
+                        {String(ev.payload?.source ?? "executor")}, <span title={fmtDateTimeUTC(ev.created_at)}>{sinceOpen(ev.created_at)}</span>
                       </div>
                     </div>
                   </div>
@@ -565,8 +586,7 @@ export default function IncidentConsolePage() {
                       <div className="et">{ev.title || "Sandbox verification"}</div>
                       <SandboxVerifyCard codeFix={codeFix as Record<string, unknown>} />
                       <div className="src">
-                        <span className="sx-t2 tool">sandbox</span>
-                        {ev.speaker_role || "executor"} · {timeAgo(ev.created_at)}
+                        Tested in a sandbox, <span title={fmtDateTimeUTC(ev.created_at)}>{sinceOpen(ev.created_at)}</span>
                       </div>
                     </div>
                   </div>
@@ -577,7 +597,7 @@ export default function IncidentConsolePage() {
               const conf = rawConf === null ? null : Math.round(rawConf <= 1 ? rawConf * 100 : rawConf)
               const confidenceLabel = ev.payload?.confidence_calibrated === true
                 ? "calibrated probability"
-                : "self-reported confidence · uncalibrated"
+                : "self-reported, uncalibrated"
               return (
                 <div className="sx-ev" key={ev.id ?? ev.sequence ?? idx}>
                   <div className="rl">
@@ -586,7 +606,10 @@ export default function IncidentConsolePage() {
                   </div>
                   <div className="c2">
                     <div className="et">
-                      {ev.title || pretty(ev.event_type)}
+                      {ev.event_type === "decision" && typeof ev.payload?.next_label === "string"
+                        ? ev.payload.next_agent === "aggregate" ? "Pulled the findings together" : `Asked the ${ev.payload.next_label}`
+                        : ev.event_type === "summary" ? "Wrote the report above"
+                        : ev.title || pretty(ev.event_type)}
                       {conf !== null && (
                         <span className="sx-conf">
                           {confidenceLabel}
@@ -597,10 +620,10 @@ export default function IncidentConsolePage() {
                         </span>
                       )}
                     </div>
-                    {ev.content && <div className="ed"><FormattedText text={ev.content} /></div>}
+                    {ev.content && ev.event_type !== "summary" && <StepText text={ev.content} />}
                     <div className="src">
-                      {tag && <span className={`sx-t2 ${tag.cls}`}>{tag.label}</span>}
-                      {ev.speaker_role || "agent"} · {timeAgo(ev.created_at)}
+                      {tag && <span className="sx-t2">{tag.label}</span>}
+                      <span title={fmtDateTimeUTC(ev.created_at)}>{sinceOpen(ev.created_at)}</span>
                     </div>
                   </div>
                 </div>
@@ -608,45 +631,92 @@ export default function IncidentConsolePage() {
             })
           )}
 
-          {tx.summary && (
-            <div className="sx-rootc">
-              <div className="h">◆ Root cause · Sentinel summary</div>
-              <h3>{inc.title}</h3>
-              <FormattedText text={tx.summary} />
-            </div>
-          )}
+          </WhyPanel>
+
+          <details id="calls" className="sx-fold" style={{ marginTop: 0 }} onToggle={(e) => { if (e.currentTarget.open && audit === null && !auditBusy) loadAudit() }}>
+            <summary>Every tool call <span className="meta">arguments, results and errors, as recorded</span></summary>
+            {auditBusy && <div className="sx-help">Loading the tool calls.</div>}
+            {auditErr && (
+              <div className="sx-empty err" role="alert">
+                {auditErr}{" "}
+                <button className="sx-link" onClick={loadAudit} disabled={auditBusy}>Try again</button>
+              </div>
+            )}
+            {audit?.length === 0 && (
+              <div className="sx-empty">No tool call is on file. Either none ran, or this incident is older than the recorder.</div>
+            )}
+            {audit && audit.length > 0 && (
+              <>
+                {audit.map((row) => (
+                  <div className="sx-action" key={row.id}>
+                    <div className="at">
+                      <span className={`sx-badge ${liveStatusTone(row.status ?? undefined)}`}>
+                        {(row.status ?? "info").toLowerCase()}
+                      </span>
+                      {row.tool_name || "—"}
+                      <span
+                        style={{
+                          marginLeft: "auto",
+                          fontWeight: 400,
+                          fontSize: 13,
+                          color: "var(--ink3)",
+                        }}
+                      >
+                        {row.agent_name || "agent"}
+                        {row.timestamp ? ` at ${fmtTimeUTC(row.timestamp)}` : ""}
+                      </span>
+                    </div>
+                    {row.error_message && (
+                      <div className="gate" style={{ color: "var(--crit)" }}>
+                        {row.error_message}
+                      </div>
+                    )}
+                    {(row.tool_args || row.result) && (
+                      <details>
+                        <summary className="sx-tracesum">
+                          Arguments and result
+                        </summary>
+                        {row.tool_args && (
+                          <div className="sx-logbox" style={{ maxHeight: 240, overflow: "auto" }}>
+                            {row.tool_args}
+                          </div>
+                        )}
+                        {row.result && (
+                          <div className="sx-logbox" style={{ maxHeight: 240, overflow: "auto" }}>
+                            {row.result}
+                          </div>
+                        )}
+                      </details>
+                    )}
+                  </div>
+                ))}
+                <div className="sx-dry">
+                  {audit.length} {audit.length === 1 ? "entry" : "entries"}, newest first.
+                  Arguments and results are redacted where they are written, not here.
+                </div>
+              </>
+            )}
+          </details>
         </div>
 
-        {/* right pane */}
-        <div>
-          <div className="sx-pane">
-            <div className="sx-pane-h">
-              <span className="tick" style={{ background: connected ? "var(--ok)" : "var(--ink3)" }} />
-              Live execution
-            </div>
-            {tx.summary && <div className="sx-origin" style={{ marginBottom: 10 }}>{tx.summary}</div>}
-            <div className="sx-dry" style={{ textAlign: "left", color: "var(--ink3)" }}>
-              {`All approvals and communication happen in the incident's Slack thread. This panel just mirrors what the agent is doing right now.`}
-            </div>
-          </div>
-
+        <aside className="sx-side">
           {gates.length > 0 && (
             <div className="sx-remedy">
-              <div className="h">⚙ Deterministic pipeline</div>
+              <div className="h">Approval steps</div>
               {gates.map((g) => (
-                <div className="sx-action" key={g.id} style={{ marginBottom: 10 }}>
+                <div className="sx-action" key={g.id}>
                   <div className="at">
                     <span
                       className={`sx-badge ${
-                        g.status === "approved" ? "ok" : g.status === "pending" ? "warn" : "sel"
+                        g.status === "approved" ? "ok" : g.status === "pending" ? "person" : "neutral"
                       }`}
                     >
-                      {g.status.toLowerCase()}
+                      {upper(g.status)}
                     </span>
                     {GATE_LABEL[g.gate]}
                   </div>
                   {g.status === "pending" && (
-                    <div className="ad">Expires {timeAgo(g.expires_at)}.</div>
+                    <div className="ad">Expires at {fmtTimeUTC(g.expires_at)} UTC.</div>
                   )}
                 </div>
               ))}
@@ -660,12 +730,12 @@ export default function IncidentConsolePage() {
 
           {inc.status === "pending_acknowledgment" && (
             <div className="sx-remedy">
-              <div className="h">⚙ Awaiting acknowledgment</div>
-              <div className="sx-action" style={{ marginBottom: 10 }}>
+              <div className="h">Needs acknowledgment</div>
+              <div className="sx-action">
                 <div className="at">
-                  <span className="sx-badge warn">verified</span> Live verification confirmed the fix
+                  The recovery check passed
                 </div>
-                <div className="ad">Not marked resolved yet — a human still needs to confirm it.</div>
+                <div className="ad">It is not marked resolved until a person confirms it.</div>
               </div>
               <div className="sx-dry">{`Reply "acknowledge" in the incident's Slack thread to mark this resolved.`}</div>
             </div>
@@ -673,11 +743,11 @@ export default function IncidentConsolePage() {
 
           {(actions.length > 0 || awaitingApproval) && (
             <div className="sx-remedy">
-              <div className="h">⚙ {liveResults.length > 0 ? "Live execution" : "Proposed remediation"}</div>
+              <div className="h">{liveResults.length > 0 ? "What it ran" : "Proposed fix"}</div>
               {actions.length === 0 ? (
                 <div className="sx-action">
                   <div className="at">
-                    <span className="sx-badge sel">gated</span> Sentinel has a remediation ready
+                    Sentinel has a fix ready
                   </div>
                   <div className="ad">Severity {sv.label}. Execution is paused pending approval.</div>
                 </div>
@@ -685,37 +755,24 @@ export default function IncidentConsolePage() {
                 actions.map((a, i) => {
                   const tone = liveStatusTone(a.status)
                   return (
-                    <div className="sx-action" key={i} style={{ marginBottom: 10 }}>
+                    <div className="sx-action" key={i}>
                       <div className="at">
-                        <span className={`sx-badge ${tone}`}>{(a.status || "pending").toLowerCase().replace(/_/g, " ")}</span>
-                        {a.action_type || "action"}
-                        {a.target && <span style={{ color: "var(--ink3)" }}> · {a.target}</span>}
+                        <span className={`sx-badge ${tone}`}>{upper((a.status || "pending").toLowerCase().replace(/_/g, " "))}</span>
+                        {upper((a.action_type || "action").replace(/_/g, " "))}
+                        {a.target && <span style={{ fontWeight: 400 }}>{a.target}</span>}
                       </div>
-                      {a.command && <div className="ad">{a.command}</div>}
-                      {a.detail && <div className="gate" style={{ color: "var(--ink2)" }}>{a.detail}</div>}
+                      {a.command && <div className="sx-logbox">{a.command}</div>}
+                      {a.detail && (a.detail.startsWith("{")
+                        ? <details><summary className="sx-tracesum">Full result</summary><div className="sx-logbox">{a.detail}</div></details>
+                        : <div className="ad">{a.detail}</div>)}
                     </div>
                   )
                 })
               )}
-              {verification && (
-                <div className="sx-action" style={{ marginBottom: 10 }}>
-                  <div className="at">
-                    <span className={`sx-badge ${liveStatusTone(verification.status)}`}>{(verification.status || "unknown").toLowerCase()}</span>
-                    verification
-                  </div>
-                  {typeof verification.current_value === "number" && typeof verification.threshold === "number" && (
-                    <div className="ad">
-                      {verification.current_value} vs threshold {verification.threshold}
-                      {typeof verification.improvement_pct === "number" && ` · ${verification.improvement_pct.toFixed(1)}% improvement`}
-                    </div>
-                  )}
-                  {verification.detail && <div className="gate" style={{ color: "var(--ink2)" }}>{verification.detail}</div>}
-                </div>
-              )}
               {aggregateDecision && (
-                <div className="sx-dry" style={{ textAlign: "left", marginTop: 8 }}>
-                  Gate decision: {aggregateDecision}
-                  {actSummary ? ` · ${actSummary}` : ""}
+                <div className="sx-dry">
+                  Plan decision: {aggregateDecision.replace(/_/g, " ")}.
+                  {actSummary ? ` ${actSummary}` : ""}
                 </div>
               )}
               {awaitingApproval && (
@@ -726,9 +783,9 @@ export default function IncidentConsolePage() {
 
           {agent && agent.total_runs > 0 && (
             <div className="sx-remedy">
-              <div className="h">◆ Agent run</div>
-              <div className="sx-kv"><span className="k">Recorded node time</span><span className="v">{(agent.total_ms / 1000).toFixed(1)}s</span></div>
-              <div className="sx-kv"><span className="k">Graph node runs</span><span className="v">{agent.total_runs}</span></div>
+              <div className="h">Time spent by the agent</div>
+              <div className="sx-kv"><span className="k">Working time</span><span className="v">{(agent.total_ms / 1000).toFixed(1)}s</span></div>
+              <div className="sx-kv"><span className="k">Steps run</span><span className="v">{agent.total_runs}</span></div>
               {agent.total_errors > 0 && (
                 <div className="sx-kv"><span className="k">Errors</span><span className="v" style={{ color: "var(--crit)" }}>{agent.total_errors}</span></div>
               )}
@@ -737,107 +794,23 @@ export default function IncidentConsolePage() {
                 .slice(0, 5)
                 .map(([name, n]) => (
                   <div className="sx-kv" key={name}>
-                    <span className="k">{name}</span>
-                    <span className="v">{n.runs}× · {(n.avg_ms / 1000).toFixed(1)}s avg</span>
+                    <span className="k">{upper(name.replace(/_/g, " "))}</span>
+                    <span className="v">{n.runs} × {(n.avg_ms / 1000).toFixed(1)}s</span>
                   </div>
                 ))}
             </div>
           )}
 
-          <div className="sx-remedy">
-            <div className="h">◆ Tool calls</div>
-            {audit === null ? (
-              <>
-                <div className="sx-action">
-                  <div className="at">
-                    <span className="sx-badge neutral">not loaded</span> Flight recorder
-                  </div>
-                  <div className="ad">
-                    Every tool call made for this incident, with its arguments, result and
-                    error. The timeline above is the curated account; this is the raw one.
-                  </div>
-                </div>
-                <div className="sx-btnrow">
-                  <button className="sx-btn" onClick={loadAudit} disabled={auditBusy}>
-                    {auditBusy ? "Loading…" : "Load tool calls"}
-                  </button>
-                </div>
-              </>
-            ) : audit.length === 0 ? (
-              <div className="sx-action">
-                <div className="at">
-                  <span className="sx-badge neutral">empty</span> Nothing recorded
-                </div>
-                <div className="ad">
-                  No tool call is on file for this incident. Either none ran, or this
-                  incident predates the flight recorder.
-                </div>
-              </div>
-            ) : (
-              <>
-                {audit.map((row) => (
-                  <div className="sx-action" key={row.id} style={{ marginBottom: 8 }}>
-                    <div className="at">
-                      <span className={`sx-badge ${liveStatusTone(row.status ?? undefined)}`}>
-                        {(row.status ?? "info").toLowerCase()}
-                      </span>
-                      {row.tool_name || "—"}
-                      <span
-                        style={{
-                          marginLeft: "auto",
-                          fontWeight: 400,
-                          fontSize: 11,
-                          color: "var(--ink3)",
-                        }}
-                      >
-                        {row.agent_name || "agent"}
-                        {row.timestamp ? ` · ${timeAgo(row.timestamp)}` : ""}
-                      </span>
-                    </div>
-                    {row.error_message && (
-                      <div className="gate" style={{ color: "var(--crit)" }}>
-                        {row.error_message}
-                      </div>
-                    )}
-                    {(row.tool_args || row.result) && (
-                      <details>
-                        <summary
-                          style={{
-                            cursor: "pointer",
-                            fontSize: 11,
-                            color: "var(--ink3)",
-                            marginTop: 7,
-                          }}
-                        >
-                          arguments and result
-                        </summary>
-                        {row.tool_args && (
-                          <div className="ad" style={{ maxHeight: 200, overflow: "auto" }}>
-                            {row.tool_args}
-                          </div>
-                        )}
-                        {row.result && (
-                          <div className="ad" style={{ maxHeight: 200, overflow: "auto" }}>
-                            {row.result}
-                          </div>
-                        )}
-                      </details>
-                    )}
-                  </div>
-                ))}
-                <div className="sx-dry" style={{ textAlign: "left", color: "var(--ink3)" }}>
-                  {audit.length} {audit.length === 1 ? "entry" : "entries"}, newest first.
-                  Arguments and results are redacted where they are written, not here.
-                </div>
-              </>
-            )}
-            {auditErr && (
-              <div className="sx-dry" style={{ textAlign: "left", color: "var(--crit)" }}>
-                {auditErr}
-              </div>
-            )}
-          </div>
-        </div>
+          <nav className="sx-remedy" aria-label="On this page">
+            <div className="h">On this page</div>
+            {[["why", "Why it chose this"], ["evidence", "Evidence it read"], ["steps", "Step by step"], ["learned", "What it learned"], ["run", "Run record"], ["calls", "Every tool call"]].map(([to, label]) => (
+              <a key={to} href={`#${to}`} className="sx-link" style={{ display: "block", padding: "4px 0", textDecoration: "none", width: "fit-content" }}
+                onClick={() => { const el = document.getElementById(to); if (el instanceof HTMLDetailsElement) el.open = true }}>
+                {label}
+              </a>
+            ))}
+          </nav>
+        </aside>
       </div>
     </ConsolePage>
   )

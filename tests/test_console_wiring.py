@@ -212,10 +212,8 @@ def test_the_incident_page_can_read_its_own_flight_recorder():
 def test_the_jobs_page_is_in_the_rail():
     """A page with no nav entry is only marginally less orphaned than no page."""
     rail = (_DASH / "components" / "console" / "Rail.tsx").read_text()
-    assert '{ n: "08", label: "Jobs", seg: "jobs" }' in rail
-    # The records section is numbered in sequence, so inserting Jobs has to
-    # push everything after it along.
-    assert '{ n: "11", label: "Settings", seg: "settings" }' in rail
+    assert '{ label: "Agent runs", seg: "jobs" }' in rail
+    assert '{ label: "Settings", seg: "settings" }' in rail
 
 
 def test_console_incident_status_vocabulary_matches_the_backend():
@@ -512,7 +510,7 @@ def test_a_failed_connection_check_says_why():
     assert "Could not run the connection check: ${connsErr" in src
     assert "ax.response?.data?.detail" in src
     # A configured row with an unknown result is not "not set".
-    assert 'c.configured ? "UNKNOWN" : "not set"' in src
+    assert 'c.configured ? "Unknown" : "Not set"' in src
 
 
 def test_a_password_can_be_changed_from_the_console():

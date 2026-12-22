@@ -1,13 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
 import { RemoveClusterControl } from "@/components/console/RemoveCluster"
-import { SectionTitle } from "@/components/console/ui"
+import { ErrorNote, SectionTitle } from "@/components/console/ui"
 import { apiErrorDetail } from "@/lib/console"
 
 interface ConnCheck {
@@ -41,7 +41,7 @@ const METRIC_FIELDS: {
   { key: "mem_query", label: "Memory query", def: "sum(container_memory_usage_bytes) / (1024*1024*1024)", kind: "input" },
   {
     key: "saturation_query",
-    label: "Saturation ratio query (optional)",
+    label: "Saturation ratio query",
     def: 'max(label_replace(avg(rate(process_cpu_seconds_total{job="$service"}[5m])) / avg(kube_pod_container_resource_limits{resource="cpu",container="$service"}), "resource", "cpu", "", "") or label_replace(max(process_resident_memory_bytes{job="$service"}) / max(kube_pod_container_resource_limits{resource="memory",container="$service"}), "resource", "memory", "", ""))',
     kind: "input",
     optional: true,
@@ -49,15 +49,15 @@ const METRIC_FIELDS: {
   },
   {
     key: "memory_saturation_query",
-    label: "Memory-to-limit query (optional)",
+    label: "Memory-to-limit query",
     def: 'max(process_resident_memory_bytes{job="$service"}) / max(kube_pod_container_resource_limits{resource="memory",container="$service"})',
     kind: "input",
     optional: true,
-    help: "Memory as a fraction of its limit, where 1.0 is the limit and the container is killed. $service is replaced as above. Severity reads it and its trend: a leak that will reach the limit within 15 minutes is rated at least SEV2 for a user-facing service (SEV3 otherwise), though no request has failed yet. The saturation query cannot stand in for it, because its max() hides which resource it read.",
+    help: "Memory as a fraction of its limit, where 1.0 is the limit and the container is killed. $service is replaced as above. Severity reads it and its trend: a leak that will reach the limit within 30 minutes is rated at least SEV2 for a user-facing service (SEV3 otherwise), though no request has failed yet. The saturation query cannot stand in for it, because its max() hides which resource it read.",
   },
   {
     key: "slo_target",
-    label: "Availability SLO target (optional)",
+    label: "Availability SLO target",
     def: "0.99",
     kind: "input",
     optional: true,
@@ -65,7 +65,7 @@ const METRIC_FIELDS: {
   },
   {
     key: "latency_slo_seconds",
-    label: "Latency SLO threshold in seconds (optional)",
+    label: "Latency SLO threshold in seconds",
     def: "1",
     kind: "input",
     optional: true,
@@ -73,7 +73,7 @@ const METRIC_FIELDS: {
   },
   {
     key: "latency_slo_target",
-    label: "Latency SLO target (optional)",
+    label: "Latency SLO target",
     def: "0.95",
     kind: "input",
     optional: true,
@@ -86,6 +86,25 @@ interface MetricFieldDiscovery {
   suggestion?: string | null
   note?: string | null
 }
+
+/** One setting: its name, its control, and what it is for. */
+function Field({ id, label, help, children }: { id: string; label: string; help?: ReactNode; children: ReactNode }) {
+  return (
+    <div>
+      <label className="sx-label" htmlFor={id}>{label}</label>
+      {children}
+      {help && <p className="sx-help">{help}</p>}
+    </div>
+  )
+}
+
+const KEEP = "Leave blank to keep the saved one"
+const TABS = [
+  ["infra", "Infrastructure"],
+  ["integrations", "Integrations"],
+  ["ai", "AI & metrics"],
+  ["safety", "Safety"],
+] as const
 
 export default function SettingsPage() {
   const { id } = useParams<{ id: string }>()
@@ -210,7 +229,7 @@ export default function SettingsPage() {
       }
     } catch (e) {
       const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      setModelsError(detail || "Could not load models.")
+      setModelsError(detail || "The model list could not be loaded.")
     } finally {
       setModelsLoading(false)
     }
@@ -224,7 +243,7 @@ export default function SettingsPage() {
       setDiscovery(data)
     } catch (e) {
       const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      setDiscoveryError(detail || "Could not discover metrics.")
+      setDiscoveryError(detail || "Prometheus could not be read, so nothing was suggested.")
     } finally {
       setDiscovering(false)
     }
@@ -283,412 +302,228 @@ export default function SettingsPage() {
       setTimeout(() => window.location.reload(), 700)
     } catch (e) {
       const ax = e as { response?: { data?: { detail?: string }; status?: number } }
-      setErr(ax.response?.status === 403 ? "Only admins can change cluster settings." : ax.response?.data?.detail ?? "Could not save.")
+      setErr(ax.response?.status === 403 ? "Only admins can change cluster settings." : ax.response?.data?.detail ?? "The settings could not be saved. Nothing was changed.")
     } finally {
       setSaving(false)
     }
   }
 
+  const saveSlackToken = async () => {
+    setSlackSavingToken(true)
+    setSlackErr(null)
+    try {
+      const { data } = await api.post<{ slack_team_id: string | null }>(
+        "/organization/slack/bot-token",
+        { bot_token: slackManualToken.trim() }
+      )
+      setSlackTeamId(data.slack_team_id ?? null)
+      setSlackManualToken("")
+    } catch (e) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      setSlackErr(detail || "Slack rejected this token.")
+    } finally {
+      setSlackSavingToken(false)
+    }
+  }
+
+  const failing = conns?.filter((c) => c.ok === false) ?? []
+  const working = conns?.filter((c) => c.ok === true).length ?? 0
+  const required = METRIC_FIELDS.filter((f) => !f.optional)
+  const optional = METRIC_FIELDS.filter((f) => f.optional)
+
+  const metricField = (f: (typeof METRIC_FIELDS)[number]) => {
+    const d = discovery?.[f.key]
+    const current = metrics[f.key] ?? ""
+    const candidates = d?.candidates ?? []
+    const selectOptions = current && !candidates.includes(current) ? [current, ...candidates] : candidates
+    const fieldId = `set-metric-${f.key}`
+    return (
+      <Field key={f.key} id={fieldId} label={f.label} help={f.help}>
+        {f.kind === "select" && selectOptions.length > 0 ? (
+          <select id={fieldId} className="sx-input" value={current} onChange={(e) => setMetrics({ ...metrics, [f.key]: e.target.value })}>
+            <option value="">Not set</option>
+            {selectOptions.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+          </select>
+        ) : (
+          <input
+            id={fieldId}
+            className={`sx-input ${f.key.endsWith("_query") ? "sx-mono" : ""}`}
+            placeholder={f.def}
+            value={current}
+            onChange={(e) => setMetrics({ ...metrics, [f.key]: e.target.value })}
+          />
+        )}
+        {f.kind === "input" && d?.suggestion && (
+          <div className="sx-row" style={{ marginTop: 6 }}>
+            <span className="sx-help" style={{ margin: 0 }}>Found on your Prometheus: <span className="sx-mono">{d.suggestion}</span></span>
+            <button type="button" className="sx-btn small" onClick={() => setMetrics({ ...metrics, [f.key]: d.suggestion as string })}>Use it</button>
+          </div>
+        )}
+        {d?.note && <p className="sx-help">{d.note}</p>}
+      </Field>
+    )
+  }
+
   return (
     <ConsolePage title="Settings">
-      <div style={{ maxWidth: 620 }}>
-        <SectionTitle
-          title="Connections"
-          meta="is this cluster actually wired up?"
-          action={
-            <button
-              className="sx-btn"
-              style={{ flex: "none", padding: "5px 10px", fontSize: 11.5 }}
-              onClick={checkConnections}
-              disabled={checking}
-            >
-              {checking ? "Checking…" : "Re-check"}
-            </button>
-          }
-        />
-        <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 10, marginBottom: 26 }}>
-          {conns === null ? (
-            <div className="sx-dry" style={{ textAlign: "left" }}>
-              {checking ? "Checking connections…" : `Could not run the connection check: ${connsErr ?? "no reason given"}.`}
-            </div>
-          ) : (
-            conns.map((c) => {
-              const color = c.ok === true ? "var(--ok)" : c.ok === false ? "var(--crit)" : "var(--ink3)"
-              const label = c.ok === true ? "OK" : c.ok === false ? "FAILING" : c.configured ? "UNKNOWN" : "not set"
-              return (
-                <div
-                  key={c.name}
-                  style={{ display: "flex", alignItems: "baseline", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--rule)" }}
-                >
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: color, flex: "none", transform: "translateY(2px)" }} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>
-                      {c.name}
-                      <span className="sx-mono" style={{ fontSize: 10.5, color, marginLeft: 8, letterSpacing: ".06em" }}>{label}</span>
-                    </div>
-                    <div style={{ fontSize: 12, color: "var(--ink2)", marginTop: 1 }}>{c.detail}</div>
-                  </div>
-                </div>
-              )
-            })
-          )}
-        </div>
+      <div className="sx-tabs" role="group" aria-label="Settings sections">
+        {TABS.map(([key, label]) => (
+          <button key={key} className={tab === key ? "on" : ""} aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </div>
 
-        <div className="sx-tabs">
-          <button className={tab === "infra" ? "on" : ""} onClick={() => setTab("infra")}>Infrastructure</button>
-          <button className={tab === "integrations" ? "on" : ""} onClick={() => setTab("integrations")}>Integrations</button>
-          <button className={tab === "ai" ? "on" : ""} onClick={() => setTab("ai")}>AI &amp; metrics</button>
-          <button className={tab === "safety" ? "on" : ""} onClick={() => setTab("safety")}>Safety</button>
-        </div>
-
-        {tab === "infra" && (
-          <div style={{ marginTop: 6 }}>
-            <SectionTitle title="Endpoints" meta="how the platform reaches your infrastructure" />
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
-              <div>
-                <label className="sx-label" htmlFor="set-name">Cluster name</label>
+      <div className="sx-console">
+        <div style={{ minWidth: 0 }}>
+          {tab === "infra" && (
+            <div className="sx-form" style={{ maxWidth: 620 }}>
+              <SectionTitle title="This cluster" />
+              <Field id="set-name" label="Cluster name">
                 <input id="set-name" className="sx-input" value={endpoints.name} onChange={(e) => setEndpoints({ ...endpoints, name: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-prom">Prometheus URL</label>
-                <input id="set-prom" className="sx-input" placeholder="https://prometheus.your-infra:9090" value={endpoints.prometheus_url} onChange={(e) => setEndpoints({ ...endpoints, prometheus_url: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-loki">Loki URL</label>
-                <input id="set-loki" className="sx-input" placeholder="https://loki.your-infra:3100" value={endpoints.loki_url} onChange={(e) => setEndpoints({ ...endpoints, loki_url: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-repo">GitHub repo</label>
-                <input id="set-repo" className="sx-input" placeholder="org/repo" value={endpoints.github_repo} onChange={(e) => setEndpoints({ ...endpoints, github_repo: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-gh-token">GitHub PAT</label>
-                <input
-                  id="set-gh-token"
-                  type="password"
-                  autoComplete="new-password"
-                  className="sx-input sx-mono"
-                  style={{ fontSize: 12 }}
-                  placeholder={cluster?.github_repo ? "•••••••••••••••• (already set — leave blank to keep)" : "ghp_… (repo scope)"}
-                  value={endpoints.github_token}
-                  onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })}
-                />
-                <div style={{ color: "var(--ink3)", fontSize: 11, marginTop: 4 }}>
-                  Used to read the repo above. Pull requests are opened with this deployment&apos;s own token, and refused if it writes to a different repo. Write-only — never echoed back.
-                </div>
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-k8s-server">Kubernetes API server</label>
-                <input
-                  id="set-k8s-server"
-                  className="sx-input sx-mono"
-                  style={{ fontSize: 12 }}
-                  placeholder="https://<host>:6443"
-                  value={endpoints.k8s_api_server}
-                  onChange={(e) => setEndpoints({ ...endpoints, k8s_api_server: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-k8s-token">Kubernetes token</label>
-                <input
-                  id="set-k8s-token"
-                  type="password"
-                  autoComplete="new-password"
-                  className="sx-input sx-mono"
-                  style={{ fontSize: 12 }}
-                  placeholder={cluster?.k8s_api_server ? "•••••••••••••••• (already set — leave blank to keep)" : "service account bearer token"}
-                  value={endpoints.k8s_token}
-                  onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })}
-                />
-                <div style={{ color: "var(--ink3)", fontSize: 11, marginTop: 4 }}>
-                  Used to read this cluster. Fixes (rollback, restart, scale) use this deployment&apos;s own credentials, and are refused if it writes to a different API server. Write-only — never echoed back.
-                </div>
-              </div>
-            </div>
-
-            <SectionTitle title="Scope" meta="what this cluster monitors" />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              Required. Every cluster is scoped to one Kubernetes namespace — its metrics, service view, and remediation blast radius are limited to that namespace. That&apos;s how multiple apps on the same Kubernetes each become their own cluster, and how tenants stay isolated from each other.
-            </p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, maxWidth: 320 }}>
-              <div>
-                <label className="sx-label" htmlFor="set-ns">Namespace</label>
-                <input id="set-ns" className="sx-input sx-mono" style={{ fontSize: 12 }} placeholder="e.g. production" value={endpoints.namespace} onChange={(e) => setEndpoints({ ...endpoints, namespace: e.target.value })} />
-              </div>
-            </div>
-
-            <SectionTitle title="Operations" meta="how this cluster is labelled and how long approvals live" />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              Optional. Leave either blank to inherit the deployment default. These are per-cluster
-              because one setting shared by every cluster cannot describe a staging namespace and a
-              production one served by the same platform.
-            </p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, maxWidth: 320 }}>
-              <div>
-                <label className="sx-label" htmlFor="set-env">Environment</label>
-                <select
-                  id="set-env"
-                  className="sx-input"
-                  value={endpoints.environment}
-                  onChange={(e) => setEndpoints({ ...endpoints, environment: e.target.value })}
-                >
-                  <option value="">(deployment default)</option>
-                  <option value="production">production</option>
-                  <option value="staging">staging</option>
-                  <option value="development">development</option>
-                  <option value="testing">testing</option>
+              </Field>
+              <Field id="set-ns" label="Namespace" help="Required. The agent reads and changes only this Kubernetes namespace. Connect each app or tenant as its own cluster.">
+                <input id="set-ns" className="sx-input" placeholder="production" value={endpoints.namespace} onChange={(e) => setEndpoints({ ...endpoints, namespace: e.target.value })} />
+              </Field>
+              <Field id="set-env" label="Environment" help="Labels this cluster's traces and run records.">
+                <select id="set-env" className="sx-input" value={endpoints.environment} onChange={(e) => setEndpoints({ ...endpoints, environment: e.target.value })}>
+                  <option value="">Use the deployment default</option>
+                  <option value="production">Production</option>
+                  <option value="staging">Staging</option>
+                  <option value="development">Development</option>
+                  <option value="testing">Testing</option>
                 </select>
-                <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 6 }}>
-                  Labels this cluster&apos;s traces and run manifests. An unrecognised value always
-                  reads back as production, so this never silently downgrades a production cluster.
-                </div>
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-ttl">Approval window (minutes)</label>
-                <input
-                  id="set-ttl"
-                  className="sx-input sx-mono"
-                  style={{ fontSize: 12 }}
-                  inputMode="numeric"
-                  placeholder="(deployment default: 30)"
-                  value={endpoints.approval_ttl_minutes}
-                  onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })}
-                />
-                <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 6 }}>
-                  How long a proposed remediation stays approvable before it goes stale.
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+              </Field>
+              <Field id="set-ttl" label="Minutes to approve a fix" help="After this long without an answer in Slack, a proposed fix expires.">
+                <input id="set-ttl" className="sx-input" placeholder="30, the deployment default" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />
+              </Field>
 
-        {tab === "integrations" && (
-          <div style={{ marginTop: 6 }}>
-            <SectionTitle title="Runbooks" meta="Notion (required — no runbooks without it)" />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              Point Sentinel at your team&apos;s runbook database in Notion. Share the database with a Notion integration and paste its token + the database ID. Notion is the only runbook source — without this configured, the catalog stays empty and the agent has no runbooks to search.
-            </p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
-              <div>
-                <label className="sx-label" htmlFor="set-notion-db">Notion database ID</label>
-                <input id="set-notion-db" className="sx-input sx-mono" style={{ fontSize: 12 }} autoComplete="off" placeholder="32-char database id" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-notion-key">Notion integration token</label>
-                <input id="set-notion-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.notion_database_id ? "•••••• (set — leave blank to keep)" : "ntn_…"} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} />
-              </div>
+              <SectionTitle title="Where the agent looks" />
+              <Field id="set-prom" label="Prometheus URL">
+                <input id="set-prom" className="sx-input" placeholder="https://prometheus.example.com:9090" value={endpoints.prometheus_url} onChange={(e) => setEndpoints({ ...endpoints, prometheus_url: e.target.value })} />
+              </Field>
+              <Field id="set-loki" label="Loki URL">
+                <input id="set-loki" className="sx-input" placeholder="https://loki.example.com:3100" value={endpoints.loki_url} onChange={(e) => setEndpoints({ ...endpoints, loki_url: e.target.value })} />
+              </Field>
+              <Field id="set-k8s-server" label="Kubernetes API server">
+                <input id="set-k8s-server" className="sx-input" placeholder="https://host:6443" value={endpoints.k8s_api_server} onChange={(e) => setEndpoints({ ...endpoints, k8s_api_server: e.target.value })} />
+              </Field>
+              <Field id="set-k8s-token" label="Kubernetes token" help="Only used to read the cluster. Fixes run with this deployment's own credentials, and are refused if those point at a different API server. A saved token is never shown.">
+                <input id="set-k8s-token" className="sx-input" placeholder={cluster?.k8s_api_server ? KEEP : "Service account token"} value={endpoints.k8s_token} onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
+              <Field id="set-repo" label="GitHub repository">
+                <input id="set-repo" className="sx-input" placeholder="org/repo" value={endpoints.github_repo} onChange={(e) => setEndpoints({ ...endpoints, github_repo: e.target.value })} />
+              </Field>
+              <Field id="set-gh-token" label="GitHub token" help="Only used to read the repository. Pull requests are opened with this deployment's own token, and refused if that writes to a different repository. A saved token is never shown.">
+                <input id="set-gh-token" className="sx-input" placeholder={cluster?.github_repo ? KEEP : "ghp_…"} value={endpoints.github_token} onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
             </div>
+          )}
 
-            <SectionTitle title="Slack" meta="incident notifications for the organization" />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              Connect Slack once per organization — every cluster&apos;s incidents post to it. Paste your Slack app&apos;s Bot User OAuth Token (<span className="sx-mono">xoxb-…</span>) from its &quot;OAuth &amp; Permissions&quot; page — verified against Slack before saving.
-            </p>
-            <div style={{ marginTop: 8 }}>
-              <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>
-                {slackTeamId ? `connected (${slackTeamId})` : slackLoadErr ? `unknown: ${slackLoadErr}` : "not connected"}
-              </span>
-              {slackErr && <div className="sx-dry" style={{ textAlign: "left", marginTop: 6, color: "var(--crit)" }}>{slackErr}</div>}
-            </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 10, maxWidth: 420 }}>
-              <input
-                type="password"
-                autoComplete="new-password"
-                className="sx-input sx-mono"
-                style={{ fontSize: 12 }}
-                placeholder="xoxb-…"
-                value={slackManualToken}
-                onChange={(e) => setSlackManualToken(e.target.value)}
-              />
-              <button
-                className="sx-btn"
-                style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-                disabled={!isAdmin || slackSavingToken || !slackManualToken.trim()}
-                onClick={async () => {
-                  setSlackSavingToken(true)
-                  setSlackErr(null)
-                  try {
-                    const { data } = await api.post<{ slack_team_id: string | null }>(
-                      "/organization/slack/bot-token",
-                      { bot_token: slackManualToken.trim() }
-                    )
-                    setSlackTeamId(data.slack_team_id ?? null)
-                    setSlackManualToken("")
-                  } catch (e) {
-                    const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-                    setSlackErr(detail || "Slack rejected this token.")
-                  } finally {
-                    setSlackSavingToken(false)
-                  }
-                }}
-              >
-                {slackSavingToken ? "Verifying…" : "Save token"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {tab === "ai" && (
-          <div style={{ marginTop: 6 }}>
-            <SectionTitle title="Agent brain" meta="Anthropic (Claude) — the only supported provider" />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              There is no platform default: leave the API key unset and investigations for this cluster refuse to run until one is configured here. Once set, it&apos;s validated against operator policy at run start and recorded as configured runtime metadata.
-            </p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12, maxWidth: 420 }}>
+          {tab === "integrations" && (
+            <div className="sx-form" style={{ maxWidth: 620 }}>
               <div>
-                <label className="sx-label" htmlFor="set-llm-key">API key</label>
-                <input id="set-llm-key" className="sx-input sx-mono" style={{ fontSize: 12 }} type="password" autoComplete="new-password" placeholder={cluster?.llm_provider ? "•••••• (set — leave blank to keep)" : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} />
-              </div>
-              <div>
-                <label className="sx-label" htmlFor="set-llm-url">Base URL (self-hosted / proxy)</label>
-                <input id="set-llm-url" className="sx-input sx-mono" style={{ fontSize: 12 }} placeholder="(default: api.anthropic.com)" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
-                <p style={{ color: "var(--ink2)", fontSize: 11.5, marginTop: 4, lineHeight: 1.5 }}>
-                  Moving to another host needs the API key entered again: the saved key is never sent to a new address.
+                <SectionTitle title="Notion runbooks" />
+                <p className="sx-lede">
+                  The agent only applies fixes a runbook prescribes, and Notion is where it reads them. Share your runbook
+                  database with a Notion integration, then paste both values here.
                 </p>
               </div>
+              <Field id="set-notion-db" label="Database ID">
+                <input id="set-notion-db" className="sx-input" placeholder="32 characters, from the database URL" value={endpoints.notion_database_id} onChange={(e) => setEndpoints({ ...endpoints, notion_database_id: e.target.value })} autoComplete="off" />
+              </Field>
+              <Field id="set-notion-key" label="Integration token" help="A saved token is never shown.">
+                <input id="set-notion-key" className="sx-input" placeholder={cluster?.notion_database_id ? KEEP : "ntn_…"} value={endpoints.notion_api_key} onChange={(e) => setEndpoints({ ...endpoints, notion_api_key: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
 
-              <div style={{ padding: 12, border: "1px solid var(--rule)", borderRadius: 6 }}>
-                <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    style={{ marginTop: 3 }}
-                    checked={endpoints.llm_router_enabled}
-                    onChange={(e) => setEndpoints({ ...endpoints, llm_router_enabled: e.target.checked })}
-                  />
-                  <span>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>Auto-route to the best model per task (recommended)</div>
-                    <div style={{ color: "var(--ink2)", fontSize: 11.5, marginTop: 2, lineHeight: 1.5 }}>
-                      Dynamically picks a faster/cheaper Claude model for routing and narration, and a stronger model for high-stakes reflection and planning steps. When on, there is no fixed model: every step gets the model its task calls for.
-                    </div>
-                  </span>
-                </label>
+              <div>
+                <SectionTitle
+                  title="Slack"
+                  meta={slackTeamId ? `connected to workspace ${slackTeamId}` : slackLoadErr ? `unknown: ${slackLoadErr}` : "not connected"}
+                />
+                <p className="sx-lede">
+                  Incidents are posted here, and fixes are approved here. One Slack connection serves every cluster in the
+                  organization.
+                </p>
               </div>
-
-              {!endpoints.llm_router_enabled && (
-                <div>
-                  <label className="sx-label" htmlFor="set-llm-model">Model</label>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    {models.length > 0 ? (
-                      <select
-                        id="set-llm-model"
-                        className="sx-input"
-                        style={{ flex: 1 }}
-                        value={endpoints.llm_model}
-                        onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })}
-                      >
-                        <option value="">Not configured</option>
-                        {models.map((m) => (
-                          <option key={m.id} value={m.id}>{m.display_name}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        id="set-llm-model"
-                        className="sx-input sx-mono"
-                        style={{ fontSize: 12, flex: 1 }}
-                        placeholder="e.g. claude-sonnet-5"
-                        value={endpoints.llm_model}
-                        onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className="sx-btn"
-                      style={{ flex: "none", padding: "5px 10px", fontSize: 11.5 }}
-                      onClick={loadModels}
-                      disabled={modelsLoading}
-                    >
-                      {modelsLoading ? "Loading…" : "Load available models"}
-                    </button>
-                  </div>
-                  {modelsError && <div style={{ color: "var(--crit)", fontSize: 11, marginTop: 4 }}>{modelsError}</div>}
+              <Field id="set-slack" label="Bot token" help="From your Slack app's OAuth & Permissions page. It is checked with Slack and saved by its own button, not by Save changes.">
+                <div className="sx-row" style={{ flexWrap: "nowrap" }}>
+                  <input id="set-slack" type="password" autoComplete="new-password" className="sx-input" placeholder="xoxb-…" value={slackManualToken} onChange={(e) => setSlackManualToken(e.target.value)} />
+                  <button className="sx-btn" disabled={!isAdmin || slackSavingToken || !slackManualToken.trim()} onClick={saveSlackToken}>
+                    {slackSavingToken ? "Checking" : "Save token"}
+                  </button>
                 </div>
-              )}
+                {slackErr && <ErrorNote>{slackErr}</ErrorNote>}
+              </Field>
             </div>
+          )}
 
-            <SectionTitle
-              title="Observability profile"
-              meta="your Prometheus conventions"
-              action={
-                <button
-                  type="button"
-                  className="sx-btn"
-                  style={{ flex: "none", padding: "5px 10px", fontSize: 11.5 }}
-                  onClick={discoverMetrics}
-                  disabled={discovering || !cluster?.prometheus_url}
-                  title={!cluster?.prometheus_url ? "Save a Prometheus URL on the Infrastructure tab first" : undefined}
-                >
-                  {discovering ? "Discovering…" : "Discover from Prometheus"}
-                </button>
-              }
-            />
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 8, lineHeight: 1.6 }}>
-              Every field except the two marked optional is required — the example shown as each placeholder is illustration only, never a fallback. Metrics, CPU/memory, and per-service views stay disabled until each required field is set explicitly, since the platform can&apos;t safely guess your metric names. Discovery only suggests values found on your own Prometheus — nothing is applied until you pick it and save.
-            </p>
-            <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 6, lineHeight: 1.6 }}>
-              The two optional fields let the severity engine measure urgency. Without them it cannot score urgency at all, so every incident classifies as unknown severity and every remediation plan waits for a human — safe, but never autonomous.
-            </p>
-            {discoveryError && <div style={{ color: "var(--crit)", fontSize: 11, marginTop: 4 }}>{discoveryError}</div>}
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
-              {METRIC_FIELDS.map((f) => {
-                const d = discovery?.[f.key]
-                const current = metrics[f.key] ?? ""
-                const candidates = d?.candidates ?? []
-                const selectOptions =
-                  current && !candidates.includes(current) ? [current, ...candidates] : candidates
-
-                return (
-                  <div key={f.key}>
-                    <label className="sx-label" htmlFor={`set-metric-${f.key}`}>{f.label}</label>
-                    {f.kind === "select" && selectOptions.length > 0 ? (
-                      <select
-                        id={`set-metric-${f.key}`}
-                        className="sx-input sx-mono"
-                        style={{ fontSize: 12 }}
-                        value={current}
-                        onChange={(e) => setMetrics({ ...metrics, [f.key]: e.target.value })}
-                      >
+          {tab === "ai" && (
+            <div className="sx-form" style={{ maxWidth: 620 }}>
+              <div>
+                <SectionTitle title="Model" />
+                <p className="sx-lede">The agent runs on Claude, using your own Anthropic key. Without a key it cannot investigate anything.</p>
+              </div>
+              <Field id="set-llm-key" label="Anthropic API key" help="A saved key is never shown.">
+                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_provider ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
+              <Field id="set-llm-url" label="API address (optional)" help="Only for a proxy or self-hosted gateway. If you change it, enter the key again: a saved key is never sent to a new address.">
+                <input id="set-llm-url" className="sx-input" placeholder="api.anthropic.com" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
+              </Field>
+              <label className="sx-check">
+                <input type="checkbox" checked={endpoints.llm_router_enabled} onChange={(e) => setEndpoints({ ...endpoints, llm_router_enabled: e.target.checked })} />
+                <span>
+                  <b>Choose the model for each step (recommended)</b>
+                  <span className="sx-help" style={{ display: "block" }}>
+                    Faster, cheaper Claude models route and summarize; stronger ones plan and review. Turn it off to use one
+                    model for everything.
+                  </span>
+                </span>
+              </label>
+              {!endpoints.llm_router_enabled && (
+                <Field id="set-llm-model" label="Model for every step">
+                  <div className="sx-row" style={{ flexWrap: "nowrap" }}>
+                    {models.length > 0 ? (
+                      <select id="set-llm-model" className="sx-input" value={endpoints.llm_model} onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })}>
                         <option value="">Not set</option>
-                        {selectOptions.map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
+                        {models.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
                       </select>
                     ) : (
-                      <input
-                        id={`set-metric-${f.key}`}
-                        className="sx-input sx-mono"
-                        style={{ fontSize: 12 }}
-                        placeholder={f.def}
-                        value={current}
-                        onChange={(e) => setMetrics({ ...metrics, [f.key]: e.target.value })}
-                      />
+                      <input id="set-llm-model" className="sx-input" placeholder="claude-sonnet-5" value={endpoints.llm_model} onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })} />
                     )}
-                    {f.help && (
-                      <div style={{ fontSize: 11, color: "var(--ink2)", marginTop: 4, lineHeight: 1.5 }}>
-                        {f.help}
-                      </div>
-                    )}
-                    {f.kind === "input" && d?.suggestion && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
-                        <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink2)" }}>
-                          Suggested: {d.suggestion}
-                        </span>
-                        <button
-                          type="button"
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "2px 8px", fontSize: 10.5 }}
-                          onClick={() => setMetrics({ ...metrics, [f.key]: d.suggestion as string })}
-                        >
-                          Use
-                        </button>
-                      </div>
-                    )}
-                    {d?.note && <div style={{ color: "var(--ink3)", fontSize: 11, marginTop: 4 }}>{d.note}</div>}
+                    <button type="button" className="sx-btn" onClick={loadModels} disabled={modelsLoading}>{modelsLoading ? "Loading" : "List models"}</button>
                   </div>
-                )
-              })}
+                  {modelsError && <ErrorNote>{modelsError}</ErrorNote>}
+                </Field>
+              )}
+
+              <div>
+                <SectionTitle
+                  title="Your metric names"
+                  action={
+                    <button type="button" className="sx-btn small" onClick={discoverMetrics} disabled={discovering || !cluster?.prometheus_url}>
+                      {discovering ? "Looking" : "Suggest from Prometheus"}
+                    </button>
+                  }
+                />
+                <p className="sx-lede">
+                  All {required.length} are required: until they are set, the agent and the Services page cannot read this
+                  cluster&apos;s metrics. The grey text is only an example. Suggestions are not applied until you pick them
+                  and save.
+                </p>
+                {!cluster?.prometheus_url && <p className="sx-help">Save a Prometheus URL on the Infrastructure tab to get suggestions.</p>}
+                {discoveryError && <ErrorNote>{discoveryError}</ErrorNote>}
+              </div>
+              {required.map(metricField)}
+
+              <div>
+                <SectionTitle title="How severity is judged" meta="optional" />
+                <p className="sx-lede">
+                  These let the agent measure how urgent an incident is. Without the saturation query or the availability
+                  target, every fix waits for a person.
+                </p>
+              </div>
+              {optional.map(metricField)}
             </div>
-          </div>
-        )}
+          )}
 
         {tab === "safety" && (
           <>
@@ -697,34 +532,50 @@ export default function SettingsPage() {
           </>
         )}
 
-        {err && <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 14, marginTop: 18 }}>{err}</div>}
-      </div>
+          {err && <ErrorNote>{err}</ErrorNote>}
 
-      {/* The break glass acts the moment it is clicked, so the save bar would be
-          lying if it sat under it -- "Applies to all tabs above" is exactly the
-          claim that tab breaks. */}
-      {tab !== "safety" && (
-        <div
-          style={{
-            position: "sticky",
-            bottom: 0,
-            marginTop: 28,
-            maxWidth: 620,
-            padding: "14px 0",
-            background: "var(--paper)",
-            borderTop: "1px solid var(--rule2)",
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-          }}
-        >
-          <button className="sx-btn primary" style={{ flex: "none", padding: "7px 18px" }} onClick={save} disabled={!isAdmin || saving}>
-            {saving ? "Saving…" : saved ? "Saved ✓" : "Save changes"}
-          </button>
-          {!isAdmin && <span className="sx-dry" style={{ textAlign: "left" }}>Only admins can change cluster settings.</span>}
-          <span style={{ color: "var(--ink3)", fontSize: 11 }}>Applies to all tabs above.</span>
+          {/* The emergency lock acts the moment it is clicked, so a save bar
+              under it would be lying: "Saves every tab" is exactly the claim
+              that tab breaks. */}
+          {tab !== "safety" && (
+            <div className="sx-savebar">
+              <button className="sx-btn primary" onClick={save} disabled={!isAdmin || saving}>
+                {saving ? "Saving" : saved ? "Saved" : "Save changes"}
+              </button>
+              <span className="sx-help">{isAdmin ? "Saves the changes on every tab." : "Only admins can change cluster settings."}</span>
+            </div>
+          )}
         </div>
-      )}
+
+        <aside className="sx-side">
+          <SectionTitle
+            title="Connections"
+            action={<button className="sx-btn small" onClick={checkConnections} disabled={checking}>{checking ? "Checking" : "Check again"}</button>}
+          />
+          {conns === null ? (
+            checking ? <p className="sx-help">Checking each connection.</p> : <ErrorNote>{`Could not run the connection check: ${connsErr ?? "no reason given"}.`}</ErrorNote>
+          ) : (
+            <>
+              <p className="sx-help" style={{ marginTop: 8 }}>
+                {working} of {conns.length} work{failing.length > 0 ? `. Failing: ${failing.map((c) => c.name).join(", ")}` : ""}.
+              </p>
+              {conns.map((c) => {
+                const tone = c.ok === true ? "ok" : c.ok === false ? "crit" : c.configured ? "warn" : "neutral"
+                const label = c.ok === true ? "Working" : c.ok === false ? "Failing" : c.configured ? "Unknown" : "Not set"
+                return (
+                  <div key={c.name} style={{ padding: "11px 0", borderBottom: "1px solid var(--rule)" }}>
+                    <div className="sx-row" style={{ justifyContent: "space-between" }}>
+                      <b style={{ fontWeight: 600 }}>{c.name}</b>
+                      <span className={`sx-badge ${tone}`}>{label}</span>
+                    </div>
+                    <div className="sx-help" style={{ overflowWrap: "anywhere" }}>{c.detail}</div>
+                  </div>
+                )
+              })}
+            </>
+          )}
+        </aside>
+      </div>
     </ConsolePage>
   )
 }

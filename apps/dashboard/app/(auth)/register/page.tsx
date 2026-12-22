@@ -1,19 +1,10 @@
 "use client"
 
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
-
-const shell: CSSProperties = {
-  minHeight: "100vh",
-  background: "var(--paper)",
-  color: "var(--ink)",
-  fontFamily: "var(--font-sans), 'Hanken Grotesk', sans-serif",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: "48px 24px",
-}
+import { ErrorNote } from "@/components/console/ui"
+import { AuthField, AuthShell } from "@/components/auth/AuthShell"
 
 export default function RegisterPage() {
   const router = useRouter()
@@ -61,11 +52,11 @@ export default function RegisterPage() {
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        throw new Error(data.detail || "Registration failed.")
+        throw new Error(data.detail || "The account could not be created. Try again.")
       }
       router.push("/login")
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Registration failed.")
+      setError(err instanceof Error ? err.message : "The account could not be created. Try again.")
     } finally {
       setLoading(false)
     }
@@ -73,68 +64,30 @@ export default function RegisterPage() {
 
   if (closed) {
     return (
-      <div style={shell}>
-        <div style={{ width: "100%", maxWidth: 420 }}>
-          <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-            <span className="tick" /> Sentinel
-          </div>
-          <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Registration is closed</h1>
-          <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24, lineHeight: 1.6 }}>
-            This installation has already been set up. Members join an existing organization by
-            invitation — ask one of its administrators to send you one.
-          </p>
-          <Link href="/login" className="sx-btn primary" style={{ maxWidth: 140 }}>
-            Sign in
-          </Link>
-        </div>
-      </div>
+      <AuthShell title="Registration is closed" intro="This installation is already set up, and people join by invitation. Ask one of its admins to send you a link.">
+        <Link href="/login" className="sx-btn primary">Sign in</Link>
+      </AuthShell>
     )
   }
 
   return (
-    <div style={shell}>
-      <div style={{ width: "100%", maxWidth: 420 }}>
-        <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-          <span className="tick" /> Sentinel
-        </div>
-        <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Create your account</h1>
-        <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24, lineHeight: 1.6 }}>
-          This creates a new organization with you as its admin. To join one that already exists,
-          ask an administrator for an invitation — entering its name here would make a second,
-          separate organization rather than joining theirs.
-        </p>
-
-        <form onSubmit={handleRegister} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div>
-            <label className="sx-label" htmlFor="reg-org">Organization name</label>
-            <input id="reg-org" className="sx-input" placeholder="sjsu" value={form.organizationName} onChange={(e) => set("organizationName", e.target.value)} required />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="reg-name">Full name</label>
-            <input id="reg-name" className="sx-input" placeholder="optional" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="reg-email">Email</label>
-            <input id="reg-email" className="sx-input" type="email" value={form.email} onChange={(e) => set("email", e.target.value)} required />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="reg-password">Password</label>
-            <input id="reg-password" className="sx-input" type="password" minLength={8} value={form.password} onChange={(e) => set("password", e.target.value)} required />
-          </div>
-          {error && (
-            <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 12, textAlign: "left" }}>
-              {error}
-            </div>
-          )}
-          <button className="sx-btn primary" type="submit" disabled={loading} style={{ maxWidth: 180 }}>
-            {loading ? "Creating…" : "Create account"}
-          </button>
-        </form>
-
-        <div style={{ marginTop: 24, fontSize: 13, color: "var(--ink2)" }}>
-          Already have an account? <Link href="/login" style={{ textDecoration: "underline", color: "var(--ink)" }}>Sign in</Link>
-        </div>
-      </div>
-    </div>
+    <AuthShell
+      title="Create your account"
+      intro="This creates a new organization with you as its admin. To join one that exists, ask its admin for an invitation instead: typing its name here makes a separate organization."
+    >
+      <form onSubmit={handleRegister} className="sx-form">
+        <AuthField id="reg-org" label="Organization name" value={form.organizationName} onChange={(e) => set("organizationName", e.target.value)} autoComplete="organization" required />
+        <AuthField id="reg-name" label="Full name (optional)" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} autoComplete="name" />
+        <AuthField id="reg-email" label="Email" value={form.email} onChange={(e) => set("email", e.target.value)} type="email" autoComplete="username" required />
+        <AuthField id="reg-password" label="Password" value={form.password} onChange={(e) => set("password", e.target.value)} type="password" minLength={8} autoComplete="new-password" help="At least 8 characters." required />
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <button className="sx-btn primary wide" type="submit" disabled={loading}>
+          {loading ? "Creating your account" : "Create account"}
+        </button>
+      </form>
+      <p style={{ marginTop: 24 }}>
+        Already have an account? <Link href="/login" className="sx-link">Sign in</Link>
+      </p>
+    </AuthShell>
   )
 }

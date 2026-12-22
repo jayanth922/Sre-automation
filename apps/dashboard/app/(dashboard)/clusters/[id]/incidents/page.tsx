@@ -7,7 +7,8 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { type Incident, type Severity, sev, statusBadge, timeAgo, elapsed } from "@/lib/console"
+import { IncidentRow } from "@/components/console/IncidentRow"
+import { type Incident, type Severity, incidentName, sev } from "@/lib/console"
 
 type Tab = "open" | "all" | "resolved"
 type SevFilter = "all" | Severity
@@ -73,7 +74,7 @@ export default function IncidentsPage() {
   const ql = q.trim().toLowerCase()
   const filtered = shown.filter((i) => {
     if (sevFilter !== "all" && i.severity !== sevFilter) return false
-    if (ql && !`${i.title} ${i.id} ${i.description ?? ""}`.toLowerCase().includes(ql)) return false
+    if (ql && !`${i.title} ${incidentName(i.title)} ${i.id} ${i.description ?? ""} ${i.summary ?? ""}`.toLowerCase().includes(ql)) return false
     return true
   })
   const filtersActive = ql !== "" || sevFilter !== "all"
@@ -93,7 +94,7 @@ export default function IncidentsPage() {
       return
     }
     if (!severity) {
-      setTriggerError("Pick a severity. Nothing here assumes one for you.")
+      setTriggerError("Pick a severity. There is no default.")
       return
     }
     setTriggering(true)
@@ -127,61 +128,41 @@ export default function IncidentsPage() {
     }
   }
 
-  const triggerButton = (
-    <button
-      type="button"
-      className="sx-btn"
-      style={{ flex: "none", padding: "5px 10px", fontSize: 11.5, marginLeft: "auto" }}
-      onClick={() => {
-        if (showTrigger) {
-          closeTrigger()
-        } else {
-          setTriggerError(null)
-          setTriggerResult(null)
-          setShowTrigger(true)
-        }
-      }}
-    >
-      {showTrigger ? "Cancel" : "Start investigation"}
-    </button>
-  )
-
   const triggerPanel = showTrigger && (
-    <div className="sx-dry" style={{ textAlign: "left", marginBottom: 14 }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 460 }}>
-        <div style={{ fontWeight: 500, fontSize: 12.5 }}>Start an investigation</div>
+    <div className="sx-card" style={{ marginTop: 16 }}>
+      <div className="sx-form sx-field">
         <div>
           <label className="sx-label" htmlFor="trigger-title">What is wrong</label>
           <input
             id="trigger-title"
             className="sx-input"
-            placeholder="e.g. Checkout p99 latency above 2s"
+            placeholder="Checkout p99 latency above 2s"
             value={trigger.title}
             onChange={(e) => setTrigger({ ...trigger, title: e.target.value })}
           />
-          <small style={{ color: "var(--ink3)", fontSize: 10.5 }}>
-            Reaches the agent as the alert name. If an incident with this exact title is
-            already open, that one is handed back and no second investigation starts.
-          </small>
+          <p className="sx-help">
+            The agent treats this as the alert name. If an incident with the same title is already open, you get that one
+            and no second investigation starts.
+          </p>
         </div>
-        <div>
-          <span className="sx-label">Severity</span>
-          <div className="sx-tabs" style={{ marginBottom: 0 }}>
+        <div role="group" aria-labelledby="trigger-sev">
+          <span className="sx-label" id="trigger-sev">Severity</span>
+          <div className="sx-row">
             {(["critical", "high", "medium", "low"] as Severity[]).map((s) => (
               <button
                 key={s}
                 type="button"
-                className={trigger.severity === s ? "on" : ""}
+                aria-pressed={trigger.severity === s}
+                className={`sx-btn small${trigger.severity === s ? " primary" : ""}`}
                 onClick={() => setTrigger({ ...trigger, severity: s })}
               >
                 {sev(s).label}
               </button>
             ))}
           </div>
-          <small style={{ color: "var(--ink3)", fontSize: 10.5, display: "block", marginTop: 6 }}>
-            No default — state what you actually observed. Severity drives the urgency the
-            agent plans against and the approval it needs before it changes anything.
-          </small>
+          <p className="sx-help">
+            Pick what you observed. It sets how urgently the agent plans and what approval it needs before changing anything.
+          </p>
         </div>
         <div>
           <label className="sx-label" htmlFor="trigger-desc">Context (optional)</label>
@@ -189,118 +170,124 @@ export default function IncidentsPage() {
             id="trigger-desc"
             className="sx-input"
             rows={3}
-            style={{ resize: "vertical", fontFamily: "inherit" }}
-            placeholder="What you saw, and where."
+            style={{ resize: "vertical" }}
+            placeholder="What you saw, and where"
             value={trigger.description}
             onChange={(e) => setTrigger({ ...trigger, description: e.target.value })}
           />
-          <small style={{ color: "var(--ink3)", fontSize: 10.5 }}>
-            The first paragraph becomes the alert summary. A line reading{" "}
-            <code>{'Labels: {"service": "checkout-service"}'}</code> is parsed into alert
-            labels, which is how the agent works out which service to look at.
-          </small>
+          <p className="sx-help">
+            To point the agent at a service, add a line such as{" "}
+            <code className="sx-mono">{'Labels: {"service": "checkout-service"}'}</code>
+          </p>
         </div>
-        {triggerError && <div style={{ color: "var(--crit)", fontSize: 11 }}>{triggerError}</div>}
-        <button
-          type="button"
-          className="sx-btn primary"
-          style={{ flex: "none", padding: "7px 18px", alignSelf: "flex-start" }}
-          onClick={startInvestigation}
-          disabled={triggering}
-        >
-          {triggering ? "Starting…" : "Start investigation"}
-        </button>
+        {triggerError && <div className="sx-help crit" role="alert">{triggerError}</div>}
+        <div className="sx-row">
+          <button type="button" className="sx-btn primary" onClick={startInvestigation} disabled={triggering}>
+            {triggering ? "Starting" : "Start investigation"}
+          </button>
+          <button type="button" className="sx-btn" onClick={closeTrigger} disabled={triggering}>Cancel</button>
+        </div>
       </div>
     </div>
   )
 
   const triggerNote = triggerResult && (
-    <div
-      className="sx-empty"
-      style={{ textAlign: "left", padding: 12, marginTop: 0, marginBottom: 12, fontSize: 12 }}
-    >
+    <div className={`sx-note ${triggerResult.matchedExisting ? "warn" : "ok"}`} role="status">
       {triggerResult.matchedExisting
-        ? "That title already had an open incident, so nothing new was created — the agent is on it already."
-        : "Investigation started. The agent is working it now."}{" "}
+        ? "An incident with that title is already open, so no new one was started."
+        : "Investigation started."}{" "}
       <Link href={`/clusters/${id}/incidents/${triggerResult.incident.id}`}>
-        {triggerResult.incident.title} · {triggerResult.incident.id.slice(0, 8)}
+        Open {incidentName(triggerResult.incident.title)}
       </Link>
     </div>
   )
+
+  const tabs: [Tab, string, number][] = [["open", "Open", open.length], ["resolved", "Resolved", resolved.length], ["all", "All", incidents.length]]
 
   return (
     <ConsolePage title="Incidents" live={connected} updated={freshness}>
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load incidents — the API may be unreachable. Retrying automatically.</ErrorNote>
+        <ErrorNote>Incidents could not be loaded. The API may be unreachable; this page retries every 30 seconds.</ErrorNote>
       ) : (
         <>
-          <div className="sx-tabs">
-            <button className={tab === "open" ? "on" : ""} onClick={() => setTab("open")}>
-              Open · {open.length}
-            </button>
-            <button className={tab === "all" ? "on" : ""} onClick={() => setTab("all")}>
-              All · {incidents.length}
-            </button>
-            <button className={tab === "resolved" ? "on" : ""} onClick={() => setTab("resolved")}>
-              Resolved · {resolved.length}
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: 10, margin: "10px 0 6px", flexWrap: "wrap", alignItems: "center" }}>
-            <input
-              className="sx-input"
-              style={{ maxWidth: 280 }}
-              placeholder="Search title, service, or id…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <div className="sx-tabs" style={{ marginBottom: 0 }}>
-              {(["all", "critical", "high", "medium", "low"] as SevFilter[]).map((s) => (
-                <button key={s} className={sevFilter === s ? "on" : ""} onClick={() => setSevFilter(s)}>
-                  {s === "all" ? "All sev" : sev(s).label}
+          <div className="sx-row" style={{ marginTop: 20, justifyContent: "space-between" }}>
+            <div className="sx-tabs" style={{ margin: 0 }}>
+              {tabs.map(([t, label, n]) => (
+                <button key={t} className={tab === t ? "on" : ""} aria-pressed={tab === t} onClick={() => setTab(t)}>
+                  {label}<span className="n">{n}</span>
                 </button>
               ))}
             </div>
-            {triggerButton}
+            {!showTrigger && (
+              <button
+                type="button"
+                className="sx-btn"
+                onClick={() => {
+                  setTriggerError(null)
+                  setTriggerResult(null)
+                  setShowTrigger(true)
+                }}
+              >
+                Start investigation
+              </button>
+            )}
           </div>
 
           {triggerPanel}
           {triggerNote}
 
+          {incidents.length > 0 && (
+            <div className="sx-row" style={{ marginTop: 14 }}>
+              <input
+                className="sx-input"
+                style={{ flex: "1 1 220px", maxWidth: 380 }}
+                aria-label="Search incidents"
+                placeholder="Search by title, service or finding"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+              <select
+                className="sx-input"
+                style={{ width: "auto" }}
+                aria-label="Severity"
+                value={sevFilter}
+                onChange={(e) => setSevFilter(e.target.value as SevFilter)}
+              >
+                <option value="all">Any severity</option>
+                {(["critical", "high", "medium", "low"] as Severity[]).map((s) => (
+                  <option key={s} value={s}>{sev(s).label}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {filtered.length === 0 ? (
             <Empty>
-              {filtersActive
-                ? "No incidents match your filters."
-                : tab === "open"
-                  ? "No open incidents. Telemetry is quiet."
-                  : "No incidents here."}
+              {filtersActive ? (
+                <>
+                  No incident here matches.{" "}
+                  <button className="sx-link" onClick={() => { setQ(""); setSevFilter("all") }}>Clear the filters</button>
+                </>
+              ) : incidents.length === 0 ? (
+                "No incidents yet. One opens when an alert arrives, or when you start an investigation yourself."
+              ) : tab === "open" ? (
+                <>
+                  No incident is open.{" "}
+                  <button className="sx-link" onClick={() => setTab("resolved")}>See the {resolved.length} resolved</button>
+                </>
+              ) : (
+                "No incident has been resolved yet."
+              )}
             </Empty>
           ) : (
-            filtered
-              .slice()
-              .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
-              .map((i) => {
-                const sv = sev(i.severity)
-                const sb = statusBadge(i.status, i.summary)
-                return (
-                  <Link key={i.id} href={`/clusters/${id}/incidents/${i.id}`} className="sx-inc">
-                    <div className={`sv ${sv.cls}`}>{sv.label}</div>
-                    <div className="b2">
-                      <div className="t">{i.title}</div>
-                      <div className="m">
-                        {i.id.slice(0, 8)} · opened {timeAgo(i.created_at)}
-                        {i.resolved_at ? ` · resolved ${timeAgo(i.resolved_at)}` : ""}
-                      </div>
-                    </div>
-                    <div className="clock">
-                      <small>{sb.label}</small>
-                      {elapsed(i.created_at, i.resolved_at)}
-                    </div>
-                  </Link>
-                )
-              })
+            <div className="sx-list">
+              {filtered
+                .slice()
+                .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
+                .map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} />)}
+            </div>
           )}
         </>
       )}

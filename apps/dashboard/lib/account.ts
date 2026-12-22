@@ -1,0 +1,139 @@
+// The account of an incident: what happened in one sentence, and how long each
+// part of it took. Built only from recorded facts. A part with no recorded end
+// is named as such, never timed by guess.
+
+import { type Incident, fmtSpan, incidentName, incidentService, statusBadge } from "./console.ts"
+import type { ActReport, ApprovalRecord, TimelineEventLite } from "./why.ts"
+
+const VERB: Record<string, [done: string, todo: string]> = {
+  rollback: ["rolled back", "roll back"],
+  restart: ["restarted", "restart"],
+  scale: ["scaled", "scale"],
+  recreate_pod: ["recreated a pod of", "recreate a pod of"],
+  patch: ["patched", "patch"],
+  config_change: ["changed the configuration of", "change the configuration of"],
+  revert_commit: ["reverted a commit in", "revert a commit in"],
+  escalate: ["escalated", "escalate"],
+  inspect: ["inspected", "inspect"],
+}
+
+interface Act { action_type?: string; target?: string }
+
+export function actionText(a: Act, tense: "done" | "todo"): string {
+  const type = a.action_type ?? "action"
+  const v = VERB[type]
+  const target = a.target || "its target"
+  if (v) return `${v[tense === "done" ? 0 : 1]} ${target}`
+  return `${tense === "done" ? "ran" : "run"} ${type.replace(/_/g, " ")} on ${target}`
+}
+
+const joined = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`)
+
+export function executedActions(report: ActReport | null): Act[] {
+  return (report?.live_results ?? []).filter((r) => /^(EXECUTED|SUCCESS)$/i.test(r.status ?? ""))
+}
+
+export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, awaiting: boolean): string {
+  const name = incidentName(inc.title)
+  const service = incidentService(inc.title)
+  const about = service ? `${name} on ${service}` : name
+  const done = executedActions(report).map((a) => actionText(a, "done"))
+  const planned = (report?.action_reports ?? []).map((a) => actionText(a, "todo"))
+  const verdict = report?.verification?.status?.toUpperCase()
+
+  if (awaiting && inc.status !== "resolved") {
+    return planned.length
+      ? `Sentinel wants to ${joined(planned)} and is waiting for a person to approve it.`
+      : "Sentinel has a fix ready and is waiting for a person to approve it."
+  }
+  if (inc.status === "investigating") return `Sentinel is investigating: ${about}.`
+  if (inc.status === "remediation_in_progress") {
+    return planned.length ? `Sentinel is applying the fix: ${joined(planned)}.` : "Sentinel is applying the fix."
+  }
+  if (done.length) {
+    const did = `Sentinel ${joined(done)}`
+    if (verdict === "RESOLVED") {
+      return inc.status === "pending_acknowledgment"
+        ? `${did} and the recovery check passed. A person still has to acknowledge it.`
+        : `${did} and the recovery check passed.`
+    }
+    if (verdict === "FAILED") return `${did}, but the problem did not clear.`
+    return `${did}, but recovery was not confirmed.`
+  }
+  if (inc.status === "remediation_failed") return "The fix failed and the problem has not cleared."
+  if (inc.status === "verification_unknown") return "A fix ran, but recovery was not confirmed."
+  if (inc.status === "pending_acknowledgment") return "The fix was verified. A person still has to acknowledge it."
+  if (inc.status === "investigated") return "Sentinel investigated and changed nothing."
+  if (inc.status === "resolved") {
+    return report ? "Resolved, with no change made by Sentinel." : "Resolved. There is no record here of what fixed it."
+  }
+  const badge = statusBadge(inc.status, inc.summary).label
+  if (badge !== "Open") return `${badge}. The incident is still open.`
+  return `${about} is open.`
+}
+
+export type Who = "agent" | "person" | "wait" | "check" | "running"
+
+export interface Span { who: Who; label: string; ms: number }
+
+/** Alert to resolution, split where the record says one part ended. */
+export function accountSpans(
+  inc: Pick<Incident, "created_at" | "resolved_at">,
+  events: readonly TimelineEventLite[],
+  approvals: readonly ApprovalRecord[] | null,
+  nowMs: number,
+): Span[] {
+  const ms = (iso?: string | null) => (iso ? new Date(iso).getTime() : NaN)
+  const start = ms(inc.created_at)
+  const end = inc.resolved_at ? ms(inc.resolved_at) : nowMs
+  const open = !inc.resolved_at
+  if (Number.isNaN(start) || !(end > start)) return []
+
+  const at = (type: string, after = start) =>
+    events.filter((e) => e.event_type === type).map((e) => ms(e.created_at)).find((t) => t >= after && t <= end)
+  const asked = at("approval")
+  const reported = asked ?? at("act") ?? at("summary")
+  const spans: Span[] = []
+  const push = (who: Who, label: string, from: number, to: number) => {
+    if (to > from) spans.push({ who, label, ms: to - from })
+  }
+
+  if (reported === undefined) {
+    push(open ? "running" : "agent", open ? "Investigating" : "Until it closed, with no report", start, end)
+    return spans
+  }
+  push("agent", "Investigating", start, reported)
+  let cursor = reported
+  if (asked !== undefined) {
+    const decision = (approvals ?? [])
+      .map((a) => ({ t: ms(a.decided_at), by: a.decided_by }))
+      .filter((d) => d.t >= asked && d.t <= end)
+      .sort((a, b) => a.t - b.t)[0]
+    if (!decision) {
+      const acted = at("act", asked)
+      if (acted === undefined) {
+        push("person", open ? "Waiting for a person" : "After asking for approval", asked, end)
+        return spans
+      }
+      push("wait", "Approval and fix, decision time not recorded", asked, acted)
+      cursor = acted
+    } else {
+      push(decision.by === "human" ? "person" : "wait", decision.by === "harness" ? "Waiting for the test harness to approve" : "Waiting for approval", asked, decision.t)
+      const acted = at("act", decision.t)
+      if (acted === undefined) {
+        push(open ? "running" : "check", open ? "Fixing and checking" : "After the decision", decision.t, end)
+        return spans
+      }
+      push("check", "Fixing and checking recovery", decision.t, acted)
+      cursor = acted
+    }
+  }
+  if (end - cursor > 5000) push("wait", open ? "Since the last step" : "Until it was closed", cursor, end)
+  return spans
+}
+
+export function totalText(inc: Pick<Incident, "created_at" | "resolved_at">, nowMs: number): string {
+  const start = new Date(inc.created_at).getTime()
+  if (inc.resolved_at) return `Resolved in ${fmtSpan(new Date(inc.resolved_at).getTime() - start)}`
+  return `Open for ${fmtSpan(nowMs - start)}`
+}

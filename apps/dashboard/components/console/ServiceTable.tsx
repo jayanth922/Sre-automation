@@ -1,0 +1,82 @@
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, timeAgo, trendLines } from "@/lib/console"
+
+const LABEL = { ok: "Healthy", warn: "Degraded", crit: "Critical" } as const
+const NO_READING = <span style={{ color: "var(--ink3)" }}>No reading</span>
+
+/** Health of each service. `trends` and `incidents` add columns where the page
+ *  has them; a service whose trend could not be read says so. */
+export function ServiceTable({ services, clusterId, trends, incidents }: {
+  services: ServiceHealth[]
+  clusterId: string
+  trends?: Record<string, (number | null)[] | null>
+  incidents?: Incident[] | null
+}) {
+  const router = useRouter()
+  return (
+    <div className="sx-tblwrap">
+      <table className="sx-tbl">
+        <thead>
+          <tr>
+            <th className="l">Service</th>
+            <th className="l">Status</th>
+            <th>Requests per second</th>
+            <th>Failed</th>
+            {trends && <th className="l">Failures, last hour</th>}
+            <th>p95</th>
+            <th>p99</th>
+            {incidents !== undefined && <th className="l">Latest incident</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {services.map((s) => {
+            const href = `/clusters/${clusterId}/services/${encodeURIComponent(s.name)}`
+            const last = incidents
+              ?.filter((i) => incidentService(i.title) === s.name.toLowerCase())
+              .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))[0]
+            const series = trends?.[s.name]
+            const t = series ? trendLines(series, 110, 24) : null
+            return (
+              <tr key={s.name} className="click" onClick={() => router.push(href)}>
+                <td className="l">
+                  <span className="sx-svcn">
+                    <Link href={href} onClick={(e) => e.stopPropagation()}>{s.name}</Link>
+                    {s.workload && s.workload !== s.name && <small>{s.workload}</small>}
+                  </span>
+                </td>
+                <td className="l"><span className={`sx-badge ${s.status}`}>{LABEL[s.status]}</span></td>
+                <td>{s.rps === null ? NO_READING : round(s.rps, 1)}</td>
+                <td className={errCls(s.error_pct)}>{s.error_pct === null ? NO_READING : `${round(s.error_pct, 2)}%`}</td>
+                {trends && (
+                  <td className="l">
+                    {series === undefined ? null : t && t.peak !== null ? (
+                      <span className="sx-row" style={{ flexWrap: "nowrap" }}>
+                        <svg width="110" height="24" viewBox="0 0 110 24" role="img" aria-label={`Failed requests in the last hour, peak ${round(t.peak, 2)}%`}>
+                          {t.lines.map((p, i) => <polyline key={i} fill="none" stroke="var(--ink3)" strokeWidth="2" strokeLinejoin="round" points={p} />)}
+                        </svg>
+                        <span style={{ color: "var(--ink3)", fontSize: 13, whiteSpace: "nowrap" }}>peak {round(t.peak, 1)}%</span>
+                      </span>
+                    ) : NO_READING}
+                  </td>
+                )}
+                <td className={(s.p95_ms ?? 0) >= 1000 ? "bad" : ""}>{s.p95_ms === null ? NO_READING : `${s.p95_ms} ms`}</td>
+                <td>{s.p99_ms === null ? NO_READING : `${s.p99_ms} ms`}</td>
+                {incidents !== undefined && (
+                  <td className="l">
+                    {incidents === null ? <span style={{ color: "var(--ink3)" }}>Could not load</span> : last ? (
+                      <>
+                        <Link href={`/clusters/${clusterId}/incidents/${last.id}`} className="sx-link" onClick={(e) => e.stopPropagation()}>{incidentName(last.title)}</Link>
+                        <div style={{ fontSize: 13, color: "var(--ink3)" }}>{last.resolved_at ? timeAgo(last.created_at) : "Open now"}</div>
+                      </>
+                    ) : <span style={{ color: "var(--ink3)" }}>None</span>}
+                  </td>
+                )}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}

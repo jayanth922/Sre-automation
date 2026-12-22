@@ -1,6 +1,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { incidentService, sourceTag, trendLines } from "./console.ts"
+import {
+  fmtSpan,
+  incidentName,
+  incidentService,
+  runSubject,
+  sourceTag,
+  trendLines,
+} from "./console.ts"
 
 test("an incident belongs to the service its title names, exactly", () => {
   assert.equal(incidentService("[cart] HighErrorRate"), "cart")
@@ -23,4 +30,21 @@ test("a gap in the readings is a gap in the line, on a zero baseline", () => {
   assert.deepEqual(lines, ["0.0,11.0 10.0,1.0", "30.0,6.0 31.0,6.0"])
   assert.deepEqual(trendLines([null, null], 30, 12), { lines: [], peak: null })
   assert.deepEqual(trendLines([0, 0], 30, 12).lines, ["0.0,11.0 30.0,11.0"])
+})
+
+test("incident names read as words and typed titles are left alone", () => {
+  assert.equal(incidentName("[checkout-service] CheckoutHighErrorRate"), "Checkout high error rate")
+  assert.equal(incidentName("SLOBurnRate"), "SLO burn rate")
+  assert.equal(incidentName("Payments are slow"), "Payments are slow")
+})
+
+test("lengths of time are in words", () => {
+  assert.deepEqual([45_000, 671_000, 7_440_000, 90_000_000].map(fmtSpan), ["45s", "11m 11s", "2h 4m", "1d 1h"])
+})
+
+test("a run is named by its alert, or by its kind when the payload is unreadable", () => {
+  const payload = JSON.stringify({ alert_name: "CheckoutHighErrorRate", alert_labels: { service: "checkout-service" } })
+  assert.deepEqual(runSubject({ payload, job_type: "incident_response" }), { name: "Checkout high error rate", service: "checkout-service" })
+  assert.deepEqual(runSubject({ payload: "{", job_type: "incident_response" }), { name: "Incident response", service: null })
+  assert.deepEqual(runSubject({ payload: null, job_type: "scan" }), { name: "Scan", service: null })
 })

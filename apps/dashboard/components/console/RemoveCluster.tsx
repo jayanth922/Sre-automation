@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { ErrorNote } from "@/components/console/ui"
 import { api, useAuth } from "@/lib/auth-context"
 
 /**
@@ -43,78 +44,46 @@ export function RemoveClusterControl({ clusterId, clusterName }: { clusterId: st
   }
 
   return (
-    <div style={{ maxWidth: 620, marginTop: 32, paddingTop: 20, borderTop: "1px solid var(--rule2)" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-        <span className="sx-badge crit">DANGER</span>
-        <b style={{ fontSize: 13 }}>Remove this cluster</b>
+    <section style={{ marginTop: 40 }}>
+      <div className="sx-secttl">
+        <h2>Remove this cluster</h2>
       </div>
-
-      <p style={{ fontSize: 12, color: "var(--ink2)", lineHeight: 1.7, margin: "0 0 12px" }}>
-        Deletes the cluster from Sentinel with everything recorded under it: its incidents,
-        investigation jobs, SLOs, audit history and saved settings and credentials. Nothing in the
-        cluster itself is touched. This cannot be undone. It is refused while an incident is being
-        investigated, awaiting approval or remediated.
+      <p className="sx-lede">
+        Deletes the cluster from Sentinel with its incidents, agent runs, SLOs, audit history, settings and credentials.
+        Nothing in the cluster itself changes. This cannot be undone, and it is refused while an incident is being
+        investigated, fixed or waiting for approval.
       </p>
-
-      {err && (
-        <div
-          className="sx-empty"
-          style={{
-            textAlign: "left",
-            padding: 12,
-            marginTop: 0,
-            marginBottom: 12,
-            borderColor: "var(--crit-t)",
-            color: "var(--crit)",
-            fontSize: 12,
-          }}
-        >
-          {err}
-        </div>
-      )}
-
+      {err && <ErrorNote>{err}</ErrorNote>}
       {confirming ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="sx-note crit">
           <label className="sx-label" htmlFor="remove-cluster-name">
-            {/* The label style uppercases; the name must show exactly as it has to be typed. */}
             Type <b className="sx-mono" style={{ textTransform: "none", letterSpacing: 0 }}>{clusterName}</b> to confirm
           </label>
           <input
             id="remove-cluster-name"
-            className="sx-input sx-mono"
+            className="sx-input"
+            style={{ maxWidth: 380 }}
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
             autoComplete="off"
             spellCheck={false}
             disabled={busy}
           />
-          <div style={{ display: "flex", gap: 10 }}>
-            <button
-              className="sx-btn primary"
-              style={{ flex: "none", padding: "6px 14px" }}
-              onClick={remove}
-              disabled={!matches || busy}
-            >
-              {busy ? "Removing…" : "Remove cluster"}
+          <div className="sx-btnrow">
+            <button className="sx-btn danger" onClick={remove} disabled={!matches || busy}>
+              {busy ? "Removing" : "Remove cluster"}
             </button>
-            <button className="sx-btn" style={{ flex: "none", padding: "6px 14px" }} onClick={cancel} disabled={busy}>
-              Cancel
-            </button>
+            <button className="sx-btn" onClick={cancel} disabled={busy}>Cancel</button>
           </div>
         </div>
       ) : (
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <button
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 14px" }}
-            onClick={() => setConfirming(true)}
-            disabled={!isAdmin || clusterName === ""}
-          >
-            Remove cluster…
+        <div className="sx-btnrow" style={{ alignItems: "center" }}>
+          <button className="sx-btn danger" onClick={() => setConfirming(true)} disabled={!isAdmin || clusterName === ""}>
+            Remove cluster
           </button>
-          {!isAdmin && <span className="sx-dry">Only admins can remove a cluster.</span>}
+          {!isAdmin && <span className="sx-help" style={{ margin: 0 }}>Only admins can remove a cluster.</span>}
         </div>
       )}
-    </div>
+    </section>
   )
 }

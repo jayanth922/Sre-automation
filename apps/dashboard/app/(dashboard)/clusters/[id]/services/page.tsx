@@ -2,16 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useParams, useRouter } from "next/navigation"
+import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { Spinner, Empty, ErrorNote, Sparkline, useFreshness } from "@/components/console/ui"
-import { type ServiceHealth, apiErrorDetail, round, errCls } from "@/lib/console"
+import { Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { ServiceTable } from "@/components/console/ServiceTable"
+import { type Incident, type ServiceHealth, type ServiceTrends, apiErrorDetail } from "@/lib/console"
 
 export default function ServicesPage() {
   const { id } = useParams<{ id: string }>()
-  const router = useRouter()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [services, setServices] = useState<ServiceHealth[]>([])
   const [loading, setLoading] = useState(true)
@@ -19,8 +19,10 @@ export default function ServicesPage() {
   // profile); a generic "unreachable" sent people to the wrong fix.
   const [err, setErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState<number>(Date.now())
-  // Rolling per-service error% history so each row shows a live trend.
-  const [hist, setHist] = useState<Record<string, number[]>>({})
+  // Each service's last hour of failures from Prometheus; null when unreadable.
+  const [trends, setTrends] = useState<Record<string, (number | null)[] | null>>({})
+  // undefined while loading, null when the request failed.
+  const [incidents, setIncidents] = useState<Incident[] | null | undefined>(undefined)
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
@@ -29,13 +31,6 @@ export default function ServicesPage() {
       setServices(data)
       setErr(null)
       setUpdatedAt(Date.now())
-      setHist((h) => {
-        const next: Record<string, number[]> = {}
-        for (const s of data) {
-          next[s.name] = s.error_pct === null ? (h[s.name] ?? []) : [...(h[s.name] ?? []), s.error_pct].slice(-24)
-        }
-        return next
-      })
     } catch (e) {
       setErr(apiErrorDetail(e, "Could not read per-service signals from this cluster's Prometheus."))
     } finally {
@@ -48,6 +43,31 @@ export default function ServicesPage() {
     const t = setInterval(load, 12000)
     return () => clearInterval(t)
   }, [load])
+
+  // Trends move a point a minute, so they load on their own slower beat.
+  const names = services.map((s) => s.name).join("\n")
+  useEffect(() => {
+    if (!names) return
+    let live = true
+    const read = () => {
+      api.get<Incident[]>(`/clusters/${id}/incidents`).then(
+        ({ data }) => live && setIncidents(data),
+        () => live && setIncidents(null),
+      )
+      for (const n of names.split("\n")) {
+        api.get<ServiceTrends>(`/clusters/${id}/services/${encodeURIComponent(n)}/trends`).then(
+          ({ data }) => live && setTrends((t) => ({ ...t, [n]: data.error_pct })),
+          () => live && setTrends((t) => ({ ...t, [n]: null })),
+        )
+      }
+    }
+    read()
+    const t = setInterval(read, 60000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [id, names])
 
   // An incident opening/resolving usually means a service just changed health —
   // refresh right away so the red service shows without waiting for the interval.
@@ -67,56 +87,20 @@ export default function ServicesPage() {
       ) : err ? (
         <ErrorNote>
           {err}{" "}
-          <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Check this cluster’s connections →</Link>
+          <Link href={`/clusters/${id}/settings`} style={{ color: "inherit" }}>Check this cluster’s connections</Link>
         </ErrorNote>
       ) : services.length === 0 ? (
         <Empty>
-          No service-labelled metrics found in Prometheus. If your workloads emit different metric names,{" "}
-          <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>map them under Settings → Observability profile</Link>.
+          Prometheus has no metrics with a service label. If your workloads name their metrics differently,{" "}
+          <Link href={`/clusters/${id}/settings`} className="sx-link">map the names in Settings</Link>.
         </Empty>
       ) : (
-        <table className="sx-tbl">
-          <thead>
-            <tr>
-              <th className="l">Service</th>
-              <th>Status</th>
-              <th>Req/s</th>
-              <th>Err %</th>
-              <th className="l">Err trend</th>
-              <th>p95</th>
-              <th>p99</th>
-            </tr>
-          </thead>
-          <tbody>
-            {services.map((s) => (
-              <tr key={s.name} className="click" onClick={() => router.push(`/clusters/${id}/services/${encodeURIComponent(s.name)}`)}>
-                <td className="l">
-                  <div className="sx-statc">
-                    <span className={`sx-sq ${s.status}`} />
-                    <span className="sx-svcn">
-                      {s.name}
-                      <small>{s.workload}</small>
-                    </span>
-                  </div>
-                </td>
-                <td>
-                  <span className={`sx-badge ${s.status}`}>{s.status === "ok" ? "Healthy" : s.status === "warn" ? "Degraded" : "Critical"}</span>
-                </td>
-                <td>{round(s.rps, 1)}</td>
-                <td className={errCls(s.error_pct)}>{round(s.error_pct, 2)}</td>
-                <td className="l">
-                  {(hist[s.name]?.length ?? 0) >= 2 ? (
-                    <Sparkline series={hist[s.name]} tone={s.status === "crit" ? "crit" : s.status === "warn" ? "warn" : "neutral"} width={80} height={18} />
-                  ) : (
-                    <span style={{ color: "var(--ink3)" }}>—</span>
-                  )}
-                </td>
-                <td className={(s.p95_ms ?? 0) >= 1000 ? "bad" : ""}>{s.p95_ms === null ? "—" : `${s.p95_ms}ms`}</td>
-                <td>{s.p99_ms === null ? "—" : `${s.p99_ms}ms`}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <>
+          <p className="sx-lede">
+            Every service Prometheus reports on. Select one for its last hour and its incidents.
+          </p>
+          <ServiceTable services={services} clusterId={id} trends={trends} incidents={incidents} />
+        </>
       )}
     </ConsolePage>
   )

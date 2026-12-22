@@ -6,7 +6,8 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote } from "@/components/console/ui"
-import type { RunbookDetail } from "@/lib/console"
+import { Markdown } from "@/components/console/Markdown"
+import { cap, type RunbookDetail } from "@/lib/console"
 
 export default function RunbookDetailPage() {
   const { id, rid } = useParams<{ id: string; rid: string }>()
@@ -36,57 +37,33 @@ export default function RunbookDetailPage() {
 
   return (
     <ConsolePage
-      crumb={
-        <>
-          <Link href={`/clusters/${id}/runbooks`}>Runbooks</Link> / {rid}
-        </>
-      }
-      title={rb?.title ?? rid}
+      crumb={<Link href={`/clusters/${id}/runbooks`}>Runbooks</Link>}
+      title={rb?.title ?? (loading ? "Runbook" : rid)}
     >
-      <Link href={`/clusters/${id}/runbooks`} className="sx-back">
-        ← Runbooks
-      </Link>
-
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load this runbook — the API may be unreachable.</ErrorNote>
+        <ErrorNote>This runbook could not be loaded. The API may be unreachable; reload the page to try again.</ErrorNote>
       ) : notFound || !rb ? (
-        <Empty>Runbook &quot;{rid}&quot; not found in Notion.</Empty>
+        <Empty>
+          Notion has no runbook with the id “{rid}”. It may have been renamed or removed.{" "}
+          <Link href={`/clusters/${id}/runbooks`} className="sx-link">See all runbooks</Link>
+        </Empty>
       ) : (
-        <div style={{ maxWidth: 820 }}>
-          <div className="sx-card" style={{ marginTop: 14, display: "flex", gap: 24, flexWrap: "wrap" }}>
-            <div>
-              <div className="sx-label">Service</div>
-              <div className="sx-mono">{rb.service}</div>
-            </div>
-            <div>
-              <div className="sx-label">Incident type</div>
-              <div className="sx-mono">{rb.incident_type}</div>
-            </div>
-            <div>
-              <div className="sx-label">Severity</div>
-              <div className="sx-mono">{rb.severity}</div>
-            </div>
-            <div>
-              <div className="sx-label">ID</div>
-              <div className="sx-mono">{rb.id}</div>
-            </div>
+        <div className="sx-console" style={{ marginTop: 24 }}>
+          <article className="sx-card">
+            <Markdown text={rb.content} />
+          </article>
+          <aside className="sx-side">
+            <div className="sx-kv"><span className="k">Service</span><span className="v">{rb.service}</span></div>
+            <div className="sx-kv"><span className="k">Problem it covers</span><span className="v">{cap(rb.incident_type.replace(/_/g, " "))}</span></div>
+            <div className="sx-kv"><span className="k">Severity</span><span className="v">{rb.severity}</span></div>
             {rb.path && rb.path.startsWith("http") && (
-              <div>
-                <div className="sx-label">Notion</div>
-                <a href={rb.path} target="_blank" rel="noreferrer" className="sx-mono">
-                  Open in Notion ↗
-                </a>
+              <div className="sx-btnrow">
+                <a href={rb.path} target="_blank" rel="noreferrer" className="sx-btn">Edit in Notion</a>
               </div>
             )}
-          </div>
-          <div
-            className="sx-card"
-            style={{ marginTop: 16, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono), monospace", fontSize: 12.5, lineHeight: 1.7, color: "var(--ink)" }}
-          >
-            {rb.content}
-          </div>
+          </aside>
         </div>
       )}
     </ConsolePage>
