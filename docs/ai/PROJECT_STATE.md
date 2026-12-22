@@ -51,6 +51,7 @@ Rule: batch fixes, verify offline, then spend.
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
+- **Owner decisions, 2026-12-22**: memory horizon 1800 s; no forgot-password.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
@@ -81,7 +82,7 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4018 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
+- Full suite: 4026 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -102,15 +103,11 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-1. Leak severity: the owner decides whether
-   `SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` goes from 900 to 1800. At 900
-   the leak grades SEV3 and fails its SEV1/SEV2 band.
-2. Forgot-password: the owner decides, then build or drop it
-   (`FRONTEND_AUDIT.md`).
-3. Deploy the CI release containing PR #82 and items 1-2, with edge images
-   (else saved Prometheus/Loki URLs stay ignored); check those URLs are
-   reachable from the edge servers.
-4. Add `checkout_leak_with_inventory_noise` to `paid_run.sh` (it names seven
-   scenarios) and rerun its preflight at $0.
+1. Deploy the CI release containing PRs #82, #83 and `pre-run-decisions`, with
+   edge images (else saved Prometheus/Loki URLs stay ignored); check those URLs
+   are reachable from the edge servers.
+2. Add `checkout_leak_with_inventory_noise` to `paid_run.sh` (it names seven
+   scenarios) and rerun its preflight at $0. Checkout traffic must be at least
+   2/s, or the leak measures SEV4.
 Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
 leak, cap $15).

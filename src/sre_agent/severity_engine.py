@@ -265,10 +265,11 @@ _MATRIX: dict[tuple[Bucket, Bucket], Severity] = {
 }
 
 
-# How soon memory exhaustion must be to count as imminent. The same 15 minutes
-# past which the urgency score counts an incident as long-running.
+# How soon memory exhaustion must be to count as imminent: 30 minutes, because
+# recorded runs needed up to 19 to recover. At 15, a leak with less time left
+# than some fixes take still measured SEV4 (DECISIONS.md, 2026-12-22).
 MEMORY_EXHAUSTION_HORIZON_SECONDS = float(
-    os.getenv("SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS", "900")
+    os.getenv("SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS", "1800")
 )
 
 
