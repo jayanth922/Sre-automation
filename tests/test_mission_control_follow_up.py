@@ -356,7 +356,7 @@ async def test_narrator_call_carries_the_langfuse_handler(monkeypatch):
     reply = await mission_control._build_chat_reply(
         "why does this need approval?",
         incident,
-        SimpleNamespace(id=uuid.uuid4(), name="cluster-a"),
+        SimpleNamespace(id=uuid.uuid4(), name="cluster-a", llm_router_enabled=False),
         org_langfuse={"public_key": "pk", "secret_key": "sk"},
     )
 
@@ -399,7 +399,7 @@ async def test_narrator_still_answers_when_tracing_is_off(monkeypatch):
     reply = await mission_control._build_chat_reply(
         "why does this need approval?",
         incident,
-        SimpleNamespace(id=uuid.uuid4(), name="cluster-a"),
+        SimpleNamespace(id=uuid.uuid4(), name="cluster-a", llm_router_enabled=False),
     )
 
     assert reply == "Still gathering evidence."

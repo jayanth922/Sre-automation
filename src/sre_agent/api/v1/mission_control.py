@@ -26,6 +26,7 @@ from sre_agent.approval_flow import (
     resume_remediation_config,
     validate_pending_approval,
 )
+from sre_agent.cluster_context import cluster_llm
 from sre_agent.checkpointer import durable_checkpointer_configured
 from sre_agent.narration_grounding import ground_narration
 # agent_graph will be imported lazily to avoid circular dependency
@@ -250,7 +251,12 @@ async def _build_chat_reply(
         incident_status = chat_context.get("incident_status", "") or str(incident.status)
         recent_turns = chat_context.get("recent_turns") or []
 
-        llm = route_llm(TaskType.NARRATION, use_fallback=True)
+        with cluster_llm(cluster):
+            llm = route_llm(
+                TaskType.NARRATION,
+                use_fallback=True,
+                router_enabled=cluster.llm_router_enabled,
+            )
         # The narrator call is the only LLM call on this path. Without the
         # Langfuse handler bound to the model the trace is a root observation
         # with nothing under it: no model, no token usage, no cost on the most
@@ -418,7 +424,8 @@ async def _run_post_summary_follow_up(
         input={"question": message, "incident_id": str(incident_id)},
         metadata={"incident_id": str(incident_id)},
     ) as traced_run:
-        result = await graph.ainvoke(follow_up_state, config)
+        with cluster_llm(trace_context):
+            result = await graph.ainvoke(follow_up_state, config)
         if isinstance(result, dict):
             traced_run.set_output({"answer": result.get("final_response")})
 
@@ -1275,16 +1282,18 @@ async def approve_incident_action(
                 "decided_by": approval.approved_by,
             },
         ) as traced_run:
-            output = await graph.ainvoke(
-                Command(
-                    resume={
-                        "approved": True,
-                        "approval_request_id": str(pending.id),
-                        "action_hash": pending.action_hash,
-                    }
-                ),
-                config=config,
-            )
+            # The runbook written after a verified fix calls the model too.
+            with cluster_llm(runtime.context):
+                output = await graph.ainvoke(
+                    Command(
+                        resume={
+                            "approved": True,
+                            "approval_request_id": str(pending.id),
+                            "action_hash": pending.action_hash,
+                        }
+                    ),
+                    config=config,
+                )
             if isinstance(output, dict):
                 traced_run.set_output(
                     {

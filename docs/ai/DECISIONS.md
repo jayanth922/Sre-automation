@@ -2946,3 +2946,33 @@ execution and recovery are recorded input. After the acceptance run, record it.
 
 **Rejected alternative.** Regrading stored events only: it tests the grader and
 none of the code that decides what the agent does.
+
+## A saved cluster setting takes effect on the next run (2026-12-21)
+
+**Decision.** `tests/test_settings_take_effect.py` saves every field of
+`ClusterUpdate` through the real route, runs the next incident offline with the
+runtime already cached, and checks what changed. A new field without a test
+there fails the suite. Any entry point that calls the model outside
+`invoke_agent` runs inside `cluster_context.cluster_llm(cluster_or_context)`.
+A field the runtime is built from must be in `crud.update_cluster`'s
+`context_fields`.
+
+**Reason.** Four settings were saved and ignored: `github_repo` and
+`notion_database_id` until some other change rebuilt the runtime;
+`approval_ttl_minutes` by the code-fix gates; `llm_model` by the specialists
+and supervisor; and `llm_model` with `llm_api_key` by approval resumes, chat,
+follow-ups, recommendations and the code-fix writer (these used the
+deployment's key).
+
+**Readers.** LLM fields: `cluster_context`, `model_router`. `prometheus_url`,
+`metrics_config`: `severity_telemetry`. `namespace`, `environment`: the policy
+gate and gateway. `approval_ttl_minutes`: `approval_flow.saved_approval_ttl`.
+Kubernetes, GitHub and Notion fields: `relay_auth` headers to the read tools;
+Notion also `runbook_generator`. Emergency lock: the mutation gateway.
+
+**Consequences: still ignored, each behind a release-protected file.**
+`llm_base_url` (strict xfail). `prometheus_url` and `loki_url` in the agent's
+own metrics and logs tools, which use the deployment's URLs (strict xfails).
+`k8s_api_server`/`k8s_token` and `github_repo`/`github_token` for writes: the
+executors use the deployment's credentials, so reads and writes can name
+different targets. Slack questions use the deployment's model and key.

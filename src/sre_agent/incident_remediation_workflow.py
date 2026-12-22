@@ -314,6 +314,7 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
     import uuid as _uuid
 
     from .actor_runtime import get_agent_runtime
+    from .cluster_context import cluster_llm
     from .incident_timeline import emit_trace_step_event, truncate_for_timeline
 
     workflow_id = activity.info().workflow_id
@@ -373,7 +374,9 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
             step="run_actor", status="STARTED", detail=f"Target: {params.target}",
         )
         runtime = get_agent_runtime(workdir=clone_dir)
-        result = await asyncio.to_thread(runtime.run, task)
+        context = await _execution_context_for(params.organization_id, params.cluster_id)
+        with cluster_llm(context):
+            result = await asyncio.to_thread(runtime.run, task)
 
         if result.status not in ("SOLVED", "DONE"):
             return await _finish(PatchGenerationResult(

@@ -1039,7 +1039,10 @@ async def _act_gate_node(
                         IncidentRemediationWorkflow,
                     )
 
+                    from .approval_flow import saved_approval_ttl
+
                     ctx = require_execution_context(execution_context)
+                    gate_ttl = await saved_approval_ttl(ctx.cluster_id)
                     workflow_input = IncidentRemediationInput(
                         incident_id=str(incident_id),
                         organization_id=str(ctx.organization_id),
@@ -1062,6 +1065,7 @@ async def _act_gate_node(
                             params.get("description")
                             or code_action_report.get("target") or ""
                         ),
+                        approval_timeout_seconds=int(gate_ttl.total_seconds()),
                     )
                     workflow_id = f"incident-remediation-{incident_id}-{current_action_hash[:12]}"
                     started_id = await start_workflow(

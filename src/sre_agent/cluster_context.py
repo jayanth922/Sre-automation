@@ -13,7 +13,8 @@ self-hosted single-tenant mode, i.e. ``cluster is None``).
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Mapping, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, Mapping, Optional
 
 SUPPORTED_LLM_PROVIDERS = frozenset({"anthropic"})
 
@@ -155,6 +156,36 @@ def resolve_authorized_llm(cluster: Any) -> Dict[str, Optional[str]]:
         base_url=resolved["base_url"],
         api_key=resolved["api_key"],
     )
+
+
+@contextmanager
+def cluster_llm(source: Any) -> Iterator[None]:
+    """Route model calls in this block with a cluster's saved key and model.
+
+    ``source`` is a cluster row or an ``ExecutionContext``. Both values travel
+    in context variables (never in the checkpointed state), so an entry point
+    that does not bind them silently uses the deployment's own key and default
+    model instead.
+    """
+    from .model_router import (
+        bind_anchor_model,
+        bind_api_key,
+        reset_anchor_model,
+        reset_api_key,
+    )
+
+    credentials = getattr(source, "credentials", None)
+    if credentials is not None:
+        api_key, model = credentials.get("llm_api_key"), source.llm_model
+    else:
+        resolved = resolve_llm(source)
+        api_key, model = resolved["api_key"], resolved["model"]
+    key_token, model_token = bind_api_key(api_key), bind_anchor_model(model)
+    try:
+        yield
+    finally:
+        reset_anchor_model(model_token)
+        reset_api_key(key_token)
 
 
 def llm_manifest(values: Mapping[str, Any]) -> Dict[str, Optional[str]]:

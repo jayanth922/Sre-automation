@@ -38,8 +38,7 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63–#72 merged: 19-page audit (`docs/ai/FRONTEND_AUDIT.md`), the
-  "Why this happened" panel, the Approval card, `/agent-metrics` summaries.
+- PRs #63–#72 merged: 19-page audit, "Why this happened" panel, Approval card.
 - PR #74: the four known bugs fixed (DECISIONS.md, 2026-12-21): alert waits
   for the rule's `for:`; failed runs write `RB-AUTO-…-negative`; memory near
   its limit floors severity (`memory_saturation_query`);
@@ -47,6 +46,8 @@ Rule: batch fixes, verify offline, then spend.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
   replayed in CI at $0. A deliberate severity, policy, runbook or grading
   change needs `replay_eval.py accept`. Record the acceptance run into it.
+- **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
+  2026-12-21): every saved cluster setting is tested; four ignored ones fixed.
 - Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
   every gradable criterion** (`3e216fc`, `docs/ai/AI_RESULTS.md`); the leak
   scenario is blocked (meridian-shop limit).
@@ -78,9 +79,8 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3815 passed, 10 skipped (no Postgres); before that 3804 with
-  Postgres. For the Postgres
-  tests, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
+- Full suite: 3842 passed, 10 skipped (no Postgres), 3 xfailed. For the
+  Postgres tests, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -89,6 +89,9 @@ Rule: batch fixes, verify offline, then spend.
   touching prompts or models.
 
 ## Known blockers or risks
+- **Saved but still ignored** (fix needs protected files; owner to decide):
+  `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools; Kubernetes
+  and GitHub credentials for writes, which use the deployment's target.
 - **One paid run, at the end** (owner, 2026-12-21; DECISIONS.md): none
   before; price it and get approval. ≈$53.81 spent.
 - Refresh model prices by 2027-01-17.
@@ -98,11 +101,6 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Build what is left, then the one paid acceptance run. One session each, in
-order; batch the fixes and verify offline:
-1. Settings take effect: each saved cluster setting has a reader
-   (`approval_flow`, `policy_engine`, `agent_runtime`, `severity_telemetry`,
-   `runbook_generator`), but no test changes one and checks the next run.
-2. Acceptance harness: bench scenarios end to end while dashboard, NL-query,
-   Slack and approval requests run alongside, with the settings checks.
-   Rehearse at $0 (dry run), then price the paid run.
+Acceptance harness: bench scenarios end to end while dashboard, NL-query,
+Slack and approval requests run alongside, with the settings checks. Rehearse
+at $0 (dry run), then price the one paid run.

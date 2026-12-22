@@ -332,10 +332,15 @@ async def update_cluster(
         from sre_agent.cluster_context import resolve_authorized_llm
 
         resolve_authorized_llm(cluster)
+    # Everything a cached agent runtime was built from. The cache key holds no
+    # credential or credential target, so a field missing here is saved but
+    # not used until the process restarts.
     context_fields = credential_fields | {
         "prometheus_url",
         "loki_url",
         "k8s_api_server",
+        "github_repo",
+        "notion_database_id",
         "namespace",
         "llm_provider",
         "llm_model",
