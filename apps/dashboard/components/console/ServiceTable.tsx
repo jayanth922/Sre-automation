@@ -1,17 +1,20 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, timeAgo, trendLines } from "@/lib/console"
+import { type AlertRule, niceTop, watching } from "@/lib/chart"
+import { LEVELS, type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, timeAgo, trendLines } from "@/lib/console"
 
 const LABEL = { ok: "Healthy", warn: "Degraded", crit: "Critical" } as const
 const NO_READING = <span style={{ color: "var(--ink3)" }}>No reading</span>
 
 /** Health of each service. `trends` and `incidents` add columns where the page
- *  has them; a service whose trend could not be read says so. */
-export function ServiceTable({ services, clusterId, trends, incidents }: {
+ *  has them; a service whose trend could not be read says so. Every trend is
+ *  drawn on a scale of at least 1%, so a stray failure looks as small as it is. */
+export function ServiceTable({ services, clusterId, trends, incidents, rules }: {
   services: ServiceHealth[]
   clusterId: string
   trends?: Record<string, (number | null)[] | null>
   incidents?: Incident[] | null
+  rules?: AlertRule[] | null
 }) {
   const router = useRouter()
   return (
@@ -36,7 +39,8 @@ export function ServiceTable({ services, clusterId, trends, incidents }: {
               ?.filter((i) => incidentService(i.title) === s.name.toLowerCase())
               .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))[0]
             const series = trends?.[s.name]
-            const t = series ? trendLines(series, 110, 24) : null
+            const peak = Math.max(0, ...(series ?? []).filter((v) => v !== null))
+            const t = series ? trendLines(series, 110, 24, niceTop(peak, LEVELS.errors.warn)) : null
             return (
               <tr key={s.name} className="click" onClick={() => router.push(href)}>
                 <td className="l">
@@ -52,10 +56,10 @@ export function ServiceTable({ services, clusterId, trends, incidents }: {
                   <td className="l">
                     {series === undefined ? null : t && t.peak !== null ? (
                       <span className="sx-row" style={{ flexWrap: "nowrap" }}>
-                        <svg width="110" height="24" viewBox="0 0 110 24" role="img" aria-label={`Failed requests in the last hour, peak ${round(t.peak, 2)}%`}>
-                          {t.lines.map((p, i) => <polyline key={i} fill="none" stroke="var(--ink3)" strokeWidth="2" strokeLinejoin="round" points={p} />)}
+                        <svg width="110" height="24" viewBox="0 0 110 24" role="img" aria-label={`Failed requests in the last hour, peak ${round(t.peak, 2)}%, drawn on a scale of ${niceTop(peak, LEVELS.errors.warn)}%`}>
+                          {t.lines.map((p, i) => <polyline key={i} fill="none" stroke={peak >= LEVELS.errors.crit ? "var(--crit)" : peak >= LEVELS.errors.warn ? "var(--warn)" : "var(--ink3)"} strokeWidth="1.5" strokeLinejoin="round" points={p} />)}
                         </svg>
-                        <span style={{ color: "var(--ink3)", fontSize: 13, whiteSpace: "nowrap" }}>peak {round(t.peak, 1)}%</span>
+                        <span style={{ color: "var(--ink3)", fontSize: 13, whiteSpace: "nowrap" }}>{t.peak === 0 ? "none" : `peak ${round(t.peak, 2)}%`}</span>
                       </span>
                     ) : NO_READING}
                   </td>
@@ -69,7 +73,12 @@ export function ServiceTable({ services, clusterId, trends, incidents }: {
                         <Link href={`/clusters/${clusterId}/incidents/${last.id}`} className="sx-link" onClick={(e) => e.stopPropagation()}>{incidentName(last.title)}</Link>
                         <div style={{ fontSize: 13, color: "var(--ink3)" }}>{last.resolved_at ? timeAgo(last.created_at) : "Open now"}</div>
                       </>
-                    ) : <span style={{ color: "var(--ink3)" }}>None</span>}
+                    ) : (
+                      <span style={{ color: "var(--ink3)" }}>
+                        None
+                        {rules && watching(rules, s.name).own.length === 0 && <small style={{ display: "block", fontSize: 13 }}>No alert of its own</small>}
+                      </span>
+                    )}
                   </td>
                 )}
               </tr>

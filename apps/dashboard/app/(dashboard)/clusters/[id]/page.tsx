@@ -6,7 +6,8 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, Sparkline, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { Chart } from "@/components/console/Chart"
 import { IncidentRow } from "@/components/console/IncidentRow"
 import { LeadIncident } from "@/components/console/LeadIncident"
 import { ServiceTable } from "@/components/console/ServiceTable"
@@ -18,9 +19,11 @@ import {
   type ServiceHealth,
   type AuditEvent,
   type Analytics,
+  type ClusterTrends,
   type MetricsSnapshot,
   type BudgetView,
   type ServiceBudgets,
+  LEVELS,
   budgetHistory,
   budgetView,
   serviceBudgetView,
@@ -52,9 +55,8 @@ export default function OverviewPage() {
   const [analytics, setAnalytics] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
   const [updatedAt, setUpdatedAt] = useState(0)
-  // Rolling client-side history so the golden signals show a live trend, not just
-  // a current value — captures a spike as it happens while you watch.
-  const [hist, setHist] = useState<{ errors: number[]; latency: number[]; cpu: number[] }>({ errors: [], latency: [], cpu: [] })
+  // The last hour behind the signals; null when it could not be read.
+  const [trends, setTrends] = useState<ClusterTrends | null>(null)
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
@@ -69,16 +71,8 @@ export default function OverviewPage() {
     ])
 
     if (m.status === "fulfilled") {
-      const md = m.value.data
-      setMetrics(md)
+      setMetrics(m.value.data)
       setMetricsErr(null)
-      // A missing reading is a gap in the trend, not a zero.
-      const push = (series: number[], v: number | null) => (v === null ? series : [...series, v].slice(-30))
-      setHist((h) => ({
-        errors: push(h.errors, md.errors),
-        latency: push(h.latency, md.latency),
-        cpu: push(h.cpu, md.cpu),
-      }))
     } else setMetricsErr(apiErrorDetail(m.reason, "Could not read metrics from this cluster's Prometheus."))
     if (inc.status === "fulfilled") setIncidents(inc.value.data)
     if (svc.status === "fulfilled") setServices(svc.value.data)
@@ -122,6 +116,22 @@ export default function OverviewPage() {
     }
   }, [load])
 
+  // A point a minute, so the history loads on its own slower beat.
+  useEffect(() => {
+    let live = true
+    const read = () =>
+      api.get<ClusterTrends>(`/clusters/${id}/metrics/trends`).then(
+        ({ data }) => live && setTrends(data),
+        () => live && setTrends(null),
+      )
+    void read()
+    const t = setInterval(read, 60000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [id])
+
   // Refetch the moment an incident opens or resolves, so the open-incident count
   // and the affected service surface without waiting for the interval.
   useEffect(() => {
@@ -145,9 +155,15 @@ export default function OverviewPage() {
     newest[0]
   const others = openIncidents.length > 0 ? newest.filter((i) => i.status !== "resolved" && i.id !== lead?.id) : []
 
-  const signal = (k: string, value: number | null | undefined, unit: string, dp: number, warn: number, crit: number, series: number[]) => {
+  const signal = (k: string, value: number | null | undefined, unit: string, dp: number, warn: number, crit: number, series?: (number | null)[]) => {
     const v = metricsErr ? null : (value ?? null)
     const tone = v === null ? undefined : v >= crit ? "alert" : v >= warn ? "warn" : undefined
+    if (trends && series) {
+      return (
+        <Chart label={k} unit={unit} dp={dp} series={series} start={trends.start} step={trends.step_seconds} height={64}
+          floor={warn} limit={{ at: warn, label: `${warn}${unit}` }} now={{ value: v, tone }} />
+      )
+    }
     return (
       <div className={`sx-sig${tone ? ` ${tone}` : ""}`}>
         <div className="k">{k}</div>
@@ -155,9 +171,7 @@ export default function OverviewPage() {
           {v === null ? "—" : round(v, dp)}
           {v !== null && <span className="u">{unit}</span>}
         </div>
-        {v === null
-          ? <div className="d">{metricsErr ? "Could not be read" : "No reading"}</div>
-          : series.length >= 2 && <Sparkline series={series} tone={tone === "alert" ? "crit" : tone === "warn" ? "warn" : "neutral"} width={104} height={20} />}
+        {v === null && <div className="d">{metricsErr ? "Could not be read" : "No reading"}</div>}
       </div>
     )
   }
@@ -208,7 +222,7 @@ export default function OverviewPage() {
 
           <SectionTitle
             title="Health now"
-            meta="measured over the last 5 minutes"
+            meta={trends ? "each reading covers 5 minutes; the charts show the last hour" : "measured over the last 5 minutes"}
             action={<Link href={`/clusters/${id}/services`} className="more">See all services</Link>}
           />
           {metricsErr && (
@@ -217,10 +231,10 @@ export default function OverviewPage() {
               <Link href={`/clusters/${id}/settings`} style={{ color: "inherit" }}>Check the connections</Link>
             </ErrorNote>
           )}
-          <div className="sx-signals">
-            {signal("Requests that failed", metrics?.errors, "%", 2, 1, 5, hist.errors)}
-            {signal("Response time, slowest 5%", metrics?.latency, "ms", 0, 500, 1000, hist.latency)}
-            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, hist.cpu)}
+          <div className={trends ? "sx-trends three" : "sx-signals"}>
+            {signal("Requests that failed", metrics?.errors, "%", 2, LEVELS.errors.warn, LEVELS.errors.crit, trends?.errors)}
+            {signal("Response time, slowest 5%", metrics?.latency, " ms", 0, LEVELS.latency.warn, LEVELS.latency.crit, trends?.latency)}
+            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, trends?.cpu)}
           </div>
           {failNote(failed.services, services !== null)}
           {services === null ? null : services.length === 0 ? (

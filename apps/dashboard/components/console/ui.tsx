@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useState, type ReactNode } from "react"
-import { sparkPoints } from "@/lib/console"
 
 /**
  * Live "updated Ns ago" label that ticks every second, so the header always
@@ -18,22 +17,6 @@ export function useFreshness(updatedAtMs: number): string {
   if (secs < 60) return `updated ${secs}s ago`
   const m = Math.floor(secs / 60)
   return `updated ${m}m ago`
-}
-
-const TONE: Record<string, string> = {
-  ok: "var(--ok)",
-  warn: "var(--warn)",
-  crit: "var(--crit)",
-  sel: "var(--agent)",
-  neutral: "var(--ink3)",
-}
-
-export function Sparkline({ series, tone = "neutral", width = 96, height = 22 }: { series: number[]; tone?: string; width?: number; height?: number }) {
-  return (
-    <svg className="sx-sp" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ width, height }}>
-      <polyline fill="none" stroke={TONE[tone] ?? TONE.neutral} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={sparkPoints(series, width, height)} />
-    </svg>
-  )
 }
 
 export function SectionTitle({ title, meta, action }: { title: string; meta?: ReactNode; action?: ReactNode; }) {

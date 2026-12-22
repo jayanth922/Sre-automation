@@ -6,13 +6,17 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { Bar } from "@/components/console/Chart"
 import { Markdown } from "@/components/console/Markdown"
-import { apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, type Analytics, type Recommendations } from "@/lib/console"
+import { apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, type Analytics, type Incident, type Recommendations } from "@/lib/console"
+import { daily } from "@/lib/chart"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [a, setA] = useState<Analytics | null>(null)
+  // When each incident opened, for the by-day view; null until read.
+  const [opened, setOpened] = useState<string[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [recs, setRecs] = useState<Recommendations | null>(null)
@@ -27,6 +31,11 @@ export default function AnalyticsPage() {
     try {
       const { data } = await api.get<Analytics>(`/clusters/${id}/analytics`)
       setA(data)
+      // Only for the by-day view; the weekly one stands in if it fails.
+      api.get<Incident[]>(`/clusters/${id}/incidents`).then(
+        (r) => setOpened(r.data.map((i) => i.created_at)),
+        () => setOpened(null),
+      )
       setErr(null)
       setUpdatedAt(Date.now())
     } catch (e) {
@@ -76,11 +85,24 @@ export default function AnalyticsPage() {
 
   const freshness = useFreshness(updatedAt)
 
-  const maxWeek = a ? Math.max(1, ...a.weekly_incidents.map((w) => w.count)) : 1
   const weekLabel = (iso: string) => {
     const d = new Date(`${iso}T00:00:00Z`)
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })
   }
+  // A history of under two weeks is two lonely columns by the week, so it is
+  // drawn by the day.
+  const days =
+    opened && opened.length > 0 && opened.length === a?.stats.total_incidents &&
+    updatedAt - Math.min(...opened.map((o) => Date.parse(o))) < 13 * 86_400_000
+      ? daily(opened, 14, updatedAt)
+      : null
+  const columns = days
+    ? days.map((d) => {
+        const label = weekLabel(new Date(d.day).toISOString().slice(0, 10))
+        return { label, name: label, count: d.count }
+      })
+    : (a?.weekly_incidents ?? []).map((w) => ({ label: weekLabel(w.week), name: `Week of ${weekLabel(w.week)}`, count: w.count }))
+  const tallest = Math.max(1, ...columns.map((c) => c.count))
   const open = a ? a.stats.total_incidents - a.stats.resolved : 0
 
   return (
@@ -99,19 +121,19 @@ export default function AnalyticsPage() {
             {open > 0 ? `${open} ${open === 1 ? "is" : "are"} still open.` : ""}
           </p>
 
-          <SectionTitle title="Incidents each week" meta="weeks start on Monday, UTC" />
+          <SectionTitle title={days ? "Incidents each day" : "Incidents each week"} meta={days ? "the last 14 days, UTC" : "weeks start on Monday, UTC"} />
           <div className="sx-cols" role="list" style={{ marginTop: 30 }}>
-            {a.weekly_incidents.map((w) => (
-              <div key={w.week} className="col" role="listitem" tabIndex={0} aria-label={`Week of ${weekLabel(w.week)}: ${w.count}`}>
-                {w.count > 0 && <span className="n">{w.count}</span>}
-                <span className="bar" style={{ height: `${(w.count / maxWeek) * 82}%` }} />
-                <span className="tip">Week of {weekLabel(w.week)}: {w.count} incident{w.count === 1 ? "" : "s"}</span>
+            {columns.map((c) => (
+              <div key={c.label} className="col" role="listitem" tabIndex={0} aria-label={`${c.name}: ${c.count}`}>
+                {c.count > 0 && <span className="n">{c.count}</span>}
+                <span className="bar" style={{ height: `${(c.count / tallest) * 82}%` }} />
+                <span className="tip">{c.name}: {c.count} incident{c.count === 1 ? "" : "s"}</span>
               </div>
             ))}
           </div>
           <div className="sx-colx" aria-hidden>
-            {a.weekly_incidents.map((w, i) => (
-              <span key={w.week}>{(a.weekly_incidents.length - 1 - i) % 3 === 0 ? weekLabel(w.week) : ""}</span>
+            {columns.map((c, i) => (
+              <span key={c.label}>{(columns.length - 1 - i) % 3 === 0 ? c.label : ""}</span>
             ))}
           </div>
 
@@ -135,7 +157,7 @@ export default function AnalyticsPage() {
                         <tr key={t.title}>
                           <td className="l" style={{ fontWeight: 600 }}>{incidentName(t.title)}</td>
                           <td className="l">{incidentService(t.title) ?? <span style={{ color: "var(--ink3)" }}>Not named</span>}</td>
-                          <td>{t.count}</td>
+                          <td><span className="sx-cmp"><Bar value={t.count} max={a.top_alerts[0].count} />{t.count}</span></td>
                         </tr>
                       ))}
                     </tbody>
@@ -149,7 +171,7 @@ export default function AnalyticsPage() {
                 {a.severity_distribution.map((s) => (
                   <div className="sx-kv" key={s.severity}>
                     <span>{s.severity.charAt(0).toUpperCase() + s.severity.slice(1)}</span>
-                    <b style={{ fontWeight: 600 }}>{s.count}</b>
+                    <span className="sx-cmp"><Bar value={s.count} max={a.stats.total_incidents} /><b style={{ fontWeight: 600 }}>{s.count}</b></span>
                   </div>
                 ))}
               </div>

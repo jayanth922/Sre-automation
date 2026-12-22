@@ -4,6 +4,7 @@ import { useState } from "react"
 import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
+import { Bar } from "@/components/console/Chart"
 import { ErrorNote } from "@/components/console/ui"
 import { apiErrorDetail, type NLQueryResult } from "@/lib/console"
 
@@ -128,7 +129,12 @@ export default function InsightsPage() {
                   {samples.map((row, i) => (
                     <tr key={i}>
                       <td className="l">{labelsOf(row)}</td>
-                      <td>{fmtValue(row.value?.[1], answer.unit)}</td>
+                      <td>
+                        <span className="sx-cmp" style={{ gridTemplateColumns: "90px 12ch" }}>
+                          <Bar value={Number(row.value?.[1]) || 0} max={Math.max(...samples.map((x) => Number(x.value?.[1]) || 0))} />
+                          {fmtValue(row.value?.[1], answer.unit)}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
