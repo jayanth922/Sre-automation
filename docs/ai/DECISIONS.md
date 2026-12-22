@@ -3158,3 +3158,19 @@ by an admin would let that admin take over the member's account.
 
 **Consequences.** A signed-in user can change their password on the Team page; a
 user who has forgotten it has no way back in through the product.
+
+## A refused runbook read is retried, and never means "no runbook" (2026-12-22)
+
+- **Decision:** `retrieve_runbooks` repeats a search or page read that fails
+  with a 429, 500, 502, 503, 504 or timeout, after 2, 5 and 10 seconds. If a
+  hit still cannot be read and no other runbook covers the alert, it raises
+  `RunbookSourceUnavailable`. Console reads (`notion_runbooks.py`) repeat a 429
+  up to twice, honouring `Retry-After` up to 5 seconds.
+- **Reason:** Notion allows about three requests a second per integration, and
+  the agent shares it with the console. A $0 rehearsal hit the limit. The page
+  read was skipped silently, so the operator would have been told to write a
+  runbook that exists.
+- **Consequences:** A limited read can delay planning by 17 seconds. A runbook
+  that was read still authorizes its fix when another page was not.
+- **Not done:** the runbook server fetches up to five full pages per search
+  for excerpts and has no retry of its own. It is a protected release path.

@@ -42,6 +42,30 @@ def _headers(api_key: str) -> Dict[str, str]:
     }
 
 
+# Notion allows about three requests a second per integration, and the agent
+# shares it with the console. A console read waits at most this long, twice.
+_READ_ATTEMPTS = 3
+_MAX_READ_WAIT_SECONDS = 5.0
+
+
+async def _read(client: httpx.AsyncClient, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    """One read, repeated when Notion says it is rate-limited."""
+    for attempt in range(1, _READ_ATTEMPTS + 1):
+        resp = await client.request(method, url, **kwargs)
+        if resp.status_code != 429 or attempt == _READ_ATTEMPTS:
+            break
+        try:
+            wait = float(resp.headers.get("Retry-After", "1"))
+        except ValueError:
+            wait = 1.0
+        if wait > _MAX_READ_WAIT_SECONDS:
+            break
+        logger.warning("Notion rate-limited a read; retrying in %.1fs", wait)
+        await asyncio.sleep(wait)
+    resp.raise_for_status()
+    return resp
+
+
 def _prop_text(prop: Optional[Dict[str, Any]]) -> str:
     """Extract plain text from a Notion property of any common type."""
     if not prop:
@@ -92,10 +116,10 @@ async def _all_database_pages(
         body: Dict[str, Any] = {"page_size": NOTION_PAGE_SIZE}
         if cursor:
             body["start_cursor"] = cursor
-        resp = await client.post(
-            f"{_BASE}/databases/{database_id}/query", headers=_headers(api_key), json=body
+        resp = await _read(
+            client, "POST", f"{_BASE}/databases/{database_id}/query",
+            headers=_headers(api_key), json=body,
         )
-        resp.raise_for_status()
         payload = resp.json()
         pages.extend(payload.get("results", []))
         cursor = payload.get("next_cursor")
@@ -113,10 +137,10 @@ async def _all_block_children(
         params: Dict[str, Any] = {"page_size": NOTION_PAGE_SIZE}
         if cursor:
             params["start_cursor"] = cursor
-        resp = await client.get(
-            f"{_BASE}/blocks/{block_id}/children", headers=_headers(api_key), params=params
+        resp = await _read(
+            client, "GET", f"{_BASE}/blocks/{block_id}/children",
+            headers=_headers(api_key), params=params,
         )
-        resp.raise_for_status()
         payload = resp.json()
         blocks.extend(payload.get("results", []))
         cursor = payload.get("next_cursor")
@@ -169,8 +193,9 @@ def _blocks_to_markdown(blocks: List[Dict[str, Any]]) -> str:
 
 async def get_notion_runbook(api_key: str, page_id: str) -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=12.0) as client:
-        page_resp = await client.get(f"{_BASE}/pages/{page_id}", headers=_headers(api_key))
-        page_resp.raise_for_status()
+        page_resp = await _read(
+            client, "GET", f"{_BASE}/pages/{page_id}", headers=_headers(api_key)
+        )
         page = page_resp.json()
         blocks = await _all_block_children(client, api_key, page_id)
     rb = _page_to_runbook(page)

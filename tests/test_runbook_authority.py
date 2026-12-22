@@ -20,8 +20,10 @@ from sre_agent import graph_builder, model_router
 from sre_agent.agent_state import AlertContext, ReflectorAnalysis, RemediationPlan
 from sre_agent.approval_flow import format_approval_request
 from sre_agent.runbook_authority import (
+    RunbookSourceUnavailable,
     authorize_plan,
     parse_runbook,
+    retrieve_runbooks,
     runbook_only_remediation,
 )
 
@@ -419,3 +421,61 @@ def test_the_approval_message_leads_with_the_gap():
     )
 
     assert "Automated remediation is not possible.* No runbook addresses CartQueueBacklog." in text
+
+
+# ---------------------------------------------------------------------------
+# Notion refusing a read (429 on 2026-12-22, with the console reading too).
+# ---------------------------------------------------------------------------
+
+_LIMITED = json.dumps({"error": "Failed to fetch runbook oom: Client error '429 Too Many Requests'"})
+_GONE = json.dumps({"error": "Failed to fetch runbook oom: Client error '404 Not Found'"})
+_OOM = 'Alert Name: CheckoutOOM\n\n## Action\n\nrestart_deployment(name="checkout-service")\n'
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("sre_agent.runbook_authority.asyncio.sleep", sleep)
+    return slept
+
+
+def _flaky(tool, answers):
+    """The tool, giving these answers before its own."""
+    pending, real = list(answers), tool._fn
+    tool._fn = lambda args: pending.pop(0) if pending else real(args)
+    return tool
+
+
+def test_a_rate_limited_runbook_page_is_read_again(waits):
+    search, content = _notion({"oom": ("OOM", _OOM)})
+    found = asyncio.run(
+        retrieve_runbooks(search, _flaky(content, [_LIMITED, _LIMITED]), "CheckoutOOM")
+    )
+    assert [rb.title for rb, _ in found] == ["OOM"]
+    assert waits == [2.0, 5.0]
+
+
+def test_a_rate_limited_search_is_run_again(waits):
+    search, content = _notion({"oom": ("OOM", _OOM)})
+    refused = json.dumps({"source_unavailable": True, "error": "query failed: 429 Too Many Requests"})
+    found = asyncio.run(retrieve_runbooks(_flaky(search, [refused]), content, "CheckoutOOM"))
+    assert len(found) == 1 and waits == [2.0]
+
+
+@pytest.mark.parametrize("answer, retries", [(_LIMITED, 3), (_GONE, 0)], ids=["429", "404"])
+def test_an_unreadable_runbook_is_not_a_missing_one(waits, answer, retries):
+    """It used to be skipped, and the operator told no runbook exists."""
+    search, content = _notion({"oom": ("OOM", _OOM)})
+    with pytest.raises(RunbookSourceUnavailable, match="could not read OOM"):
+        asyncio.run(retrieve_runbooks(search, _flaky(content, [answer] * 9), "CheckoutOOM"))
+    assert len(waits) == retries
+
+
+def test_one_unreadable_page_does_not_hide_a_runbook_that_was_read(waits):
+    search, content = _notion({"other": ("Other", "Alert Name: Y\n"), "oom": ("OOM", _OOM)})
+    found = asyncio.run(retrieve_runbooks(search, _flaky(content, [_GONE]), "CheckoutOOM"))
+    assert [rb.title for rb, _ in found] == ["OOM"]
