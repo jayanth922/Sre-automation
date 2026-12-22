@@ -4,7 +4,7 @@
 Sentinel: a production-quality SRE agent — one a senior SRE would
 let act on a live cluster. Truthful, tenant-isolated, reproducible, cheap.
 Deterministic policy and durable state, not model prose, control writes,
-approvals, status transitions and operator-facing claims.
+approvals, status and operator-facing claims.
 
 ## Current milestone
 **Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps
@@ -51,7 +51,6 @@ Rule: batch fixes, verify offline, then spend.
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
-- **Owner decisions, 2026-12-22**: memory horizon 1800 s; no forgot-password.
 - **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22): a 429 made
   an existing runbook look missing.
 - **Dashboard redesigned** (DECISIONS.md, 2026-12-22): every page, desktop and
