@@ -1599,6 +1599,12 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     assert (live["action_type"], live["status"]) == ("rollback", "EXECUTED")
     assert run.verification["status"] == "RESOLVED"
     assert run.verification["signal"] == "alert_state"
+    # The probe's "before" reaches the act report (the dashboard's probe row).
+    assert (run.verification["original_value"], run.verification["current_value"]) == (1.0, 0.0)
+    # …and survives the checkpoint, which keeps the report under `metadata`
+    # (what /incidents/{id}/status returns as `values`), not at the top level.
+    assert run.final["metadata"]["act_report"]["verification"]["original_value"] == 1.0
+    assert "act_report" not in run.final
     assert sum(h.clock.sleeps) >= ALERT_HOLD_SECONDS
     # A verified fix still waits for a human to acknowledge it.
     assert run.status == IncidentStatus.PENDING_ACKNOWLEDGMENT

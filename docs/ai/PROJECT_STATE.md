@@ -38,19 +38,18 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63, #64 (19-page audit, `docs/ai/FRONTEND_AUDIT.md`) and #65
-  (Connections write/key checks, change-password, invitations; clicked
-  through at `9727591`) merged: master `6c1dad8`.
-- PR #66 (`incident-why-panel`, worktree `safe-rollback`): the
-  "Why this happened" panel. Per action: decision, reason,
-  calibrated probability vs threshold, reversibility, write binding; probe;
-  run strip (manifest → `/jobs?job=`, models, cost, ledger, tokens, trace
-  completeness). Missing fields say why. Clicked through at `5cf516f`, $0.
+- PRs #63–#65 (19-page audit `docs/ai/FRONTEND_AUDIT.md`; Connections,
+  password, invitations) and #66 ("Why this happened" panel; clicked through
+  at `5cf516f`, $0) merged: master `4841455`.
+- `why-panel-backend-gaps` (unpushed): `verify_live` returns every
+  `VerificationOutcome` field; `original_value` is 1.0 on the alert path,
+  null on the error-rate fallback (no pre-write read). Tested through the
+  checkpoint (dry-run e2e).
 - Rehearsals 4–8 VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
-  - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`; main checkout
-    `reports/rehearsal-20261220-v3dev/`); leak scenario blocked (meridian-shop limit).
+  - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`); leak scenario
+    blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `5cf516f` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
@@ -58,10 +57,11 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
-  how it shows what the agent did and why, not SaaS features. Panel gaps
-  needing backend work: `verify_live` drops `original_value` (probe "before"
-  reads Not recorded); `/agent-metrics` recorders are in memory (lost on
-  API restart); no approval-binding route.
+  how it shows what the agent did and why, not SaaS features. **The panel
+  never reads the live act report:** it reads `/status` `values.act_report`,
+  but the durable checkpoint keeps it at `values.metadata.act_report`
+  (wrong key, not lost state; FRONTEND_AUDIT item 2). Also: `/agent-metrics`
+  recorders are in memory; no approval-binding route.
 - Learning on teaches the agent each run: back up and clear learned items
   (with approval). None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -85,9 +85,8 @@ Rule: batch fixes, verify offline, then spend.
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build` and `npm test` (24
-  node:test cases, `lib/why.test.ts`; CI step added) pass;
-  `tests/test_console_wiring.py` 42 passed.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (24 cases) pass.
+- This branch: focused tests 91 passed, wiring 42, quality script passes.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -101,6 +100,8 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Owner merges PR #66. Then the backend gaps, `original_value` first; also
-why `/status` holds no act report for any Codespace incident.
+1) Push this branch, open its PR (approval first). 2) Dashboard key fix: `lib/why.ts` `reportSource` and the incident page (`page.tsx` ~417)
+read `values.metadata.act_report`; correct the `why.test.ts` fixture; a
+paused run's copy is approval_prepare's plan-time report, so say so. Confirm
+by one $0 Codespace GET of `/status` (approval first).
 Optional paid: dev batch n=3 on `3e216fc` (≈$23).
