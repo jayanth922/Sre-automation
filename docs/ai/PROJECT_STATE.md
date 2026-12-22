@@ -81,9 +81,9 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3883 passed, 3 xfailed with Postgres. For it, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
-  as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
-  temporal --extra anthropic`).
+- Full suite: 3883 passed, 3 xfailed with Postgres. Set
+  `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
+  `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (49 cases) pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
