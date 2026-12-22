@@ -1,0 +1,215 @@
+{
+  "alert": {
+    "alert_name": "InventoryHighErrorRate",
+    "annotations": {
+      "description": "rate(http_errors_total[5m]) exceeded 0.5. Item lookups are failing.",
+      "summary": "inventory-service error rate 1.0/s over the last 5 minutes"
+    },
+    "labels": {
+      "alertname": "InventoryHighErrorRate",
+      "service": "inventory-service",
+      "severity": "warning"
+    },
+    "severity": "warning",
+    "starts_at": "2026-12-20T19:46:19.625192+00:00"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "FAIL",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": []
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\ninventory-service is returning a lot of 404s on lookups for a nonexistent item (item-999), and request volume to the service jumped ~40x in the last few minutes. The error rate crossed our alert threshold because we're now failing the same fraction of a much larger load — this is a client-side traffic shift, not a service breakdown.\n\n## What we saw\n\nError rate on inventory-service climbed from 0.028/s at 19:41:49Z to 0.80/s at 19:47:49Z, crossing the alert rule's 0.5/s threshold at 19:46:19Z and holding above it. Request volume to the service rose from 0.30 rps to 12.14 rps over the same window — roughly 40x growth. The Prometheus Specialist confirmed both metrics are live and climbing with no sign of recovery as of 19:47:49Z.\n\n## Most likely root cause\n\nA client or client population is hammering inventory-service with repeated lookups for item-999, an ID that doesn't exist. The Loki Specialist found 375 out of 375 \"Item not found\" log lines in the incident window are for that single nonexistent ID, all returning 404s. Those 404s count toward http_errors_total, so the raw error rate climbed past 0.5/s purely because request volume exploded while the failing fraction stayed flat at ~5.6–6.9%. This is a traffic shift, not a service fault.\n\n## Why it happened\n\nNo service-side failure exists. The Loki Specialist confirmed zero database connectivity errors (no db_pool_exhausted, db_connection_refused, or db_timeout lines), and zero ERROR or FATAL log entries. The GitHub Specialist found zero commits in the 2h15m window around alert onset, so no bad deploy landed. The cluster state shows the pod has been Running cleanly since 19:40:42Z, CPU is 0.011 of 0.5 cores, memory is 5.37e7 of 2.684e8 bytes, and p99 latency is normal at 0.049s. The Reflector Conclusion nails it: the service is handling a legitimate (if misdirected) traffic surge and returning the correct response (404) for requests it cannot fulfill.\n\n## Next steps to resolve\n\n1. **Escalate to the inventory-service owner immediately** with the request-rate and error-ratio time series from the Prometheus Specialist. They need to identify which client or upstream system started hammering item-999 lookups at ~19:41:27Z.\n2. **Have the owner check their request logs or API gateway for the source IP or client ID** driving the item-999 traffic. This is outside our visibility.\n3. **Do not restart, roll back, scale, or patch the service** — none of those actions will stop a client from sending bad requests.\n4. **Monitor the error rate and request volume** to confirm whether the traffic surge is ongoing or already self-resolving. The Runbook Specialist notes the latest reading (0.80/s at 19:47:49Z) was still climbing, so we need two consecutive samples below 0.5/s to confirm recovery.",
+  "outcome": {
+    "application_status": "investigated",
+    "human_approved": false,
+    "live_results": [
+      {
+        "action_type": "escalate",
+        "status": "EXECUTED",
+        "target": "inventory-service"
+      }
+    ],
+    "oracle_status": "HANDOFF_REQUIRED",
+    "verification_status": null
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "ask_of_human": "Identify and stop the source of the sustained item-999 lookups: correlate the ~40x request surge against API-gateway/ingress access logs or traces to find the client IP(s)/caller, determine whether this is a genuine external client or retry amplification from an upstream caller against the single inventory-service replica that terminated (exit 255) at 19:39:30Z and recovered at 19:40:42Z, and have the owning team rate-limit or fix the offending caller. If rate limiting must be applied at an ingress/gateway outside namespace 'meridian', a human must perform that change — it is out of this cluster's scope.",
+          "attached_evidence": [
+            "sum(rate(http_requests_total{service=\"inventory-service\"}[5m])): 0.3035 @19:41:49Z → 8.1729 @19:46:19Z → 12.1356 @19:47:49Z",
+            "sum(rate(http_errors_total{service=\"inventory-service\"}[5m])): 0.0283 @19:41:49Z → 0.5458 @19:46:19Z → 0.8034 @19:47:49Z (still rising)",
+            "error ratio flat ~5.6–6.9% across the window while volume rose ~40x",
+            "analyze_log_patterns: 375/375 'Item not found' matches are item_id=item-999, distinct_matches=1, first_match_in_window 19:41:27.071Z (true onset may be earlier)",
+            "Negative evidence: db_pool_exhausted/db_connection_refused/db_timeout = 0 matches (selector_valid:true); get_error_logs ERROR/FATAL = 0 entries; list_commits = [] over 17:46:19Z–20:01:19Z; get_rollout_history revisions 3 and 2 changes_from_previous empty, last rollout 2026-12-20T04:25:13Z; min(payment_provider_up)=1; checkout-service error ratio flat 0",
+            "Saturation MEASURED and healthy: cpu 0.01098/0.5 cores, mem 5.37e7/2.684e8 bytes, p99 0.04928s, up{job=\"inventory-service\"}=1"
+          ],
+          "escalate_to": "service owner / meridian-oncall (#checkout-oncall per alert annotation)",
+          "namespace": "meridian",
+          "open_questions_for_owner": [
+            "Is the item-999 traffic from one source IP or many (external client vs upstream retry amplification)?",
+            "True onset of the item-999 stream — no window earlier than 19:41:19Z was queried.",
+            "Why the ~6–7% error ratio sits roughly double the runbook's stated ~3.3% baseline — no pre-incident ratio series was measured.",
+            "Unresolved background oddity: value of env var CRASH_ON_STARTUP (ConfigMap meridian-config key inventory_crash_on_startup) was never read; its link to the exit-255 termination is unconfirmed and is NOT part of this remediation."
+          ],
+          "reason": "Branch B traffic shift: errors are client-driven 404s for a nonexistent item id (item-999), not a service-side fault. No in-cluster action can fix the source of the traffic; the request source is outside the visibility of metrics, logs, k8s and github lanes (no request-source labels, no API-gateway or trace access).",
+          "severity": "SEV1 per runbook header (alert payload label reads 'warning' — discrepancy flagged, unresolved)"
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only/communication action; mutates no cluster state and needs no rollback. Confirms Branch B preconditions hold before escalating: error rate above the 0.5/s acting line (0.80/s) with a flat failure fraction and a client-content cause, so the runbook explicitly forbids restart, rollback, revert, scale, patch and config_change here — none are proposed. Scope respected: namespace 'meridian' only; any gateway/ingress rate limiting outside 'meridian' is handed to a human rather than attempted.",
+        "target": "inventory-service"
+      }
+    ],
+    "confidence": 0.72,
+    "estimated_duration": "10 minutes to hand off; resolution time depends on the service owner identifying and stopping the item-999 traffic source",
+    "hypothesis": "Client-driven traffic shift, not a service fault. Request volume to inventory-service rose ~40x (0.30 rps at 19:41:49Z to 12.14 rps at 19:47:49Z) while the failing fraction stayed roughly flat (~5.6–6.9%), and 375/375 of \"Item not found\" log lines in the window are repeated lookups for one nonexistent id, item-999. Those 404s feed http_errors_total, so the raw error rate crossed the 0.5/s alert condition purely as a function of larger load. No db error signatures (db_pool_exhausted/db_connection_refused/db_timeout all 0 with selector_valid:true), no ERROR/FATAL lines, no commits in the surrounding 2h15m, no deployment-template change across revisions 3 and 2 (last rollout ~15.5h before onset), payment_provider_up steady at 1, and CPU/memory measured far under limits (0.011 of 0.5 cores; 5.37e7 of 2.684e8 bytes) with p99 0.049s. Runbook Step 1 is above threshold, Step 2 matches (count up, ratio flat) → Branch B, escalate only. Caveats: the flat ratio sits at ~6–7% vs the runbook's stated ~3.3% baseline, and no lane isolated the request source, so a genuine external client cannot be separated from retry amplification by an upstream caller against the replica that flapped at 19:39:30–19:40:56Z; remediation is identical either way.",
+    "plan_id": "replayed",
+    "requires_approval": false,
+    "risk_level": "low",
+    "slo_impact": "Availability SLO is consuming error budget only on the 404 (4xx) path: ~6–7% of inventory-service requests return Not Found, rising in absolute count with the ~40x traffic surge. No 5xx (errors_5xx_rps=0), latency p99 normal at 0.049s, saturation well under limits, and no spread to checkout-service (error ratio flat 0). Successful-lookup traffic is unaffected; the user-visible impact is confined to whatever client is requesting the nonexistent item. Escalate-only means the alert will keep firing until the traffic source is stopped — this is accepted rather than masked, since every mutating action would disrupt a healthy service without reducing the errors.",
+    "verification_metrics": [
+      "(sum(rate(http_errors_total{service=\"inventory-service\"}[5m])) or vector(0)) + 0 * sum(rate(http_requests_total{service=\"inventory-service\"}[5m])) — runbook probe, passes when < 0.5 on 2 consecutive samples (latest reading 0.80/s at 19:47:49Z and still rising; a 5m rate keeps falling for up to 5 minutes after the client traffic stops, so above-the-line-but-dropping is recovery in progress)",
+      "sum(rate(http_requests_total{service=\"inventory-service\"}[5m])) — traffic: confirm the ~40x surge subsides toward the ~0.3 rps pre-incident level once the client is stopped",
+      "(sum(rate(http_errors_total{service=\"inventory-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"inventory-service\"}[5m])), 1) — error ratio, expect return toward the ~3.3% stated baseline",
+      "count of {service=\"inventory-service\"} |= \"Item not found\" lines matching item_id=item-999 — should fall to zero when the offending caller is stopped",
+      "histogram p99 latency for inventory-service (currently 0.04928s) — saturation/latency golden signals should remain flat, confirming no service-side degradation",
+      "cpu_cores and memory_bytes vs limits (0.01098/0.5 cores, 5.37e7/2.684e8 bytes) and up{job=\"inventory-service\"} = 1 — confirm the service stays healthy and scraped throughout",
+      "pod inventory-service-fcdf5cc54-4ztgm restart_count — should stay at 3; any further increase reopens the retry-amplification alternative"
+    ]
+  },
+  "recorded_at": "2026-12-20T19:55:11.076395+00:00",
+  "reflector": {
+    "affected_service": "inventory-service",
+    "causal_chain": [
+      {
+        "cause": "A client (or client population) begins issuing sustained, mechanical repeated lookups for item_id=item-999, an id that does not exist in inventory, already in progress at 2026-12-20T19:41:27.071Z",
+        "effect": "inventory-service returns GET /items/<id> 404 Not Found with WARNING-level 'Item not found item_id=item-999' lines — 375/375 of matched not-found entries are this single id"
+      },
+      {
+        "cause": "Overall request volume to inventory-service rises ~40x, from 0.30 rps at 19:41:49Z to 12.14 rps at 19:47:49Z",
+        "effect": "The absolute count of failing lookups scales with load while the failing fraction stays roughly flat at ~5.6–6.9%, i.e. the service fails the same fraction of a much larger load rather than degrading"
+      },
+      {
+        "cause": "Those 404 responses are counted into http_errors_total",
+        "effect": "sum(rate(http_errors_total{service=\"inventory-service\"}[5m])) climbs monotonically from 0.028/s at 19:41:49Z to 0.546/s at 19:46:19Z, satisfying the alert rule's >0.5 for 2m condition and firing InventoryHighErrorRate, then continues to 0.80/s at 19:47:49Z with no sign of recovery"
+      },
+      {
+        "cause": "The error source is client request content, not service-side failure — zero db_pool_exhausted/db_connection_refused/db_timeout lines, zero ERROR/FATAL entries, measured CPU 0.011 of 0.5 cores and memory 5.37e7 of 2.684e8 bytes, p99 latency 0.049s, no commits in the 2h15m window, and empty changes_from_previous for revisions 3 and 2",
+        "effect": "No service-side fault exists to remediate: the correct action is Branch B escalate-only to the service owner to identify and stop the item-999 traffic source, and restart/rollback/revert/scale/patch are all forbidden and target-less"
+      }
+    ],
+    "confidence": 0.82,
+    "evidence": [
+      {
+        "claim": "Raw error rate rose monotonically and crossed the alert rule's 0.5/s condition at the stamped alert start, continuing to climb afterward",
+        "observed_at": "2026-12-20T19:47:49+00:00",
+        "reference": "get_metric_range: sum(rate(http_errors_total{service=\"inventory-service\"}[5m])), start_time=2026-12-20T19:36:19+00:00, end_time=now, step=30s — values 0.028326666666666663 at 19:41:49Z, 0.5457627118644067 at 19:46:19Z, 0.80338983050847 at 19:47:49Z",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Request volume rose ~40x over the incident window, so error count growth tracks traffic growth",
+        "observed_at": "2026-12-20T19:47:49+00:00",
+        "reference": "get_metric_range: sum(rate(http_requests_total{service=\"inventory-service\"}[5m])), start_time=2026-12-20T19:36:19+00:00, end_time=now, step=30s — values 0.3035 at 19:41:49Z, 8.172881355932203 at 19:46:19Z, 12.135593220338983 at 19:47:49Z",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Saturation is measured and well under limits and p99 latency is normal, so this is not resource exhaustion or latency degradation; errors_5xx_rps=0 reflects a 5xx-scoped metric while the errors are 404s",
+        "observed_at": "2026-12-20T19:47:57+00:00",
+        "reference": "Golden signals probe: get_golden_signals(service=\"inventory-service\", time=\"now\") — latency_p99_seconds=0.04928, traffic_rps=12.56, errors_5xx_rps=0, saturation MEASURED: cpu_cores=0.01098 of limit 0.5, memory_bytes=5.37e+07 of limit 2.684e+08, scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The inventory-service exporter is up and being scraped, so the metric readings are measured rather than missing",
+        "observed_at": "2026-12-20T19:48:15+00:00",
+        "reference": "get_metric: min(up{job=\"inventory-service\"}) = 1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "100% of not-found errors in the window are repeated lookups for one nonexistent id, item-999; earliest observed occurrence 19:41:27.071Z with onset possibly earlier",
+        "observed_at": "2026-12-20T19:41:27.071Z",
+        "reference": "analyze_log_patterns(logql='{service=\"inventory-service\"} |= \"Item not found\"', pattern='item_id=([\\\\w-]+)') — 375 total matches, distinct_matches: 1, match_counts: [{\"match\":\"item-999\",\"count\":375}], first_match_in_window=2026-12-20T19:41:27.071Z (tool caveat: within a minute of window start, true onset may be earlier)",
+        "source": "loki"
+      },
+      {
+        "claim": "Branch D (database connectivity) is excluded by validated negative readings, not by an unrun or broken query",
+        "observed_at": "2026-12-20T19:51:19+00:00",
+        "reference": "query_logs: {service=\"inventory-service\"} |= \"db_pool_exhausted\" → 0 matches; |= \"db_connection_refused\" → 0 matches; |= \"db_timeout\" → 0 matches; window 2026-12-20T19:41:19Z–19:51:19Z, selector_valid: true, streams matched",
+        "source": "loki"
+      },
+      {
+        "claim": "No application-level ERROR/FATAL lines or stack traces during the window; the 404s are WARNING-level business outcomes",
+        "observed_at": "2026-12-20T19:51:19+00:00",
+        "reference": "get_error_logs(app=\"inventory-service\", namespace=\"meridian\") over 2026-12-20T19:41:19Z–19:51:19Z → 0 entries matching ERROR/FATAL",
+        "source": "loki"
+      },
+      {
+        "claim": "No commit, merge or release landed in the 2h15m window around onset, so no bad-deploy candidate and no rollback/revert target exists",
+        "observed_at": "2026-12-20T20:01:19+00:00",
+        "reference": "list_commits(since=2026-12-20T17:46:19+00:00, until=2026-12-20T20:01:19+00:00, limit=20) → {\"commits\": []}, whole repo, no path filter",
+        "source": "github"
+      },
+      {
+        "claim": "No deployment-template (image/env/resources) change across the current and prior two revisions, and last rollout was ~15.5h before onset — Branch E regression premise does not hold",
+        "observed_at": "2026-12-20T04:25:13Z",
+        "reference": "get_rollout_history(inventory-service, limit=3) — revision 3 and revision 2 changes_from_previous both empty ([]); get_deployment_spec — image meridian-inventory-service:latest, last_rollout 2026-12-20T04:25:13Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The single replica restarted and failed probes ~6 minutes before alert onset but has been Running continuously since 19:40:42Z — background history, and the basis for the unresolved retry-amplification alternative",
+        "observed_at": "2026-12-20T19:40:56Z",
+        "reference": "list_pods: pod inventory-service-fcdf5cc54-4ztgm, phase Running, restart_count=3, running_since 2026-12-20T19:40:42Z, last_termination exit_code 255 reason \"Error\" finished_at 2026-12-20T19:39:30Z; list_events: Unhealthy readiness probe \"connection refused\" 19:40:56Z, liveness probe failed 19:40:52Z, SandboxChanged 19:40:40Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "External payment provider is up throughout, so Branch C (provider outage) is excluded; it is also inapplicable to the inventory alert",
+        "observed_at": "2026-12-20T19:47:50Z",
+        "reference": "Runbook query probe: min(payment_provider_up{service=\"payment-service\"}) — first 1 at 19:41:20Z, peak 1 at 19:41:20Z, latest 1 at 19:47:50Z (14 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout-service error ratio is flat at zero across the window, so the condition has not spread beyond inventory-service",
+        "observed_at": "2026-12-20T19:47:50Z",
+        "reference": "Runbook query probe: (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — first 0 at 19:41:50Z, peak 0 at 19:41:50Z, latest 0 at 19:47:50Z (13 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The alert rule's own firing condition is rate(http_errors_total[5m]) > 0.5, and the reported value at firing was 1.0/s; the runbook's 0.5 errors/sec line is the act-at/verification threshold",
+        "observed_at": "2026-12-20T19:46:19Z",
+        "reference": "alert payload InventoryHighErrorRate: description \"rate(http_errors_total[5m]) exceeded 0.5. Item lookups are failing.\", summary \"inventory-service error rate 1.0/s over the last 5 minutes\", severity=warning, onset 2026-12-20T19:46:19Z",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "traffic_shift",
+    "hypothesis": "A client-driven traffic shift — not a service fault — is driving InventoryHighErrorRate. Request volume to inventory-service rose ~40x (0.30 rps at 19:41:49Z to 12.14 rps at 19:47:49Z) while the failing fraction stayed roughly flat (~5.6–6.9%), and 375/375 of the \"Item not found\" log lines in the window are repeated lookups for one nonexistent id, item-999, returning 404s. Those 404s are counted in http_errors_total, so the raw error rate climbed past the alert rule's 0.5/s condition (0.546/s at 19:46:19Z, 0.80/s at 19:47:49Z) purely as a function of the larger load. No db-side error signatures, no ERROR/FATAL lines, no code change in the surrounding 2h15m, no deployment-template change across three revisions, and CPU/memory measured well under limits. Correct action is Branch B: escalate to the service owner with the request-rate and error-ratio series to identify the client hammering item-999; do not restart, roll back, scale or patch.",
+    "reasoning": "",
+    "unknowns": [
+      "Whether the item-999 lookups all originate from one client/source IP or from many — no lane isolated the request source, so a genuine external traffic shift cannot be fully separated from retry amplification by an upstream caller against the single replica that flapped at 19:39:30–19:40:56Z. Remediation (escalate-only, no mutation) is identical under both readings.",
+      "The true onset of the item-999 lookup stream: analyze_log_patterns reported first_match_in_window 2026-12-20T19:41:27.071Z with its own caveat that this sits within a minute of the query window start, and no earlier window was queried.",
+      "The live value of env var CRASH_ON_STARTUP (ConfigMap meridian-config/inventory_crash_on_startup) was never resolved, so its suggested link to the exit-255 termination at 19:39:30Z is unconfirmed either way.",
+      "Why the measured error ratio (~5.6–6.9%) sits roughly double the runbook's stated ~3.3% healthy baseline — no lane measured a pre-incident ratio series to establish the true current baseline, so the elevation is only inferred to be the item-999 stream.",
+      "What upstream system or client is generating the ~40x request surge — this is outside the visibility of all four lanes (no request-source labels, no API-gateway or trace access) and needs the escalated service owner.",
+      "Whether the error rate is now recovering: the runbook's verification requires two consecutive samples below 0.5/s, and the latest reading (0.80/s at 19:47:49Z) was still rising."
+    ]
+  },
+  "scenario": "inventory_404_traffic_surge",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.0,
+    "error_rate_slope": 0.0,
+    "saturation": 0.2000579833984375,
+    "slo_breached": false,
+    "slo_burn_rate": 0.0
+  }
+}

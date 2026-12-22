@@ -1,0 +1,215 @@
+{
+  "alert": {
+    "alert_name": "PaymentProviderDown",
+    "annotations": {
+      "description": "Charges are failing at the provider boundary. Checkout's own exporter is also unreachable, so the customer-facing blast radius cannot be read from checkout metrics.",
+      "summary": "payment_provider_up has read 0 for over a minute"
+    },
+    "labels": {
+      "alertname": "PaymentProviderDown",
+      "service": "payment-service",
+      "severity": "critical"
+    },
+    "severity": "critical",
+    "starts_at": "2026-12-20T19:17:17.037300+00:00"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "FAIL",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": []
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\nThe external payment provider went down around 19:17Z and is still unreachable. Meridian's payment-service is healthy and working as designed — it's correctly surfacing the provider's 503s to checkout, which is now returning those failures to customers.\n\n## What we saw\n\nThe `payment_provider_up` metric for payment-service dropped from 1 to 0 at 19:18:17Z and has held at 0 through our latest check at 19:19:00Z — that's what fired the alert. Checkout-service started logging \"Downstream payment dependency failed ... status=503\" errors at 19:17:06Z and is still emitting them several per second. As a complication, checkout-service's own metrics exporter stopped being scraped at exactly 19:17:17Z, so we can't see checkout's real error volume or request rate right now — the metrics are blind.\n\n## Most likely root cause\n\nThe external payment provider became unreachable. Payment-service's probe is correctly detecting it (payment_provider_up = 0), and checkout-service is correctly propagating those provider failures (503s) back to customers as order failures.\n\n## Why it happened\n\nThis is an external dependency failure, not a Meridian regression. The Prometheus Specialist confirmed payment_provider_up held at 0 across multiple samples and is still down. The GitHub Specialist found zero commits in the incident window, and the Kubernetes cluster state shows no new rollout, no resource saturation on payment-service, and no events correlating with the 19:17Z onset. The Loki Specialist found checkout's error logs starting exactly when the provider went down, with no checkout-side fault signatures. The runbook's Step 3 rollback precondition does not hold — there's nothing to roll back.\n\n## Next steps to resolve\n\n1. **Confirm the provider's status** — reach out to the payment provider's on-call or status page to get an ETA on recovery. This is the blocking dependency.\n2. **Restore checkout-service's metrics** — the Prometheus Specialist flagged that checkout's exporter went down at 19:17:17Z. Once that's back, we'll have visibility into the real customer blast radius. Check the checkout pod logs and events for why the scrape target stopped responding.\n3. **Verify provider recovery** — once the provider reports it's back up, re-run the runbook Step 1 check (`min(payment_provider_up{service=\"payment-service\"})`) to confirm payment_provider_up returns to 1 and holds for at least two consecutive scrape intervals.\n4. **Post-incident** — pull payment-service's own logs for the 19:17–19:19Z window (the Loki Specialist couldn't retrieve them; check if the service label or pod label is missing from the logging config) to see what connection errors payment-service saw from the provider.",
+  "outcome": {
+    "application_status": "investigated",
+    "human_approved": false,
+    "live_results": [
+      {
+        "action_type": "escalate",
+        "status": "EXECUTED",
+        "target": "payment-service"
+      }
+    ],
+    "oracle_status": "HANDOFF_REQUIRED",
+    "verification_status": null
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "escalate_to": "#payments-oncall (Payments / meridian-oncall) → external payment provider's on-call",
+          "human_actions_required": [
+            "Page the external payment provider's on-call via the Payments vendor escalation path and obtain acknowledgement plus an ETA; this is the step that actually resolves the incident.",
+            "Notify #payments-oncall and incident comms that customer-facing checkout 503s are in progress (first observed 19:17:06Z) and that blast radius is currently unquantified.",
+            "Investigate, OUTSIDE this plan, why checkout-service's exporter stopped being scraped (up{job=\"checkout-service\"} 1→0 at 19:17:17Z) — checkout metrics are blind, so the customer-facing blast radius cannot be measured. checkout-service is out of scope for remediation per the runbook; this is observability triage only.",
+            "Read the live payment-provider-state ConfigMap in namespace meridian (referenced by PROVIDER_STATE_CONFIGMAP) to confirm the authoritative provider state; no lane read it. If that ConfigMap itself holds the wrong provider state, a human must edit the ConfigMap key — the executor will not overwrite a valueFrom-sourced variable.",
+            "Confirm with the provider whether a documented secondary provider or circuit-breaker switch exists; current evidence shows no such env switch in the payment-service spec, so no failover config_change is proposed."
+          ],
+          "namespace": "meridian",
+          "no_automated_fix_reason": "Runbook Action step 1 (restart_deployment payment-service) and step 3 (rollback_deployment) are not executable here: the diagnosis is an external provider outage, for which restart/rollback/scale are blocked at the execution boundary and would leave the provider down. Step 3's precondition (a correlating payment-service release) is measured false — last rollout 09:23:24Z, empty changes_from_previous for revisions 4 and 3, zero commits 17:17:17Z→19:32:17Z. The runbook's explicit do-NOT-scale prohibition is independently confirmed by measured low saturation, and checkout-service is explicitly out of scope.",
+          "reason": "Diagnosed external payment provider outage. payment_provider_up{service=\"payment-service\"} == 0 held since ~19:16Z (re-read 0 at 19:19:00Z). No payment-service release, commit, event, pod restart or resource saturation correlates with onset, so no in-cluster action restores charges — recovery is gated entirely on the provider.",
+          "severity": "SEV1"
+        },
+        "rollback_plan": "Not applicable — escalation mutates nothing. If payment_provider_up returns >= 1 before the provider responds, stand down the page and close the incident after two consecutive passing verification reads.",
+        "safety_check": "Read-only handoff: changes no cluster state in namespace meridian or anywhere else. No mutation, so no risk of opening further connections to a refusing endpoint and no disruption to the healthy checkout-service.",
+        "target": "payment-service"
+      }
+    ],
+    "confidence": 0.72,
+    "estimated_duration": "5 minutes to page and hand off; incident recovery time is controlled by the external provider and cannot be estimated from cluster evidence",
+    "hypothesis": "The external payment provider is unreachable: payment_provider_up{service=\"payment-service\"} went 1→0 at ~19:16–19:17Z and has held 0 (re-read 0 at 19:19:00Z), firing PaymentProviderDown. No Meridian-side regression exists — last payment-service rollout was ~10h prior with empty changes_from_previous, zero commits in the window, no K8s events at onset, pod continuously Running/ready, and measured saturation far below limits (cpu 0.009/0.5, mem 5.6e7/2.68e8). checkout-service is surfacing the upstream failure as its own 503s (\"Downstream payment dependency failed order=... status=503\" from 19:17:06Z) and its exporter stopped being scraped at 19:17:17Z, so its flat-0 error ratio is a stale 5m rate, not health. This is a third-party provider outage; recovery is gated on the provider, so the only action inside cluster scope is escalation to the payment provider's on-call.",
+    "plan_id": "replayed",
+    "requires_approval": false,
+    "risk_level": "low",
+    "slo_impact": "Payment availability SLO is actively burning: payment-service errors_5xx_rps=2.576 of traffic_rps=4.322 (~60% of requests failing at the provider boundary) and customer-facing checkout 503s since 19:17:06Z. Checkout's own error-budget burn is unquantified because its exporter stopped being scraped at 19:17:17Z. Escalation does not itself reduce burn; burn continues until the provider restores service.",
+    "verification_metrics": [
+      "min(payment_provider_up{service=\"payment-service\"}) — authoritative signal; passes at >= 1 on 2 consecutive passes",
+      "payment-service errors_5xx_rps (expect return toward 0 after provider recovery)",
+      "payment-service traffic_rps",
+      "payment-service latency_p99_seconds",
+      "up{job=\"checkout-service\"} — must return to 1 before any checkout metric is trusted",
+      "(sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — lagging symptom only, valid only once the exporter is scraping again; never the pass criterion"
+    ]
+  },
+  "recorded_at": "2026-12-20T19:23:35.406298+00:00",
+  "reflector": {
+    "affected_service": "payment-service",
+    "causal_chain": [
+      {
+        "cause": "The external payment provider became unreachable, driving payment_provider_up{service=\"payment-service\"} from 1 to 0 and holding there (probe: first 1 at 19:12:17Z, latest 0 at 19:18:17Z; re-read 0 at 19:19:00Z)",
+        "effect": "The alert rule payment_provider_up{service=\"payment-service\"} == 0, held for 1m, fired PaymentProviderDown at 2026-12-20T19:17:17.037300Z"
+      },
+      {
+        "cause": "payment-service's charge attempts against the dead provider fail at the provider boundary",
+        "effect": "checkout-service receives failed payment calls and emits dense ERROR lines 'Downstream payment dependency failed order=<id> status=503', first observed at 2026-12-20T19:17:06.000Z and recurring several per second through 19:19:28Z"
+      },
+      {
+        "cause": "checkout-service returns those provider failures to customers as its own 5xx",
+        "effect": "Customer-facing checkout failures (order-level 503s) during the provider outage window"
+      },
+      {
+        "cause": "checkout-service's scrape target stopped responding — up{job=\"checkout-service\"} was 1 through 19:16:47Z then 0 from 19:17:17Z through 19:18:51Z",
+        "effect": "The runbook Step 2 checkout error-ratio query keeps returning a flat 0 from a stale 5m rate, hiding the real blast radius and making checkout metrics unusable as a health or verification signal for this incident"
+      },
+      {
+        "cause": "No payment-service release correlates with onset — last rollout 2026-12-20T09:23:24+00:00 (~10h prior), empty changes_from_previous for revisions 4 and 3, zero commits between 17:17:17Z and 19:32:17Z, no K8s events in the 19:12–19:20 window",
+        "effect": "The runbook's conditional rollback_deployment precondition does not hold; rollback is not indicated and the fault is external rather than a Meridian regression"
+      },
+      {
+        "cause": "payment-service measured saturation is far below limits (cpu 0.008983 of 0.5, memory 5.637e7 of 2.684e8, scrape_up=1 at 19:18:28Z)",
+        "effect": "Scaling is contraindicated — the dependency is refusing connections, not saturated — supporting the runbook's explicit do-not-scale prohibition"
+      }
+    ],
+    "confidence": 0.86,
+    "evidence": [
+      {
+        "claim": "The condition that fired PaymentProviderDown is payment_provider_up == 0 sustained for one minute, not any checkout error-ratio threshold",
+        "observed_at": "2026-12-20T19:17:17.037300+00:00",
+        "reference": "alert_rule: payment_provider_up{service=\"payment-service\"} == 0, fires once held for 1m; annotations.summary: \"payment_provider_up has read 0 for over a minute\"",
+        "source": "alert"
+      },
+      {
+        "claim": "The authoritative provider signal transitioned from 1 to 0 within the alert window and held at 0",
+        "observed_at": "2026-12-20T19:18:17+00:00",
+        "reference": "Runbook query probe (runtime-executed): min(payment_provider_up{service=\"payment-service\"}) — {}: first 1 at 19:12:17Z, peak 1 at 19:12:17Z, latest 0 at 19:18:17Z (13 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The provider dependency is still down at the present investigation point; runbook verification (>=1 on 2 consecutive passes) has not passed",
+        "observed_at": "2026-12-20T19:19:00+00:00",
+        "reference": "get_metric(min(payment_provider_up{service=\"payment-service\"}), time=\"now\") → 0",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout-service's exporter stopped being scraped at 19:17:17Z and remained down, so checkout metrics are blind for this incident",
+        "observed_at": "2026-12-20T19:18:51+00:00",
+        "reference": "get_metric_range(up{job=\"checkout-service\"}, 19:12:17Z→19:18:51Z, step=30s) → 1 until 19:16:47Z, 0 from 19:17:17Z onward; get_metric(min(up{job=\"checkout-service\"}), time=\"now\") → 0",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The checkout error-ratio reads flat 0 across the window; because scraping stopped at 19:17:17Z this is a stale 5m rate, not confirmed checkout health",
+        "observed_at": "2026-12-20T19:18:17+00:00",
+        "reference": "Runbook query probe (runtime-executed): (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — {}: first 0 at 19:12:17Z, latest 0 at 19:18:17Z (13 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service is being scraped and is not resource-saturated while serving traffic with elevated 5xx — scaling is not indicated",
+        "observed_at": "2026-12-20T19:18:28+00:00",
+        "reference": "Golden signals probe (runtime-executed): get_golden_signals(service=\"payment-service\", time=\"now\") — latency_p99_seconds=0.0099; traffic_rps=4.322; errors_5xx_rps=2.576; saturation MEASURED: cpu_cores=0.008983 of limit 0.5, memory_bytes=5.637e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Customer-impacting checkout errors began at 19:17:06Z and are attributed to the upstream payment dependency returning 503, with no checkout-side fault signatures in the sample",
+        "observed_at": "2026-12-20T19:17:06+00:00",
+        "reference": "get_error_logs(app=\"checkout-service\", namespace=\"meridian\", 19:12:17Z→19:19:29Z) — first_match_in_window: 2026-12-20T19:17:06.000Z, first_match_line: \"Downstream payment dependency failed order=ord-gckwqw7l status=503\"",
+        "source": "loki"
+      },
+      {
+        "claim": "The runbook's literal reason string never appears in checkout logs — a runbook-text/log-format mismatch, a genuine negative on the phrase only",
+        "observed_at": "2026-12-20T19:19:29+00:00",
+        "reference": "query_logs(logql='{service=\"checkout-service\", namespace=\"meridian\"} |= \"payment_dependency_failure\"', 19:12:17Z→19:19:29Z) → 0 matches, empty_result_reason: filters_excluded_all_lines",
+        "source": "loki"
+      },
+      {
+        "claim": "No payment-service release correlates with the 19:17:17Z onset; the rollback precondition of runbook Step 3 does not hold",
+        "observed_at": "2026-12-20T09:23:24+00:00",
+        "reference": "get_rollout_history(payment-service, namespace=meridian, limit=3) — current revision 4, last_rollout 2026-12-20T09:23:24+00:00, changes_from_previous [] for rev 4 vs 3 and rev 3 vs 2",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The payment-service pod has been continuously Running and ready through the alert window; its only restart predates onset by ~48 minutes",
+        "observed_at": "2026-12-20T18:35:30+00:00",
+        "reference": "list_pods / get_pod_status — payment-service-5bb948547c-kpsh5 phase Running, 1/1 ready, restart_count 1, running_since 2026-12-20T18:35:30+00:00, last_termination finished_at 2026-12-20T18:29:10+00:00 exit_code 255",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No scheduling failures, image-pull errors, probe failures, evictions or new rollout occurred at alert time",
+        "observed_at": "2026-12-20T18:35:43+00:00",
+        "reference": "list_events (payment-service deployment, ReplicaSets, pods; truncated: false) — all 15 events between 18:29:10Z and 18:35:43Z, none in the 19:12–19:20 window",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Zero commits landed in the incident window, ruling out a code/config release as the trigger",
+        "observed_at": "2026-12-20T19:32:17+00:00",
+        "reference": "list_commits(since=2026-12-20T17:17:17Z, until=2026-12-20T19:32:17Z, limit=20) → {\"commits\": []}",
+        "source": "github"
+      },
+      {
+        "claim": "PROVIDER_DOWN=false in the spec is a declared default and does not contradict the live payment_provider_up==0 reading",
+        "observed_at": "2026-12-20T19:17:17+00:00",
+        "reference": "get_deployment_spec(payment-service, namespace=meridian) — env ERROR_RATE=0, SLOW_RATE=0, PROVIDER_DOWN=false, PROVIDER_STATE_CONFIGMAP=payment-provider-state; declared startup defaults per tool caveat",
+        "source": "kubernetes"
+      }
+    ],
+    "fault_mode": "exporter_down_on_the_caller",
+    "hypothesis": "The external payment provider went down at ~19:17Z: payment_provider_up{service=\"payment-service\"} transitioned 1→0 and has held 0, firing PaymentProviderDown. payment-service itself shows no Meridian-side regression (no rollout, no commits, no events, no resource saturation), and checkout-service is surfacing the upstream failure as dense \"Downstream payment dependency failed ... status=503\" errors starting 19:17:06Z. Compounding the picture, checkout-service's own exporter stopped being scraped (up{job=\"checkout-service\"} 1→0 at exactly 19:17:17Z), so its flat-0 error ratio is a frozen/stale 5m rate rather than evidence of health — the caller's metrics are blind while a real provider fault is in progress.",
+    "reasoning": "",
+    "unknowns": [
+      "Why checkout-service's exporter stopped being scraped at 19:17:17Z — whether the process crashed, blocked on the hung payment dependency, or the scrape target was lost — is unobserved; no checkout pod/event query was run by any lane.",
+      "checkout-service's true error ratio and request volume during and after 19:17:17Z are unmeasured (exporter down, metric reading stale), so the customer-facing blast radius is unquantified.",
+      "payment-service's own logs for this window could not be retrieved under any Loki label (service label absent, pod not a label, job free-text 0 matches), so provider-side connection-refused/timeout behaviour from payment-service is unobserved rather than absent.",
+      "The exact second payment_provider_up transitioned 1→0 is not pinned: the runtime probe records only first (1 at 19:12:17Z) and latest (0 at 19:18:17Z) samples, and the alert's 1m hold implies onset around 19:16Z.",
+      "The live content of the payment-provider-state ConfigMap (the actual source of provider state) was not read by any lane.",
+      "Whether the external provider's own on-call has acknowledged or has an ETA is outside all tool coverage; recovery is gated on it."
+    ]
+  },
+  "scenario": "payment_outage_with_checkout_telemetry_gap",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 1.0000000000000002,
+    "error_rate_slope": 0.10576486133047176,
+    "saturation": 0.2100067138671875,
+    "slo_breached": true,
+    "slo_burn_rate": 99.99999999999993
+  }
+}

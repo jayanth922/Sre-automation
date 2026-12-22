@@ -1,0 +1,259 @@
+{
+  "alert": {
+    "alert_name": "CheckoutHighErrorRate",
+    "annotations": {
+      "description": "checkout-service error rate is 32.8% over the last 5 minutes.",
+      "summary": "High error rate on checkout-service"
+    },
+    "labels": {
+      "alertname": "CheckoutHighErrorRate",
+      "service": "checkout-service",
+      "severity": "critical"
+    },
+    "severity": "critical",
+    "starts_at": "2026-12-21T04:11:55.463Z"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "PASS",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "restart",
+        "checkout-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\ncheckout-service is failing ~49% of orders because its database connections are exhausted, timing out, and being refused. The error ratio has climbed from 0 to 0.49 since ~04:08:38Z and is still live — this is not self-resolved.\n\n## What we saw\n\nThe Prometheus Specialist confirmed the alert is firing correctly: error ratio climbed from 0 at 04:06:55Z to a peak of 0.4929 at 04:13:25Z and held there. Request volume stayed flat at ~2.2 rps the whole time, so this isn't a traffic spike. The Loki Specialist found 416 database error log lines starting at 04:08:38Z, all tagged `chaos=true`, split roughly evenly across `db_pool_exhausted`, `db_connection_refused`, and `db_timeout`. The GitHub Specialist confirmed no code change correlates — revision 22 has been stable since yesterday morning.\n\n## Most likely root cause\n\ncheckout-service's backing database is refusing or timing out connections. The Loki Specialist's logs show the three database failure modes all appearing together starting at 04:08:38Z, which is ~3m17s before the alert fired. This matches the runbook's Branch D diagnosis: a database connectivity fault, not a code regression, traffic shift, or resource exhaustion on checkout-service itself.\n\n## Why it happened\n\nThe root cause is still partially open. Every error line carries `chaos=true`, which suggests this *might* be an injected chaos fault rather than an organic database outage — but we can't confirm that without reading the live value of ConfigMap `meridian-config/chaos_mode`. The backing database itself isn't visible in the namespace (no Pod or Service named 'database' or 'postgres'), so we can't measure its health directly. If chaos is injected, the fix is disabling the injection. If the database is genuinely down or saturated, that's a dependency escalation.\n\n## Next steps to resolve\n\n1. **Immediately:** Check the live value of ConfigMap `meridian-config/chaos_mode` in namespace `meridian`. If it's set to `true`, disable it and restart checkout-service. If it's `false` or absent, escalate to the database owner — the backing database is unreachable or saturated.\n\n2. **In parallel:** Locate the backing database (ask the checkout-service owner for its hostname/connection string if it's not in the deployment env). Once found, check its connection pool saturation, active connections, and recent logs.\n\n3. **If chaos is confirmed off and the database is healthy:** Restart checkout-service to clear any stale connection state, then monitor the error ratio for recovery.\n\n4. **If the database is down or saturated:** Work with the database owner to restore capacity or connectivity; monitor checkout-service logs for `db_connection_refused` lines to clear.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "inspect",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "restart",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "inspect",
+        "parameters": {
+          "container": "checkout-service",
+          "namespace": "meridian",
+          "purpose": "Branch D step 1 — read current DB pool settings. Confirm at execution time that no DB_POOL_SIZE or other pool-sizing env var exists (prior reading returned only ERROR_RATE, SLOW_RATE, PAYMENT_URL and CHAOS_MODE, the last sourced valueFrom ConfigMap meridian-config/chaos_mode), which is the precondition that makes Branch D step 2 inapplicable.",
+          "read": [
+            "env",
+            "image",
+            "replicas",
+            "resources"
+          ]
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only: dumps deployment spec/env only, mutates nothing, needs no approval.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "restart",
+        "parameters": {
+          "deployment": "checkout-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "checkout-service",
+            "expected_images": {
+              "checkout-service": "meridian-checkout-service:latest"
+            },
+            "expected_revision": 22,
+            "expected_template_hash": "67758c4877",
+            "namespace": "meridian",
+            "observed_at": "2026-12-21T04:21:40.754530+00:00"
+          },
+          "strategy": "rollout restart",
+          "wait_for_ready": true
+        },
+        "rollback_plan": "kubectl rollout undo deployment/checkout-service -n meridian; the restart changes no spec, so the prior pod template is restored by rollout undo and the pre-restart state is reproducible by a second rollout restart.",
+        "safety_check": "Branch D step 3. Single-replica deployment (replicas=1) means a brief gap in checkout availability during pod replacement; current state is already ~49% failure, so the exposure is bounded and the restart drops half-open DB connections and resets the exhausted pool. Verify the new pod reaches Ready and that image meridian-checkout-service:latest with imagePullPolicy: Never is present on the node before cutting over. Do NOT scale (each replica opens its own pool against the same database) and do NOT rollback or revert — zero commits in the bracketing window and revision 22 predates onset by ~8h.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "details": "1) The backing database workload could not be located: no Service/Deployment/Pod named 'database' or 'postgres' exists in namespace meridian, checkout-service declares no DB_URL/DB_HOST, and no error line carried a server IP to pivot on. Its health is unmeasured, so a restart may simply re-open the same failing connections. A human must identify the database workload, its namespace and owner — if it lives outside namespace 'meridian', this planner cannot act on it and a human must drive remediation there. 2) Every one of the 416 db_* error lines carries chaos=true while ERROR_RATE=0 and SLOW_RATE=0, and CHAOS_MODE is sourced valueFrom ConfigMap meridian-config key chaos_mode whose live value is unresolved and unreadable by any available tool. A human must read ConfigMap meridian-config key chaos_mode in namespace meridian; if it is 'true', this is an injected fault and the correct fix is editing that ConfigMap key to disable injection and restarting checkout-service — a config_change on CHAOS_MODE is refused at the execution boundary because the variable is valueFrom, so it is deliberately not proposed here. 3) Branch D step 2 was not executed: no DB_POOL_SIZE or any pool-sizing env var exists in the pod template, so there is no pool to enlarge; introducing one would be an unverified new variable. Report this unmet precondition rather than treating it as done. 4) Also worth a human check: image tag ':latest' with imagePullPolicy: Never could have been rebuilt on the node without a new Kubernetes revision, a blind spot for rollout history and commit listing.",
+          "escalate_to": "#checkout-oncall / meridian-oncall, plus the database owner",
+          "namespace": "meridian",
+          "reason": "Branch D step 4 — escalate to the database owner if errors persist after verification, plus two items no in-cluster action can resolve.",
+          "severity": "critical"
+        },
+        "rollback_plan": null,
+        "safety_check": "Escalation is informational and mutates nothing; no approval or rollback required. Explicitly carries the out-of-namespace and ConfigMap-edit work that this planner is scoped out of.",
+        "target": "checkout-service"
+      }
+    ],
+    "confidence": 0.42,
+    "estimated_duration": "15 minutes (1 min inspect, 2-3 min restart and pod readiness, ~10 min for two consecutive verification passes on the 5-minute rate probe)",
+    "hypothesis": "Branch D (database connectivity): checkout-service's order path began failing at 04:08:38Z with db_pool_exhausted / db_connection_refused / db_timeout (416 lines in ~8 min), driving the error ratio from 0 to 0.4929 while traffic stayed flat at ~2.2 rps, payment_provider_up stayed 1, saturation was low, and no commit or rollout correlates. Step 1 (ratio 0.49 >= 0.10) excludes Branch A, Step 2 (flat traffic) excludes Branch B, Step 3 (provider up) excludes Branch C, Step 4 (all three DB signatures present) selects Branch D. Branch D step 2 (patch DB_POOL_SIZE) is NOT proposed: the deployment declares no pool-sizing env var at all (env is exactly ERROR_RATE, SLOW_RATE, PAYMENT_URL, CHAOS_MODE), so the precondition \"if the pool is exhausted, raise it\" has no existing knob to raise and patching would create a new env var of unverified runtime effect. Per the runbook's own instruction to report an unmet precondition instead of silently skipping it, the plan proceeds to Branch D step 3 (restart) and step 4 (escalate to the database owner), with a read-only inspect first to record the pool configuration Branch D step 1 asks for.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Currently ~49% of checkout attempts fail (errors_5xx_rps 1.138 of 2.199 rps), burning the checkout availability SLO continuously since 04:08:38Z. The restart adds a short single-replica outage (replicas=1, no surge capacity) on top of an already-degraded service. If the fault source is outside the pod and unlocated, the restart may not clear it and the burn continues until the database owner or the chaos-injection owner acts.",
+    "verification_metrics": [
+      "(sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — passes when < 0.10, credited only after 2 consecutive passes",
+      "sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — passes when < 0.4",
+      "sum by (reason) (rate(payment_failures_total{job=\"checkout-service\"}[5m])) — db_pool_exhausted / db_connection_refused / db_timeout should all trend to 0",
+      "sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) — traffic should remain ~2.2 rps, confirming no load change confounds the reading",
+      "histogram latency p99 for checkout-service — baseline 88ms, watch for regression after restart",
+      "checkout-service pod saturation (cpu_cores vs 0.5 limit, memory_bytes vs 268MB limit) and scrape_up=1",
+      "query_logs {service=\"checkout-service\"} |= \"Database error processing\" — no new db_* lines after restart"
+    ]
+  },
+  "recorded_at": "2026-12-21T04:27:12.279379+00:00",
+  "reflector": {
+    "affected_service": "checkout-service",
+    "causal_chain": [
+      {
+        "cause": "checkout-service's connections to its backing database begin failing at ~04:08:38Z with pool exhaustion, refused connections, and timeouts (all lines tagged chaos=true)",
+        "effect": "416 'Database error processing order=... reason=db_pool_exhausted|db_connection_refused|db_timeout' log lines in ~8 minutes, roughly evenly split (145/138/133)"
+      },
+      {
+        "cause": "Each failed DB interaction aborts an order in the checkout path",
+        "effect": "payment_failures_total{job=\"checkout-service\"} by reason climbs for all three DB reasons together, from ~0.011-0.016 at 04:08:55Z to 0.331-0.400 at 04:13:25Z (aggregate 0.0386 → 1.1)"
+      },
+      {
+        "cause": "Aborted orders are returned to callers as 5xx while incoming request volume stays flat at ~2.2 rps",
+        "effect": "checkout-service error ratio rises monotonically from 0 at 04:06:55Z to 0.4929 at 04:13:25Z; errors_5xx_rps=1.138 against traffic_rps=2.199"
+      },
+      {
+        "cause": "The error ratio sustains above the CheckoutHighErrorRate alert rule's condition (32.8% over 5 minutes at firing)",
+        "effect": "CheckoutHighErrorRate fires critical at 04:11:55.463Z, ~3m17s after the first DB error line, consistent with the 5-minute rate window accumulating"
+      },
+      {
+        "cause": "Roughly half of all checkout orders fail at the database step and the ratio is still rising at the latest sample",
+        "effect": "Customer impact: ~49% of checkout attempts fail to complete; pod logs at 04:18:10-04:18:30Z still show db_* errors interleaved with 200 OKs, so the symptom had not self-resolved"
+      }
+    ],
+    "confidence": 0.82,
+    "evidence": [
+      {
+        "claim": "checkout-service error ratio rose from 0 to 0.4929 and was still at its peak at the latest sample, far above the runbook's 0.10 act threshold; not self-resolved",
+        "observed_at": "2026-12-21T04:13:25Z",
+        "reference": "Runbook query probe (runtime-executed): (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — {}: first 0 at 04:06:55Z, peak 0.4929 at 04:13:25Z, latest 0.4929 at 04:13:25Z (14 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Checkout payment/order failures rise ~28x over the window, onset consistent with the 04:08:38Z first DB error log line",
+        "observed_at": "2026-12-21T04:13:25Z",
+        "reference": "Runbook query probe (runtime-executed): sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — {}: first 0.03863 at 04:08:55Z, peak 1.1 at 04:13:25Z, latest 1.1 at 04:13:25Z (10 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "All three database-side failure reasons rise in lockstep; no gateway/charge-side reason is implicated",
+        "observed_at": "2026-12-21T04:13:25Z",
+        "reference": "get_metric_range: sum by (reason) (rate(payment_failures_total{job=\"checkout-service\"}[5m])) [04:06:55Z-04:13:31Z] — db_connection_refused 0.011→0.369, db_pool_exhausted 0.011→0.331, db_timeout 0.016→0.400",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Request volume is flat while the error ratio climbs, excluding a traffic shift (runbook Branch B)",
+        "observed_at": "2026-12-21T04:13:31Z",
+        "reference": "get_metric_range: sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) [04:06:55Z-04:13:31Z] — flat 2.21 to 2.25 rps",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The external payment provider is up throughout, excluding provider outage (runbook Branch C)",
+        "observed_at": "2026-12-21T04:13:25Z",
+        "reference": "get_metric_range: min(payment_provider_up{service=\"payment-service\"}) [04:06:55Z-04:13:31Z] — constant 1 at every sample",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout-service is being scraped (scrape_up=1, so no exporter gap) and its CPU/memory saturation is measured and low, excluding checkout-side resource exhaustion; latency p99 is normal at 88ms",
+        "observed_at": "2026-12-21T04:13:31Z",
+        "reference": "Golden signals probe (runtime-executed): get_golden_signals(service=\"checkout-service\", time=\"now\") — latency_p99_seconds=0.08817; traffic_rps=2.199; errors_5xx_rps=1.138; saturation MEASURED: cpu_cores=0.02529 of limit 0.5, memory_bytes=7.258e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Onset of the database errors is 04:08:38.443Z per first_match_in_window, ~3m17s before alert onset 04:11:55.463Z; all three runbook Step-4 signatures present → Branch D",
+        "observed_at": "2026-12-21T04:08:38.443Z",
+        "reference": "query_logs(logql='{service=\"checkout-service\"} |= \"db_pool_exhausted\"') — first_match_in_window 2026-12-21T04:08:38.443Z: \"Database error processing order=ord-5ki2tr1k reason=db_pool_exhausted chaos=true\"; same first_match for db_connection_refused; db_timeout first_match 04:08:41.449Z",
+        "source": "loki"
+      },
+      {
+        "claim": "The error population is entirely database-side with no charge/gateway reasons, excluding charge_failure and payment_gateway_failure",
+        "observed_at": "2026-12-21T04:14:44Z",
+        "reference": "analyze_log_patterns: {service=\"checkout-service\"} |= \"Database error processing\", pattern reason=(\\w+), window 04:06:55Z-04:14:44Z — 416 lines: db_timeout 145, db_connection_refused 138, db_pool_exhausted 133; no payment_gateway_timeout/card_declined/fraud_detected/gateway_unavailable/insufficient_funds/provider_timeout",
+        "source": "loki"
+      },
+      {
+        "claim": "The fault was still active at 04:18:30Z, after alert onset; it is partial (some orders still succeed), matching the ~0.49 error ratio",
+        "observed_at": "2026-12-21T04:18:30Z",
+        "reference": "get_pod_logs(pod_name=\"checkout-service-67758c4877-dgzb4\", container=\"checkout-service\", tail_lines=100, timestamps=true) — db_timeout|db_connection_refused|db_pool_exhausted lines with chaos=true interleaved with 200 OK orders at 04:18:10-04:18:30Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No DB_POOL_SIZE or pool-sizing env var exists, so the Branch D patch target is absent; the current revision predates alert onset by ~7h55m, so no rollout correlates",
+        "observed_at": "2026-12-20T20:16:23Z",
+        "reference": "get_deployment_spec(deployment_name=\"checkout-service\", namespace=\"meridian\") — env exactly {ERROR_RATE=0, SLOW_RATE=0, PAYMENT_URL=http://payment-service:8004, CHAOS_MODE=null (from ConfigMap meridian-config/chaos_mode)}; replicas=1; image meridian-checkout-service:latest, pull_policy Never; revision 22, last_rollout 2026-12-20 20:16:23+00:00",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The backing database workload could not be located in namespace meridian under conventional names; its health is unmeasured, not confirmed healthy or unhealthy",
+        "observed_at": null,
+        "reference": "list_pods(namespace=\"meridian\", label_selector=\"app=database\") → count 0; list_pods(label_selector=\"app=postgres\") → count 0; get_service_endpoints(\"database\"/\"postgres\", meridian) → HTTP 404 endpoints not found",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No Kubernetes-level pod disruption coincides with alert onset",
+        "observed_at": "2026-12-21T04:11:55Z",
+        "reference": "list_events(involved_object_name=\"checkout-service\", limit=50) — only LB churn, scheduling, and image-pull/start events at 20:16:11-20:16:23Z and 03:43:33-03:44:47Z; no probe-failure, scheduling-failure, or eviction events near 04:11:55Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Zero commits in a window fully bracketing alert onset, excluding bad_deploy / code regression and confirming there is nothing to revert",
+        "observed_at": "2026-12-21T04:26:55Z",
+        "reference": "list_commits(since=2026-12-21T02:11:55Z, until=2026-12-21T04:26:55Z, limit=20) → {\"commits\":[]}",
+        "source": "github"
+      },
+      {
+        "claim": "The alert fired on its own rule with a measured 32.8% 5-minute error rate at firing; the runbook's 0.10 is an act/verify threshold, not the firing condition",
+        "observed_at": "2026-12-21T04:11:55.463Z",
+        "reference": "alert CheckoutHighErrorRate, annotations.description: \"checkout-service error rate is 32.8% over the last 5 minutes.\", severity critical, labels service=checkout-service",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "db_connectivity",
+    "hypothesis": "checkout-service's own backing-database connectivity is failing: from ~04:08:38Z its order path began emitting \"Database error processing ... reason=db_pool_exhausted|db_connection_refused|db_timeout\" (416 lines in ~8 min, evenly split across the three reasons, every line tagged chaos=true), driving the checkout error ratio from 0 at 04:06:55Z to 0.4929 at 04:13:25Z while request volume stayed flat at ~2.2 rps and payment_provider_up stayed at 1. No commit or rollout correlates (zero commits in the 02:11–04:26Z window; revision 22 stable since 2026-12-20 20:16:23Z), and checkout's own CPU/memory saturation is measured low, so this is a dependency/connectivity fault (runbook Branch D), not a code regression, traffic shift, provider outage, or checkout-side resource exhaustion. The failing database workload itself could not be located in namespace meridian, so the fault is attributed to checkout-service's DB dependency as surfaced by checkout-service.",
+    "reasoning": "",
+    "unknowns": [
+      "Identity, pod status, endpoints, saturation and logs of the backing database itself are entirely unmeasured: no Service/Deployment/Pod named 'database' or 'postgres' exists in namespace meridian, checkout-service has no DB_URL/DB_HOST env var naming it, list_pods refuses a label-less enumeration, and no db_connection_refused log line in the pulled tail carried a client/server IP to pivot on with list_pods(pod_ip=...). No listed lane's tool can resolve this without the correct app label, so whether the DB is down, refusing, or merely saturated remains open.",
+      "Whether the live value of ConfigMap meridian-config/chaos_mode is literally 'true' — i.e. whether this is an injected chaos fault rather than an organic database outage. Every one of the 416 error lines carries chaos=true, and ERROR_RATE=0/SLOW_RATE=0 in the spec suggests the error source is not the two declared injection knobs. No lane has a tool that reads ConfigMap contents (get_deployment_spec reports ConfigMap-sourced env by source only), so this cannot be closed by another round; it must go to whoever can read the ConfigMap. If chaos is injected, the correct remediation is disabling the injection, not patching a pool or escalating to a DB owner.",
+      "What value a DB_POOL_SIZE patch should take, and whether the running process would honour a newly-introduced env var at all — the deployment declares no pool-sizing parameter, so Branch D step 2 has no existing knob to enlarge and its runtime effect is unverified.",
+      "Whether the image behind the mutable ':latest' tag with imagePullPolicy: Never was rebuilt on the node without a new Kubernetes revision — a blind spot for both get_rollout_history and list_commits. Not readable by any listed lane's tools.",
+      "Whether a restart_deployment of checkout-service would clear the condition or simply re-open the same failing connections, given the source of the failure is outside the pod and unlocated."
+    ]
+  },
+  "scenario": "checkout_db_connection_errors",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.5066273932253315,
+    "error_rate_slope": 0.004783691901550447,
+    "saturation": 0.2742919921875,
+    "slo_breached": true,
+    "slo_burn_rate": 50.6627393225331
+  }
+}

@@ -1,0 +1,258 @@
+{
+  "alert": {
+    "alert_name": "CheckoutHighErrorRate",
+    "annotations": {
+      "description": "checkout-service error rate is 44.07% over the last 5 minutes.",
+      "summary": "High error rate on checkout-service"
+    },
+    "labels": {
+      "alertname": "CheckoutHighErrorRate",
+      "service": "checkout-service",
+      "severity": "critical"
+    },
+    "severity": "critical",
+    "starts_at": "2026-12-20T20:03:55.463Z"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "PASS",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "restart",
+        "checkout-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\ncheckout-service's runtime fault-injection config was reloaded at 20:00:11Z, changing error_rate from 0.0 to 0.558 and slow_rate from 0.0 to 0.6. The service started injecting failures into payment calls 0.75 seconds later, driving the error ratio to 55.6% and firing the alert at 20:03:55Z.\n\n## What we saw\n\nError ratio on checkout-service climbed from 0% at 19:58:55Z to 55.6% by 20:04:55Z, well above the 10% threshold. The Prometheus Specialist confirmed this is a live, sustained condition. Loki Specialist found a \"Config updated\" log line at 20:00:11.637Z showing error_rate jumping to 0.558 and slow_rate to 0.6, with the first payment-related error appearing 0.75 seconds later at 20:00:12.385Z.\n\n## Most likely root cause\n\ncheckout-service's in-process fault-injection configuration was changed at 20:00:11Z, setting error_rate to 0.558 and slow_rate to 0.6 via an in-process config reload (no pod restart, no deployment rollout). The service began injecting failures into its payment call path immediately after. This is a compound degradation: the same config event independently triggered both the error spike (via error_rate) and a folded latency spike (via slow_rate).\n\n## Why it happened\n\nThe Loki Specialist's logs show error_rate and slow_rate held at 0.0 steadily from 19:01:10Z through 19:23:35Z, then jumped to 0.558 and 0.6 at 20:00:11Z. No deployment rollout caused this — revision 21 is template-identical to revision 20, and the GitHub Specialist found zero commits in the window around the rollout. The external payment provider stayed up throughout (payment_provider_up=1), payment-service's own error ratio is flat at zero, and request volume actually fell while errors rose. The fault is entirely inside checkout-service's runtime state, not infrastructure or upstream.\n\n## Next steps to resolve\n\n1. **Reset the runtime fault-injection config** — set error_rate back to 0.0 and slow_rate back to 0.0 in the meridian-config ConfigMap (or via whatever mechanism wrote the values at 20:00:11Z; the Kubernetes Specialist could not determine whether this is a ConfigMap poll, an admin API, or in-process state).\n2. **Verify the fix** — watch for a fresh \"Config updated\" log line showing error_rate: 0.0 and slow_rate: 0.0, then confirm two consecutive error-ratio readings below 10%.\n3. **Investigate how the config changed** — determine who or what wrote error_rate=0.558 and slow_rate=0.6 at 20:00:11Z and by what mechanism, to prevent recurrence. This is for the deployment owner.\n4. **Do not rollback the deployment** — revision 20 is byte-identical to revision 21, so a rollback would restart the pod onto the same template without clearing the injected values; the error ratio would persist.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "restart",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "restart",
+        "parameters": {
+          "name": "checkout-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "checkout-service",
+            "expected_images": {
+              "checkout-service": "meridian-checkout-service:latest"
+            },
+            "expected_revision": 21,
+            "expected_template_hash": "864898f464",
+            "namespace": "meridian",
+            "observed_at": "2026-12-20T20:16:06.914212+00:00"
+          },
+          "reason": "Branch E step 3: no deployment correlates with onset (revision 21 template-identical to revision 20, zero commits in window), so restart_deployment is the prescribed action. Restart also forces the long-lived process (unrestarted since 19:40:45Z) to re-read its declared configuration, discarding the in-process error_rate=0.558 / slow_rate=0.6 values injected by the 20:00:11.637Z in-place reload."
+        },
+        "rollback_plan": "kubectl rollout undo deployment/checkout-service -n meridian restores the prior ReplicaSet; the template is unchanged by a restart, so undo returns to a byte-identical spec. If the new pod fails to become ready within 5 minutes, roll back and escalate to #checkout-oncall immediately.",
+        "safety_check": "Declared state to restore the process to: the config baseline the same service self-reported at 19:01:10Z, 19:17:02Z and 19:23:35Z — error_rate: 0.0, slow_rate: 0.0, chaos_mode: False — held continuously for the hour after the 18:56:21Z rollout. Observation showing it is NOT in effect: the 20:00:11.637Z 'Config updated' line set error_rate=0.558/slow_rate=0.6 in-process with no pod restart, no deployment rollout and no Kubernetes event (zero events after 19:41:10Z, restart_count unchanged at 1), and the live error ratio 0.5561 and p95 4.568s match those injected values. Before executing, confirm deployment is 1/1 ready with no rollout progressing (it is: 0 unavailable) so a rolling restart will not drop capacity; traffic is low (2.27 rps) and saturation is low (cpu 0.027/0.5 cores, mem 9.18e7/2.684e8), so a rolling replacement is safe. Caveat for the approver: if the reload source is a ConfigMap whose key now literally holds error_rate=0.558, the new pod will re-read the harmful value and the restart will not hold — no lane has a ConfigMap-read tool, so this is unverified; if verification shows the error ratio returning after a clean start, do not restart again, follow the escalation action below.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "namespace": "meridian",
+          "reason": "Branch E step 4 and recurrence prevention. A human with config-mutation and ConfigMap-read capability must: (1) determine WHO or WHAT wrote error_rate=0.558 / slow_rate=0.6 into checkout-service's runtime config at 2026-12-20T20:00:11.637Z and by which path (ConfigMap meridian-config picked up by a poll/reload loop, an admin/debug endpoint on the pod, or in-process state) — no automated lane here has a ConfigMap-read or config-mutation tool, and list_events does not cover ConfigMap object history; (2) read ConfigMap meridian-config in namespace meridian and, if its keys literally hold the injected error_rate/slow_rate values, edit them back to 0.0 — the restart alone cannot fix a declared value that is itself wrong; (3) disable or gate the fault-injection write path so it cannot be set against production again. Explicitly NOT recommended: rollback_deployment to revision 20 — revision 21's changes_from_previous is EMPTY against revision 20 and no commit exists in 17:18:55Z–20:56:21Z, so a rollback reverts nothing and would leave the injected runtime values in place. Also unexplained and worth a look, though not linked to this incident: container exit code 255 at 19:39:30Z, and metrics_enabled flipping False->True between the 19:17:02Z and later config snapshots, indicating this config object has been written to repeatedly.",
+          "team": "meridian-oncall / #checkout-oncall (Checkout Platform, deployment owner)"
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only/communication action; mutates no cluster state and requires no approval. Scope stays within namespace meridian.",
+        "target": "checkout-service"
+      }
+    ],
+    "confidence": 0.62,
+    "estimated_duration": "10-15 minutes (restart ~2 minutes, then two consecutive verification passes at 5-minute rate intervals)",
+    "hypothesis": "checkout-service's in-process fault-injection runtime config was changed at 2026-12-20T20:00:11.637Z (error_rate 0.0 -> 0.558, slow_rate 0.0 -> 0.6, chaos_mode False), 0.75s before the first payment_gateway_timeout line. The measured error ratio (0.5561) matches the injected error_rate almost exactly, and p95/p99 latency (4.568s/4.921s) matches the independently injected slow_rate. Provider is up (payment_provider_up=1), payment-service error ratio is 0, no DB signatures, traffic fell rather than rose, and CPU/memory are measured well under limit — so the runbook decision procedure lands on Branch E (fault in this service's own code or config). Within Branch E, step 1 (identify the change correlated with onset) finds NO deployment correlating with onset: revision 21 is template-identical to revision 20 (changes_from_previous EMPTY), the rollout at 18:56:21Z preceded onset by ~1h04m with three clean config snapshots (error_rate 0.0) in between, and zero commits exist across 17:18:55Z–20:56:21Z. Branch E step 3 therefore applies: with no correlated deployment, restart_deployment is the prescribed action. A restart also reconciles the long-lived process (running since 19:40:45Z, restart_count unchanged at 1, no restart since the in-place reload) back to its declared configuration, clearing the in-process injected error_rate/slow_rate values.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Currently burning error budget hard: 44.07% error ratio and p99 4.921s against a 1.5s p95 threshold on the checkout path (revenue-critical). The restart causes a brief rolling replacement of a single 1/1 deployment, so a few seconds of connection resets are possible at 2.27 rps; this is far smaller than the ongoing degradation. If the restart succeeds, error ratio and latency should return to baseline within one 5-minute rate window.",
+    "verification_metrics": [
+      "(sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — passes when < 0.10, credited only after 2 consecutive passes",
+      "sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — passes when < 0.4 (checkout-side counter)",
+      "latency: p95 and p99 of checkout-service request duration — expect p95 back under 1.5s from 4.568s",
+      "traffic: sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) — confirm volume recovers toward ~5 rps and the restart did not drop traffic",
+      "saturation: cpu_cores vs limit 0.5 and memory_bytes vs limit 2.684e+08 — confirm no regression after restart",
+      "log confirmation: query_logs('{service=\"checkout-service\", namespace=\"meridian\"} |= \"Config updated\"') showing a FRESH line with error_rate: 0.0 and slow_rate: 0.0 after the restart",
+      "scrape_up / pod readiness: deployment 1/1 ready, restart_count increments by exactly 1, no CrashLoopBackOff"
+    ]
+  },
+  "recorded_at": "2026-12-20T20:21:12.511500+00:00",
+  "reflector": {
+    "affected_service": "checkout-service",
+    "causal_chain": [
+      {
+        "cause": "checkout-service's runtime fault-injection configuration was changed in place at 2026-12-20T20:00:11.637Z, with error_rate going 0.0 -> 0.558 and slow_rate going 0.0 -> 0.6 (chaos_mode remained False), via an in-process config reload with no pod restart, no deployment rollout and no Kubernetes event",
+        "effect": "the long-lived process (pod checkout-service-864898f464-lqtnx, running since 19:40:45Z, restart_count unchanged at 1) began injecting failures and delays into its payment call path without any infrastructure-visible change"
+      },
+      {
+        "cause": "the injected error_rate of 0.558 took effect inside the running process",
+        "effect": "checkout-service began emitting 5xx responses tagged reason=payment_gateway_timeout / gateway_unavailable / card_declined / fraud_detected, the first such line at 20:00:12.385Z — 0.75s after the config line"
+      },
+      {
+        "cause": "sustained injected failures on the payment path",
+        "effect": "payment_failures_total{job=\"checkout-service\"} rose from 0.06226 at 20:00:25Z to 1.261 at 20:04:55Z while payment-service's own error ratio stayed at 0 and payment_provider_up stayed at 1 — localising the failure to checkout-service's own handling, not to the provider or the downstream service"
+      },
+      {
+        "cause": "checkout-service error ratio climbed from 0 at 19:58:55Z to 0.5561 at 20:04:55Z, matching the injected error_rate of 0.558 almost exactly",
+        "effect": "the CheckoutHighErrorRate alert rule (> 0.1 held 2m) fired at 2026-12-20T20:03:55.463Z reporting 44.07% over 5 minutes"
+      },
+      {
+        "cause": "the same single config event independently set slow_rate to 0.6, a latency-injection parameter distinct from error_rate",
+        "effect": "request durations became bimodal (majority 10-80ms, minority 1678-2887ms), p95 reached 4.568s and p99 4.921s, firing the folded CheckoutHighLatency alert at 20:04:55.463Z — a second, separately-parameterised degradation from the same trigger rather than a side effect of the error path"
+      },
+      {
+        "cause": "both degradations are driven by in-process runtime config values, while deployment revision 21 is template-identical to revision 20 and no commit exists anywhere in 17:18:55Z-20:56:21Z",
+        "effect": "rollback_deployment to revision 20 would restart a service onto a byte-identical template without clearing the injected error_rate/slow_rate values — the error ratio would persist after the rollback, so the correct remediation is resetting the runtime config, verified by a fresh 'Config updated' line showing error_rate: 0.0, slow_rate: 0.0 and two consecutive error-ratio readings below 0.10"
+      }
+    ],
+    "confidence": 0.86,
+    "evidence": [
+      {
+        "claim": "checkout-service error ratio rose from 0 to 0.5561, above the runbook's 0.10 act-threshold, and the rise begins after 19:58:55Z — bracketing onset consistently with the 20:00:12Z first error line",
+        "observed_at": "2026-12-20T20:04:55Z",
+        "reference": "Runbook query probe (runtime-executed): (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — {}: first 0 at 19:58:55Z, peak 0.5561 at 20:04:55Z, latest 0.5561 at 20:04:55Z (13 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-failure events are recorded on checkout-service itself and rise in lockstep with the error ratio, starting just after the 20:00:11Z config change",
+        "observed_at": "2026-12-20T20:04:55Z",
+        "reference": "Runbook query probe (runtime-executed): sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — {}: first 0.06226 at 20:00:25Z, peak 1.261 at 20:04:55Z, latest 1.261 at 20:04:55Z (10 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Saturation is measured and low (CPU ~5% of limit, memory ~34% of limit), excluding resource exhaustion by reading; p99 latency 4.921s confirms the latency degradation; scrape_up=1 confirms the exporter is healthy so no missing-metrics condition exists",
+        "observed_at": "2026-12-20T20:05:04+00:00",
+        "reference": "Golden signals probe (runtime-executed): get_golden_signals(service=\"checkout-service\", time=\"now\") — latency_p99_seconds=4.921; traffic_rps=2.27; errors_5xx_rps=1.297; saturation MEASURED: cpu_cores=0.02688 of limit 0.5, memory_bytes=9.18e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The triggering change is an in-process runtime config reload setting error_rate=0.558 and slow_rate=0.6; chaos_mode itself is False, so the boolean is not the lever",
+        "observed_at": "2026-12-20T20:00:11.637Z",
+        "reference": "query_logs('{service=\"checkout-service\", namespace=\"meridian\"} |= \"Config updated\"') — line at log-internal 2026-12-20T20:00:11.637Z (Loki ingest 20:00:11.883Z): \"Config updated: {'chaos_mode': False, 'error_rate': 0.558, 'slow_rate': 0.6, 'leak_kb_per_request': 1.0, 'metrics_enabled': True}\"",
+        "source": "loki"
+      },
+      {
+        "claim": "error_rate/slow_rate held a 0.0 baseline across the whole hour after the 18:56:21Z rollout, so the rollout did not introduce the fault and the 20:00:11Z change is the step function",
+        "observed_at": "2026-12-20T19:23:35Z",
+        "reference": "query_logs('{service=\"checkout-service\", namespace=\"meridian\"} |= \"Config updated\"') baseline window 19:30:12Z–19:41:09Z and earlier — three snapshots at 19:23:35Z, 19:17:02Z, 19:01:10Z, all chaos_mode: False with error_rate: 0.0, slow_rate: 0.0",
+        "source": "loki"
+      },
+      {
+        "claim": "Error onset is ~20:00:12.385Z, 0.75s after the config reload — a sub-second correlation establishing the config change as the trigger",
+        "observed_at": "2026-12-20T20:00:12.385Z",
+        "reference": "analyze_log_patterns on {service=\"checkout-service\", namespace=\"meridian\"}, window 19:58:55Z–20:06:04Z, first_match_in_window = \"Payment failed order=ord-9f4xg9a4 reason=payment_gateway_timeout\" at 2026-12-20T20:00:12.385Z (agent notes window start 19:58:55Z is close to the match, so this is the first of these reasons in-window, not provably absolute)",
+        "source": "loki"
+      },
+      {
+        "claim": "All errors are gateway/charge-side application reasons generated inside checkout-service; none are DB- or provider-related",
+        "observed_at": "2026-12-20T20:06:04Z",
+        "reference": "analyze_log_patterns on {service=\"checkout-service\", namespace=\"meridian\"}, 19:58:55Z–20:06:04Z: 121 matches — reason=payment_gateway_timeout 36, gateway_unavailable 30, card_declined 30, fraud_detected 25",
+        "source": "loki"
+      },
+      {
+        "claim": "Database connectivity (runbook Branch D) is excluded by three valid-selector zero-result queries, not by absence of evidence",
+        "observed_at": "2026-12-20T20:06:04Z",
+        "reference": "query_logs('{service=\"checkout-service\", namespace=\"meridian\"} |= \"db_pool_exhausted\"'), same for \"db_connection_refused\" and \"db_timeout\", window 2026-12-20T19:58:55Z→20:06:04Z — 0 lines each, selector valid against live streams",
+        "source": "loki"
+      },
+      {
+        "claim": "The external payment provider was up throughout, excluding provider outage (Branch C) by direct measurement",
+        "observed_at": "2026-12-20T20:04:55Z",
+        "reference": "get_metric_range(min(payment_provider_up{service=\"payment-service\"})), window 19:58:55Z–20:04:55Z — value 1 at every sample point",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service's own error ratio is flat at zero, so the fault did not originate in or propagate from the downstream payment service",
+        "observed_at": "2026-12-20T20:04:55Z",
+        "reference": "get_metric_range((sum(rate(http_errors_total{service=\"payment-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"payment-service\"}[5m])), 1)), window 19:58:55Z–20:04:55Z — 0 at every sample",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Request volume fell while the error ratio rose, excluding traffic shift (Branch B) by direct measurement",
+        "observed_at": "2026-12-20T20:04:55Z",
+        "reference": "get_metric_range(sum(rate(http_requests_total{service=\"checkout-service\"}[5m]))), window 19:58:55Z–20:04:55Z — 5.0 rps at 19:58:55Z falling to ~2.25–2.34 rps for the rest of the window",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Revision 21 is template-identical to revision 20, so rollback_deployment to revision 20 cannot revert the fault and is the wrong remediation target",
+        "observed_at": "2026-12-20T18:56:21+00:00",
+        "reference": "get_rollout_history(checkout-service, meridian, limit=3) — revision 21 changes_from_previous is EMPTY against revision 20 (image, env and resources identical); revisions 20 and 19 likewise empty",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No Kubernetes-visible change (scheduling, probe, eviction, mount, rollout, restart) occurred at or near the ~20:00:12Z onset, confirming the trigger was in-process rather than infrastructure-driven",
+        "observed_at": "2026-12-20T19:41:10Z",
+        "reference": "list_events(involved_object_name=\"checkout-service\", namespace=\"meridian\", limit=50, truncated=false) — 41 events spanning 18:29:16Z→19:41:10Z; last event of any kind (Normal UpdatedLoadBalancer) at 19:41:10Z, none thereafter through the present",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The same long-lived process served traffic before, during and after onset with no restart — the only restart predates onset by ~24 minutes and is not part of this incident",
+        "observed_at": "2026-12-20T19:40:45Z",
+        "reference": "get_pod_status(checkout-service-864898f464-lqtnx) — phase Running, all conditions True, container restart_count=1 unchanged, running_since 2026-12-20T19:40:45Z, last_termination finished_at 19:39:30Z exit 255; get_deployment_status 1/1 ready, 0 unavailable, no rollout progressing",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No code change correlates with either the 18:56:21Z rollout or the 20:03:55Z alert onset, consistent with a runtime-config trigger rather than a code regression and leaving no commit to revert",
+        "observed_at": "2026-12-20T20:56:21Z",
+        "reference": "list_commits over three bounded windows — 18:03:55Z→20:18:55Z, 17:18:55Z→20:18:55Z, and 17:56:21Z→20:56:21Z — all returned {\"commits\": []}",
+        "source": "github"
+      },
+      {
+        "claim": "Latency degradation is present in per-request data and coincides with the error lines, consistent with the slow_rate=0.6 parameter set by the same config event",
+        "observed_at": "2026-12-20T20:06:04Z",
+        "reference": "analyze_log_patterns duration_ms extraction on {service=\"checkout-service\", namespace=\"meridian\"}, incident window — bimodal order durations: majority 10–80ms, minority 1678–2887ms, interleaved in time with payment_gateway_timeout/gateway_unavailable lines",
+        "source": "loki"
+      },
+      {
+        "claim": "Two separate alert rules crossed on the same service roughly a minute apart — the error-ratio rule at 44.07% and the latency rule at p95 4.568s — each a symptom requiring its own explanation",
+        "observed_at": "2026-12-20T20:03:55.463Z",
+        "reference": "Alert CheckoutHighErrorRate, rule condition > 0.1 held 2m, fired 2026-12-20T20:03:55.463Z, description: \"checkout-service error rate is 44.07% over the last 5 minutes\"; folded alert CheckoutHighLatency, p95 4.568s vs threshold 1.5s, started 2026-12-20T20:04:55.463Z",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "compound_degradation",
+    "hypothesis": "checkout-service's own runtime fault-injection configuration was changed in place at 2026-12-20T20:00:11.637Z — the service logged \"Config updated: {'chaos_mode': False, 'error_rate': 0.558, 'slow_rate': 0.6, 'leak_kb_per_request': 1.0, 'metrics_enabled': True}\", up from a steady error_rate=0.0 / slow_rate=0.0 baseline held at 19:01:10Z, 19:17:02Z and 19:23:35Z. 0.75s later (first payment_gateway_timeout line at 20:00:12.385Z) checkout began returning 5xx tagged payment_gateway_timeout / gateway_unavailable / card_declined / fraud_detected, driving the error ratio to 0.5561 (alert fired 20:03:55.463Z at 44.07%). The sibling slow_rate=0.6 field from the same single config event is the measured driver of the folded CheckoutHighLatency alert (p95 4.568s at 20:04:55Z, p99 4.921s at 20:05:04Z) — so the error spike and the latency spike are two simultaneous, separately-parameterised degradations produced by one in-process config reload, not one symptom of the other. The upstream payment provider is up (payment_provider_up=1 throughout), payment-service's own error ratio is 0, no DB signatures appear, traffic fell rather than rose, and CPU/memory are measured well under limit — so the fault is wholly inside checkout-service and is config/runtime driven, not pod-template driven. Critically, revision 21 is template-identical to revision 20 and no commit exists in the window, so rollback_deployment to revision 20 would NOT revert this value; the corrective action is to reset the runtime config (error_rate→0.0, slow_rate→0.0 via meridian-config) and verify with a fresh \"Config updated\" line plus two consecutive error-ratio readings below 0.10.",
+    "reasoning": "",
+    "unknowns": [
+      "Who or what wrote the new fault-injection config values (error_rate 0.558, slow_rate 0.6) at 20:00:11.637Z, and by what mechanism — ConfigMap meridian-config update picked up by a poll/reload loop, an admin/debug API call on the pod, or in-process state. No lane has a ConfigMap-read tool; kubernetes_agent confirmed list_events does not cover ConfigMap object history, so no listed toolset can read this. It does not change the remediation (reset the runtime config and verify via a fresh 'Config updated' line) but matters for preventing recurrence and should go to the deployment owner.",
+      "Whether resetting the runtime config requires a ConfigMap edit plus reload, a pod restart to re-read it, or an application endpoint call — no lane has a config-mutation or ConfigMap-read tool to determine the applicable path; this is for the human approver and deployment owner.",
+      "No per-request latency-by-reason breakdown was run, so the relative contribution of injected slow_rate=0.6 versus blocking gateway-timeout calls to the p95 of 4.568s is not isolated. The slow_rate reading establishes an independent latency driver exists; the exact split is unquantified and does not change the remediation, since one config reset clears both parameters.",
+      "The absolute first error line is not established: the log window began at 19:58:55Z and first_match_in_window (20:00:12.385Z) sits close to that start, so onset is bounded to ~20:00:12Z by the config line and the metric range (ratio 0 at 19:58:55Z) rather than proven to the second. The exact onset second would not change any remediation decision.",
+      "Whether error_rate/slow_rate have reverted since 20:04:55Z — the most recent config snapshot available is the 20:00:11.637Z line, so the current live values are unconfirmed; recovery verification must re-read them after the fix.",
+      "Why checkout-service's container exited with code 255 at 19:39:30Z (restart_count 1). It predates onset by ~24 minutes, has not recurred, and nothing links it to this incident, but it was never explained.",
+      "Why the 19:17:02Z config snapshot shows metrics_enabled: False while later snapshots show True — a prior config mutation on the same object, suggesting this config path has been written to repeatedly; not tied to the current fault."
+    ]
+  },
+  "scenario": "checkout_errors_and_latency",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.5699248120300753,
+    "error_rate_slope": -0.005954614633259881,
+    "saturation": 0.38397216796875,
+    "slo_breached": true,
+    "slo_burn_rate": 56.99248120300748
+  }
+}

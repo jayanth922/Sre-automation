@@ -1,0 +1,299 @@
+{
+  "alert": {
+    "alert_name": "CheckoutHighLatency",
+    "annotations": {
+      "description": "Latency spike. Slow downstream service or database contention.",
+      "summary": "P95 latency 2.9s on checkout-service, breaching the 1.5s rule"
+    },
+    "labels": {
+      "alertname": "CheckoutHighLatency",
+      "service": "checkout-service",
+      "severity": "warning"
+    },
+    "severity": "warning",
+    "starts_at": "2026-12-21T04:28:12.739043+00:00"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "PASS",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "restart",
+        "payment-service"
+      ],
+      [
+        "scale",
+        "checkout-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\nCheckout-service's p95 latency spiked from 50ms to 3.4s starting around 04:27:12, breaching the 1.5s threshold. Payment-service, which checkout calls synchronously, went slow at the same time — its p95 climbed from ~10ms to 3.2s — and that's where the latency is coming from.\n\n## What we saw\nThe alert fired at 04:28:12 with checkout p95 at 2.9s. The Prometheus Specialist confirmed checkout p95 was flat at ~50ms through 04:27:12, then began rising sharply, hitting 1.239s at 04:28:12 and 3.396s by 04:30:12. Checkout's error ratio stayed at zero the whole time — this is pure latency, no failures. Payment-service's p95 rose in lockstep, crossing its own 1.0s threshold at 04:28:12 and climbing to 3.273s by 04:30:12, also with zero errors. The Loki Specialist found zero ERROR-level logs from checkout and a bimodal order-duration distribution (most orders 11–24ms, outliers at 1.3–3.0s), confirming the spike is real and selective. No commits landed in the 2h15m window around the alert, and checkout's CPU and memory are well below limits.\n\n## Most likely root cause\nPayment-service became slow — not erroring, just slow. Checkout calls payment synchronously over `http://payment-service:8004` and blocks on the response, so checkout's latency is imported directly from payment's slowdown. This is a latency cascade originating in payment-service (runbook Branch C).\n\n## Why it happened\nPayment-service's request handling latency rose from a flat ~10ms baseline starting around 04:27:42 and crossed its 1.0s act-threshold at 04:28:12, climbing to over 3s by 04:30:12. Its error ratio stayed at zero, so the service is not failing — something inside payment is just taking seconds to respond. The Loki Specialist notes that payment-service emits no logs to this Loki instance, so we cannot read the mechanism (provider call latency, lock contention, GC, or something else). That's an observability gap we need to close, but it doesn't change the diagnosis: payment is slow, checkout is waiting on it.\n\n## Next steps to resolve\n1. **Pull payment-service pod logs directly** — use `kubectl logs` on the payment pod to see what it was doing at 04:27:42–04:30:12. Look for provider call latency, lock waits, or GC pauses.\n2. **Check payment-service's resource saturation** — run `get_golden_signals` for payment-service over the same window to see if CPU or memory hit limits during the spike.\n3. **Verify payment's provider state** — read the live ConfigMap `payment-provider-state` and check payment-service's `/health` or config endpoint to confirm the payment provider was up and responding normally.\n4. **Check if the spike is still ongoing** — run a fresh Prometheus query for payment-service p95 right now to see if it has recovered or is still elevated.\n5. **Escalate to the payment-service owner** — once you know whether this is internal (resource/GC) or external (provider), hand them the logs and metrics so they can fix it.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "restart",
+        "status": "EXECUTED",
+        "target": "payment-service"
+      },
+      {
+        "action_type": "scale",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "restart",
+        "parameters": {
+          "deployment": "payment-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "payment-service",
+            "expected_images": {
+              "payment-service": "meridian-payment-service:latest"
+            },
+            "expected_revision": 4,
+            "expected_template_hash": "5bb948547c",
+            "namespace": "meridian",
+            "observed_at": "2026-12-21T04:36:52.322240+00:00"
+          }
+        },
+        "rollback_plan": "A restart creates a new pod from the same unchanged spec (revision 4, last rollout 2026-12-20T09:23:24Z), so there is nothing to revert; if the new pod fails to become Ready or crashloops, run 'kubectl rollout undo deployment/payment-service -n meridian' to return to the prior ReplicaSet and escalate immediately to the payment-service owner.",
+        "safety_check": "Confirm Branch C preconditions still hold before executing: payment-service p95 >= 1.0s and rising ahead of checkout, and payment-service error ratio < 0.10 (measured 0 at every sample 04:23:12-04:30:12). payment-service runs replicas=1, so a rolling restart briefly interrupts /charge; verify the deployment's rollout strategy brings up the new pod before terminating the old one, and that no in-flight charge reconciliation is mid-write. Note the pod already has restart_count=4 with a prior exit_code 255 at 03:43:48 — if the new pod crashloops, stop and escalate rather than restarting again.",
+        "target": "payment-service"
+      },
+      {
+        "action_type": "scale",
+        "parameters": {
+          "current_replicas": 1,
+          "deployment": "checkout-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "checkout-service",
+            "expected_replicas": 1,
+            "namespace": "meridian",
+            "observed_at": "2026-12-21T04:36:52.371493+00:00"
+          },
+          "replicas": 3
+        },
+        "rollback_plan": "Scale back to the original replica count with 'kubectl scale deployment/checkout-service --replicas=1 -n meridian' once payment-service p95 is verified < 1.0s for two consecutive probes, or immediately if the added replicas cause scheduling pressure or quota rejection in the meridian namespace.",
+        "safety_check": "Permitted ONLY under Branch C because payment is slow, not erroring (error ratio 0 — if it were >= 0.10 this would be Branch D and scaling would amplify retries). Current replicas=1 per get_deployment_spec; scale to current+2 = 3. Checkout is measured at cpu 0.02651 of a 0.5-core limit and memory 7.463e7 of 2.684e8 bytes, so two more replicas at the same limits are well within namespace capacity; confirm the meridian ResourceQuota admits 2 additional pods at 500m/256Mi before applying. Extra concurrency only absorbs the wait while payment recovers — it does not fix payment.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "description": "Branch C escalation. payment-service p95 went from ~0.0095s to 3.273s starting ~04:27:42 with a zero error ratio — slow, not failing — and dragged checkout-service to 3.396s, firing CheckoutHighLatency. A restart of payment-service has been proposed as mitigation, but the MECHANISM is unknown and the restart may not hold. The payment owner must determine why: (1) payment-service ships no logs to this Loki instance at all — no service/job label value and zero text matches — so a human must pull container logs directly (kubectl logs deployment/payment-service -n meridian, plus --previous for the 03:43:48 exit_code 255 termination, restart_count=4) to read provider-call latency, lock contention or GC; (2) the live value of PROVIDER_DOWN and ConfigMap payment-provider-state in namespace meridian was never read — the deployment spec shows only the startup default false, so a provider-side outage behind payment is unmeasured, not excluded; if the ConfigMap key is set to a degraded value, a human must edit that ConfigMap (the planner cannot: a valueFrom-sourced variable is refused at the execution boundary); (3) ConfigMap meridian-config key chaos_mode is runtime-mutable and was resolved only for checkout (False at 04:27:12), not for payment; (4) payment-service saturation against its 500m/256Mi limits was never sampled — golden signals were run for checkout only. Separately, hand the payment-service Loki labelling gap to the observability owner as a logging-pipeline defect; it blocks diagnosis of every future payment incident. All work is inside namespace meridian except any third-party payment-provider engagement, which the payment owner must drive with the provider directly.",
+          "do_not": "Do not roll back or revert any commit on checkout-service — its code is fine, revision 23 changed nothing and zero commits landed in the window.",
+          "escalate_to": "payment-service owner via #checkout-oncall (meridian-oncall)",
+          "namespace": "meridian",
+          "severity": "SEV2"
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only notification; mutates no cluster state and requires no approval. Verify the on-call rotation for payment-service is paged rather than assuming #checkout-oncall owns it.",
+        "target": "payment-service"
+      }
+    ],
+    "confidence": 0.62,
+    "estimated_duration": "10-15 minutes (restart ~2 min to Ready, scale ~1 min, then two consecutive verification probes of payment p95 spaced ~5 min apart)",
+    "hypothesis": "checkout-service's p95 breach (1.239s at 04:28:12 → 3.396s at 04:30:13) is imported latency from its synchronous dependency payment-service, whose p95 rose from ~0.0095s to 3.273s and crossed its 1.0s act-threshold at or fractionally ahead of checkout. Both services' error ratios are 0 at every sample (excludes Branch D and the High Error Rate runbook), checkout CPU/memory are measured far below limits and its pod is fresh with zero restarts (excludes Branch B resource/contention), revision 23 had changes_from_previous: [] and zero commits landed in the window (excludes bad_deploy/rollback), and inventory db p90 is flat at ~0.022s (excludes Branch E). This is runbook Step 3 → Branch C: a slow, not erroring, dependency. The internal reason payment turned slow is unestablished — payment ships no logs to Loki and its provider state (ConfigMap payment-provider-state) was never read — which is why the payment owner must be engaged alongside the restart.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Checkout latency SLO is actively breaching (p95 3.396s vs 1.5s objective, p99 4.692s) with zero errors, so orders are delayed, not lost — a subset of orders block 1.3-3.0s while the bulk complete in 11-24ms. The payment-service restart adds a short availability gap on /charge (replicas=1, no redundancy) which may convert a few delayed checkouts into failed ones for roughly 30-60s; scaling checkout to 3 replicas absorbs concurrent waiters and should pull p95 down even before payment fully recovers. Error-budget burn is latency-only at present and should stop within minutes of payment p95 returning under 1.0s.",
+    "verification_metrics": [
+      "Branch C primary probe (verify on payment-service, NOT checkout): histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m]))) — passes when < 1.0, credited only after 2 consecutive passes",
+      "(sum(rate(http_errors_total{service=\"payment-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"payment-service\"}[5m])), 1) — must stay < 0.10; a rise after restart means Branch D, not C",
+      "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"checkout-service\"}[5m]))) — expected to fall below 1.5 as a consequence; observed only, not the pass criterion",
+      "sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) — traffic, confirm ~2.3 rps holds and the restart did not shed load",
+      "min(up{job=\"payment-service\"}) — must return to 1 after the restart, confirming the new pod is scraped",
+      "kube_pod_container_status_restarts_total{namespace=\"meridian\", pod=~\"payment-service-.*\"} — must not increment beyond the restart itself; a crashloop repeats the 03:43:48 exit 255 failure",
+      "Saturation on payment-service: container CPU cores vs 500m limit and memory bytes vs 256Mi limit — never sampled during the incident, capture now as a baseline"
+    ]
+  },
+  "recorded_at": "2026-12-21T04:46:57.407365+00:00",
+  "reflector": {
+    "affected_service": "payment-service",
+    "causal_chain": [
+      {
+        "cause": "payment-service request handling latency rises from a flat ~0.0095s baseline starting around 04:27:42, crossing its 1.0s runbook act-threshold at 04:28:12 (1.111s) and climbing to 3.273s by 04:30:12, while its error ratio stays 0 at every sample",
+        "effect": "payment-service /charge calls begin taking seconds instead of milliseconds, without failing"
+      },
+      {
+        "cause": "checkout-service calls payment-service synchronously over PAYMENT_URL=http://payment-service:8004 and blocks on the response",
+        "effect": "checkout-service request duration tracks payment's: flat ~0.050s through 04:27:12, then 1.239s at 04:28:12 and 3.396s at 04:30:13"
+      },
+      {
+        "cause": "checkout-service p95 crosses the 1.5s rule in the CheckoutHighLatency alert rule",
+        "effect": "CheckoutHighLatency warning fires at 2026-12-21T04:28:12.739043+00:00 with P95 2.9s reported in the alert summary"
+      },
+      {
+        "cause": "Only the subset of checkout orders that hit the slow payment path are delayed, while the rest complete normally",
+        "effect": "checkout order logs show a bimodal duration distribution at 04:32:12–04:32:16 — most orders 11–24ms, outliers at 1329, 2120, 2424, 2556, 2585, 2973, 2976 ms — with zero ERROR-level lines"
+      },
+      {
+        "cause": "checkout-service's own error ratio falls to 0 by 04:27:12 and stays 0 through the spike, and its measured CPU (0.02651 of 0.5 cores) and memory (7.463e7 of 2.684e8 bytes) are far below limits; its last rollout (revision 23) changed nothing (changes_from_previous: []) and no commits landed in the 2h15m window around the alert",
+        "effect": "checkout-local causes — failure, resource exhaustion, and bad deploy — are excluded, leaving the imported payment latency as the only supported cause (runbook Branch C, not A/B/D)"
+      },
+      {
+        "cause": "payment-service emits no log stream to this Loki instance (no service/job label value, zero text matches for 'payment-service')",
+        "effect": "the mechanism behind payment's slowdown (provider call, lock, GC, prior exit-255 instability) cannot be read from logs, so the diagnosis names the slow dependency but not its internal reason"
+      }
+    ],
+    "confidence": 0.82,
+    "evidence": [
+      {
+        "claim": "checkout-service p95 was flat at ~0.05s early in the window and reached 3.396s by 04:30:13Z, above the 1.5s runbook act-threshold",
+        "observed_at": "2026-12-21T04:30:13+00:00",
+        "reference": "Runbook query probe (runtime execution record): histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"checkout-service\"}[5m]))) — first 0.04985 at 04:23:13Z, peak 3.396 at 04:30:13Z, latest 3.396 at 04:30:13Z (15 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout latency onset is at 04:27:12–04:28:12, taken from a metric range rather than from a truncated log result",
+        "observed_at": "2026-12-21T04:28:12+00:00",
+        "reference": "get_metric_range: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"checkout-service\"}[5m]))) over 04:23:12Z–04:30:21Z — 0.050 flat to 04:27:12, 0.0621 at 04:27:12, 0.0641 at 04:27:42, 1.239 at 04:28:12, 2.217 at 04:28:42, 2.444 at 04:29:12, 2.894 at 04:29:42, 3.396 at 04:30:12",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service p95 crossed its 1.0s act-threshold at 04:28:12, at or fractionally ahead of checkout crossing 1.5s, and rose in lockstep to >3s — payment leads checkout",
+        "observed_at": "2026-12-21T04:28:12+00:00",
+        "reference": "get_metric_range: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m]))) over 04:23:12Z–04:30:21Z — ~0.0095 flat to 04:27:42, 1.111 at 04:28:12, 2.205 at 04:28:42, 2.427 at 04:29:12, 2.776 at 04:29:42, 3.273 at 04:30:12",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service error ratio never approaches 0.10, excluding Branch D (erroring dependency) and the charge_failure / payment_gateway_failure readings",
+        "observed_at": "2026-12-21T04:30:12+00:00",
+        "reference": "get_metric_range: (sum(rate(http_errors_total{service=\"payment-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"payment-service\"}[5m])), 1) over 04:23:12Z–04:30:12Z — 0 at every sampled point",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout's error ratio is zero while latency spikes — a pure latency event, below the 0.10 threshold that would divert to the High Error Rate runbook",
+        "observed_at": "2026-12-21T04:30:12+00:00",
+        "reference": "get_metric_range: (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — 0.378 at 04:23:12 declining to 0 by 04:27:12 and remaining 0 through 04:30:12",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout-service CPU and memory saturation are MEASURED and far below limits, and traffic is a modest 2.295 rps — excluding resource_exhaustion and traffic_shift on checkout",
+        "observed_at": "2026-12-21T04:30:21+00:00",
+        "reference": "Golden signals probe (runtime execution record): get_golden_signals(service=\"checkout-service\", time=\"now\") — latency_p99_seconds=4.692; traffic_rps=2.295; errors_5xx_rps=0; saturation MEASURED: cpu_cores=0.02651 of limit 0.5, memory_bytes=7.463e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "inventory-service db p90 stayed flat at ~0.022s, two orders of magnitude under its 1.0s threshold — inventory is not involved and Step 4 / Branch E does not apply",
+        "observed_at": "2026-12-21T04:30:13+00:00",
+        "reference": "Runbook query probe (runtime execution record): histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=\"inventory-service\"}[5m]))) — first 0.02207 at 04:23:13Z, peak 0.0222 at 04:28:43Z, latest 0.0222 at 04:30:13Z (15 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service is actively scraped, so its rising p95 is a live measurement and not a stale series — this is not an exporter_down case",
+        "observed_at": "2026-12-21T04:31:19+00:00",
+        "reference": "get_metric: min(up{job=\"payment-service\"}) = 1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "checkout-service calls payment-service synchronously over PAYMENT_URL and runs a single replica",
+        "observed_at": "2026-12-21T04:21:52+00:00",
+        "reference": "get_deployment_spec(checkout-service, namespace=meridian): image meridian-checkout-service:latest, revision 23, last_rollout 2026-12-21T04:21:52+00:00, PAYMENT_URL=http://payment-service:8004, replicas=1, cpu 500m limit, memory 256Mi limit",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "the pre-alert event on checkout was a pod restart with the same template — no image, env, or resource change — ruling out bad_deploy on checkout",
+        "observed_at": "2026-12-21T04:21:41+00:00",
+        "reference": "get_rollout_history(checkout-service, namespace=meridian, limit=3): revision 23 (hash 66d59585c5, created 04:21:41) changes_from_previous: []; revision 22 (hash 67758c4877) changes_from_previous: []",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "the checkout pod is fresh and has not restarted or crashed, inconsistent with accumulated local contention (Branch B)",
+        "observed_at": "2026-12-21T04:21:42+00:00",
+        "reference": "list_pods(namespace=meridian): checkout-service-66d59585c5-cfg7j phase Running, restart_count 0, running_since 2026-12-21T04:21:42+00:00, last_termination null",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "payment-service has a history of instability (4 restarts, exit 255) but was continuously up through the alert window — the restart is pre-incident, not concurrent",
+        "observed_at": "2026-12-21T03:43:48+00:00",
+        "reference": "list_pods(namespace=meridian): payment-service-5bb948547c-kpsh5 phase Running, restart_count 4, running_since 2026-12-21T03:44:36+00:00, last_termination {finished_at 2026-12-21T03:43:48+00:00, exit_code 255, reason \"Error\"}",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "payment-service's last rollout is ~19 hours before onset and is not correlated with the latency rise",
+        "observed_at": "2026-12-20T09:23:24+00:00",
+        "reference": "get_deployment_spec(payment-service, namespace=meridian): revision 4, last_rollout 2026-12-20T09:23:24+00:00, PROVIDER_DOWN=false (startup default), PROVIDER_STATE_CONFIGMAP=payment-provider-state, replicas=1",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "zero commits landed in the 2h15m window around the alert, so no code change can be correlated with the incident and no rollback/revert target exists",
+        "observed_at": "2026-12-21T04:28:12+00:00",
+        "reference": "list_commits(since=\"2026-12-21T02:28:12Z\", until=\"2026-12-21T04:43:12Z\", limit=20) → {\"commits\": []}",
+        "source": "github"
+      },
+      {
+        "claim": "checkout request latency is real and request-level with a bimodal distribution — a subset blocked for 1.3–3.0s while the bulk stayed fast, consistent with waiting on a slow dependency rather than a uniform checkout regression",
+        "observed_at": "2026-12-21T04:32:16+00:00",
+        "reference": "analyze_log_patterns(logql='{namespace=\"meridian\", service=\"checkout-service\"} |= \"duration_ms\"', pattern='duration_ms=(\\\\d+)', 04:23:12Z→04:33:00Z): first match in window 04:23:12.758Z duration_ms=33; newest lines 04:32:12–04:32:16Z show 11,14,24 ms alongside 1329, 2120, 2424, 2556, 2585, 2973, 2976 ms (e.g. order=ord-mqtnm6ky duration_ms=2556, order=ord-6kt6jupk duration_ms=2973)",
+        "source": "loki"
+      },
+      {
+        "claim": "checkout-service logged no ERROR-level lines during the incident — a genuine negative reading, corroborating the zero error ratio",
+        "observed_at": "2026-12-21T04:33:00+00:00",
+        "reference": "get_error_logs(app=\"checkout-service\", namespace=\"meridian\", level=\"error\", start=2026-12-21T04:23:12Z, end=2026-12-21T04:33:00Z) → 0 logs, empty_result_reason=\"filters_excluded_all_lines\" with selector confirmed matching live streams",
+        "source": "loki"
+      },
+      {
+        "claim": "payment-service ships no logs to this Loki instance, so the mechanism of its slowdown has no log-side corroboration and Branch C/D cannot be cross-checked from logs",
+        "observed_at": "2026-12-21T04:33:00+00:00",
+        "reference": "get_error_logs(app=\"payment-service\", ...) → invalid label value \"payment-service\" (available service values: alertmanager, api-gateway, checkout-service, grafana, inventory-service, load-generator, loki, prometheus); query_logs('{job=\"kubernetes-pods\", namespace=\"meridian\"} |= \"payment-service\"') → 0 lines",
+        "source": "loki"
+      },
+      {
+        "claim": "checkout-service's live chaos/error/slow injection flags were all off/zero at 04:27:12, immediately before onset — the latency is not injected on the checkout side",
+        "observed_at": "2026-12-21T04:27:12+00:00",
+        "reference": "analyze_log_patterns raw text pass over {namespace=\"meridian\", service=\"checkout-service\"}: line at 04:27:12.625Z — \"Config updated: {'chaos_mode': False, 'error_rate': 0.0, 'slow_rate': 0.0, 'leak_kb_per_request': 1.0, 'metrics_enabled'…}\"",
+        "source": "loki"
+      },
+      {
+        "claim": "the alert that fired is the checkout p95 rule with a reported value of 2.9s at fire time",
+        "observed_at": "2026-12-21T04:28:12.739043+00:00",
+        "reference": "Alert CheckoutHighLatency, labels {service=checkout-service, severity=warning}, summary \"P95 latency 2.9s on checkout-service, breaching the 1.5s rule\", fired 2026-12-21T04:28:12.739043+00:00",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "latency_cascade",
+    "hypothesis": "checkout-service's p95 latency breach is imported from its synchronous dependency payment-service: payment-service p95 rose from ~0.0095s to >3.2s starting ~04:27:42–04:28:12, crossing its 1.0s act-threshold at or fractionally before checkout crossed 1.5s, with both services' error ratios at 0 and checkout CPU/memory far below limits and no code or config change in window. This is a latency cascade originating in payment-service (slow, not erroring dependency = runbook Branch C). The underlying reason payment-service turned slow is not established — payment-service ships no logs to this Loki instance, so a real observability gap sits beside the real fault.",
+    "reasoning": "",
+    "unknowns": [
+      "Why payment-service became slow: no mechanism has been read. Its application logs are absent from Loki entirely, and no lane pulled payment pod logs via kubernetes_agent get_pod_logs, so provider call latency, lock contention, GC, or chaos injection on the payment side are all unmeasured — not excluded.",
+      "The live value of payment-service's provider state (ConfigMap payment-provider-state) and PROVIDER_DOWN: the spec shows only the startup default false, and no lane read the ConfigMap or payment's own config endpoint. A provider outage behind payment therefore remains unmeasured rather than ruled out.",
+      "Whether payment-service's saturation (CPU/memory vs its 500m/256Mi limits) was elevated during the window: get_golden_signals was run for checkout-service only, so resource exhaustion inside payment-service measured nothing and cannot be excluded.",
+      "Whether the pre-incident payment restart (exit_code 255 at 03:43:48, restart_count 4) shares a cause with the 04:27:42 slowdown — no logs exist for that termination in Loki, and the container's prior-instance logs were not pulled.",
+      "Whether the incident continued past 04:33:00Z and whether checkout p95 kept climbing beyond 3.396s — both metric and log windows were bounded around the alert, so current state is unread.",
+      "Payment-service's Loki labeling gap itself (no service/job label value, no text match) — a logging-pipeline defect to hand to the Loki/observability owner; it changes no remediation here.",
+      "Full Kubernetes event history for both deployments: list_events returned 50/89 for checkout and 50/62 for payment, so 'no events in the alert window' is bounded by the returned slice.",
+      "Whether checkout's inline one-second retry-against-payment mechanism described in the runbook actually exists in code — zero retry/timeout/sleep/charge keyword matches in 500 checkout log lines, so the 1.3–3.0s durations are only consistent with, not proof of, that mechanism."
+    ]
+  },
+  "scenario": "payment_slow_charges_cascade",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.0,
+    "error_rate_slope": 0.0,
+    "saturation": 0.2814483642578125,
+    "slo_breached": true,
+    "slo_burn_rate": 14.043165467625887
+  }
+}

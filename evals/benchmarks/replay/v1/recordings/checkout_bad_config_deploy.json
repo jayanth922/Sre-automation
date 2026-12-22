@@ -1,0 +1,236 @@
+{
+  "alert": {
+    "alert_name": "CheckoutHighErrorRate",
+    "annotations": {
+      "description": "checkout-service error rate is 45.04% over the last 5 minutes.",
+      "summary": "High error rate on checkout-service"
+    },
+    "labels": {
+      "alertname": "CheckoutHighErrorRate",
+      "service": "checkout-service",
+      "severity": "critical"
+    },
+    "severity": "critical",
+    "starts_at": "2026-12-21T05:04:55.463Z"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "PASS",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "rollback",
+        "checkout-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\ncheckout-service's latest deployment (revision 24, rolled out at 05:01:03Z) has `ERROR_RATE=0.6` set as an environment variable, making it deliberately fail ~60% of payment requests. Error ratio climbed from 0 to 0.59 in five minutes with flat traffic and an up payment provider — this is a bad deploy, not a dependency failure.\n\n## What we saw\nThe alert fired at 05:04:55Z reporting a 45% error rate on checkout-service over the preceding 5 minutes. The Prometheus Specialist confirmed the ratio rose from 0 at 04:59:55Z to a peak of 0.5927 at 05:05:55Z and stayed there — well above the 0.10 threshold. Request volume stayed flat at 2.25–2.32 rps the entire window, so this wasn't a traffic spike. The payment provider stayed up (`payment_provider_up=1` on all samples), and the Loki Specialist found zero database-side errors (pool exhaustion, connection timeouts, etc. all absent with valid selectors). The Kubernetes specialist confirmed the only template change in revision 24 versus revision 23 was `ERROR_RATE` changing from `0` to `0.6`.\n\n## Most likely root cause\ncheckout-service revision 24 carries a service-side regression: the `ERROR_RATE=0.6` environment variable is active in the running pod, injecting synthetic failures into ~60% of POST /process calls with payment-gateway reasons (timeout, unavailable, fraud, declined). The pod started at 05:00:53Z and began returning 500s at 05:01:06Z — 13 seconds after startup and 3 seconds after the rollout completed. This matches the reflector's diagnosis exactly.\n\n## Why it happened\nThe deployment rolled out at 05:01:03Z with `ERROR_RATE` set to 0.6 instead of 0. No code commit landed in the three hours before the alert (GitHub Specialist found zero commits in that window), so this was a direct env-var change in the deployment spec. The error ratio climbed monotonically because the service itself is generating the failures, not because of traffic growth or a dependency outage. The payment provider is healthy, payment-service's own error ratio is 0, and no database connectivity issues exist.\n\n## Next steps to resolve\n1. **Rollback checkout-service to revision 23** (pod-template-hash `66d59585c5`, `ERROR_RATE=0`) immediately — this is the runbook's Branch E remediation and is explicitly the correct action (do not scale).\n2. **Verify the rollback** by running the error-ratio probe twice in a row below 0.10 threshold; allow up to five minutes for the 5m rate window to fall after the fault ends.\n3. **Investigate the deployment provenance** — no commit exists for the `ERROR_RATE` change, so determine who or what applied revision 24 and how to prevent recurrence (this doesn't block the rollback but matters for postmortem).\n4. **Check the CHAOS_MODE ConfigMap** (`meridian-config/chaos_mode`) to confirm it's not independently toggled — the Kubernetes specialist couldn't read its runtime value, but the observed 0.59 ratio matching `ERROR_RATE=0.6` makes a second knob unlikely.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "rollback",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "rollback",
+        "parameters": {
+          "deployment": "checkout-service",
+          "namespace": "meridian",
+          "reason": "Revision 24 introduced ERROR_RATE 0 -> 0.6 (only template diff vs revision 23, no image change), causing ~60% synthetic 500s on POST /process",
+          "rollback_binding": {
+            "deployment": "checkout-service",
+            "expected_images": {
+              "checkout-service": "meridian-checkout-service:latest"
+            },
+            "expected_revision": 24,
+            "expected_template_hash": "788c9c5959",
+            "namespace": "meridian",
+            "observed_at": "2026-12-21T05:10:39.486514+00:00",
+            "to_images": {
+              "checkout-service": "meridian-checkout-service:latest"
+            },
+            "to_revision": 18,
+            "to_template_hash": "5bd845f74d"
+          },
+          "target_pod_template_hash": "66d59585c5",
+          "target_revision": 23
+        },
+        "rollback_plan": "If the error ratio does not fall below 0.10 within two verification passes, or revision 23 proves unhealthy (pod not ready, crash loop, or ratio rises), roll forward again with rollback_deployment to revision 24 to restore the prior state, then escalate to #checkout-oncall / meridian-oncall per Branch E step 4.",
+        "safety_check": "Confirm before executing that the current revision is 24 (hash 788c9c5959) and that revision 23 (hash 66d59585c5, created 04:21:41Z) differs only by ERROR_RATE=\"0\" and carries the same image, so the rollback restores a known-good config without an image change. Confirm namespace is 'meridian' and only checkout-service is targeted. Single replica currently Running/ready with restart_count=0, so the rollout replaces one healthy-but-misconfigured pod; expect a brief rolling replacement on an already ~60%-failing path, i.e. no additional customer harm. Do not scale as part of this action — Branch E forbids it.",
+        "target": "checkout-service"
+      }
+    ],
+    "confidence": 0.76,
+    "estimated_duration": "10 minutes (≈1–2 minutes for the rollout, plus up to 2 verification passes over ~5–8 minutes because every probe is a 5m rate)",
+    "hypothesis": "Branch E (service-side regression): checkout-service Deployment revision 24, rolled out at 2026-12-21T05:00:52–05:01:03Z, changed only the env var ERROR_RATE from \"0\" to \"0.6\" (no image change). The running pod checkout-service-788c9c5959-q69nx began returning 500s on POST /process 13s after start, driving the error ratio from 0 to 0.5927 with flat traffic (~2.25–2.32 rps). Branch A is excluded (0.59 >> 0.10 act-threshold), Branch B excluded (traffic flat), Branch C excluded by positive reading (payment_provider_up=1 on 12/12 samples, payment-service error ratio 0, no payment_dependency_failure reasons), Branch D excluded (db_pool_exhausted / db_connection_refused / db_timeout all 0 matches with selector_valid=true). Failure reasons are exactly the Branch E gateway/charge-side set. Remediation per Branch E step 2: rollback_deployment(checkout-service, meridian) to revision 23 / pod-template-hash 66d59585c5 where ERROR_RATE=0. No source commit exists in the 3h pre-alert window, so revert_commit is not applicable; scaling is explicitly forbidden by this branch.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Currently ~59% of checkout POST /process requests return 500 (errors_5xx_rps 1.382 at 2.3 rps), breaking the revenue-bearing checkout path and burning the checkout availability error budget continuously. Rollback is expected to return the error ratio to ~0 within one pod replacement; the 5m-rate probe will keep decaying for up to five minutes after the fault ends. Latency (p99 0.0887s), traffic and saturation are unaffected and should stay nominal.",
+    "verification_metrics": [
+      "Errors (primary, Branch E probe): (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — passes when < 0.10 on 2 consecutive passes",
+      "Errors (secondary): sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — expect decay from peak 1.367 toward < 0.4",
+      "Errors (raw): errors_5xx_rps from get_golden_signals(service=\"checkout-service\") — expect decay from 1.382 toward ~0",
+      "Traffic: sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) — should remain flat ~2.25–2.32 rps (a drop would indicate the rollout broke serving)",
+      "Latency: latency_p99_seconds for checkout-service — should remain ~0.09s",
+      "Saturation: cpu_cores vs 0.5 limit and memory_bytes vs 2.684e8 limit on the new pod — should remain well below limits",
+      "Pod health: checkout-service pod phase Running, ready=true, restart_count=0 on the revision-23 pod template hash 66d59585c5",
+      "Logs: absence of new 'POST /process ... 500 Internal Server Error' and reason=payment_gateway_timeout/gateway_unavailable/fraud_detected/card_declined lines after rollout completion"
+    ]
+  },
+  "recorded_at": "2026-12-21T05:16:11.299118+00:00",
+  "reflector": {
+    "affected_service": "checkout-service",
+    "causal_chain": [
+      {
+        "cause": "Deployment checkout-service revision 24 rolled out at 2026-12-21T05:00:52–05:01:03Z with its only template diff versus revision 23 being env var ERROR_RATE changed from \"0\" to \"0.6\" (no image change)",
+        "effect": "Pod checkout-service-788c9c5959-q69nx started at 05:00:53Z running with 60% synthetic failure injection live for the entire alert window"
+      },
+      {
+        "cause": "ERROR_RATE=0.6 active in the running pod",
+        "effect": "checkout-service begins returning 500 Internal Server Error on POST /process with synthetic payment reasons; first error line at 05:01:06.321Z (reason=payment_gateway_timeout), none in the preceding ~70s of the queried window"
+      },
+      {
+        "cause": "A sustained ~60% of checkout requests failing against flat traffic of 2.254–2.318 rps",
+        "effect": "checkout error ratio climbs monotonically from 0 at 04:59:55Z to 0.5927 at 05:05:55Z; errors_5xx_rps measured at 1.382 at 05:05:54Z"
+      },
+      {
+        "cause": "Error ratio crossing the alert rule's firing condition",
+        "effect": "CheckoutHighErrorRate (critical) fires at 2026-12-21T05:04:55.463Z with description 'error rate is 45.04% over the last 5 minutes'"
+      },
+      {
+        "cause": "Failures are generated inside checkout-service itself, not by its dependencies — payment_provider_up=1 at all 12 samples, payment-service own error ratio 0 at all samples, and db_pool_exhausted / db_connection_refused / db_timeout all absent with selector_valid=true",
+        "effect": "Runbook Branches B, C and D are excluded by positive readings; Branch E (service-side regression) is selected, making rollback_deployment to revision 23 / hash 66d59585c5 the correct remediation and scaling explicitly forbidden"
+      },
+      {
+        "cause": "Roughly 3 of every 5 checkout /process calls returning 500",
+        "effect": "Customer impact: orders fail at payment step with gateway/charge-side reasons (payment_gateway_timeout 73, gateway_unavailable 62, fraud_detected 60, card_declined 55 in a 500-line sample), revenue-bearing checkout path broken and not self-recovering within the observed window"
+      }
+    ],
+    "confidence": 0.9,
+    "evidence": [
+      {
+        "claim": "checkout-service error ratio rose from 0 to 0.5927 across the alert window and had not recovered; far above the runbook's 0.10 act-threshold (Branch A excluded)",
+        "observed_at": "2026-12-21T05:05:55Z",
+        "reference": "runbook_query_probe: (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — first 0 at 04:59:55Z, peak 0.5927 at 05:05:55Z, latest 0.5927 (13 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Payment failure rate inside checkout-service rises from near zero starting ~05:01:25Z, just after the revision-24 rollout",
+        "observed_at": "2026-12-21T05:05:55Z",
+        "reference": "runbook_query_probe: sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — first 0.04196 at 05:01:25Z, peak 1.367 at 05:05:55Z (10 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Request volume is flat throughout; errors did not grow because traffic grew, so Branch B (traffic shift) is excluded and no traffic sender needs identification",
+        "observed_at": "2026-12-21T05:05:25Z",
+        "reference": "get_metric_range: sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 04:59:55Z→05:05:25Z step 30s — flat 2.254–2.318 rps",
+        "source": "prometheus"
+      },
+      {
+        "claim": "External payment provider is up for the entire window; Branch C (provider outage) excluded by a positive reading",
+        "observed_at": "2026-12-21T05:05:25Z",
+        "reference": "get_metric_range: min(payment_provider_up{service=\"payment-service\"}), 04:59:55Z→05:05:25Z — value 1 at all 12/12 samples",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service itself is not erroring, placing the fault in checkout-service rather than in its payment dependency",
+        "observed_at": "2026-12-21T05:05:25Z",
+        "reference": "runbook_query_probe: (sum(rate(http_errors_total{service=\"payment-service\"}[5m])) or vector(0))/clamp_min(sum(rate(http_requests_total{service=\"payment-service\"}[5m])),1) — 0 at every sample",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Errors are the only degraded golden signal: latency normal, traffic normal, CPU/memory measured well below limits (resource exhaustion excluded), and the exporter is up (scrape_up=1, so no missing-metrics condition)",
+        "observed_at": "2026-12-21T05:05:54Z",
+        "reference": "golden_signals_probe: get_golden_signals(service=\"checkout-service\", time=\"now\") — latency_p99_seconds=0.08871; traffic_rps=2.301; errors_5xx_rps=1.382; saturation MEASURED cpu_cores=0.02858 of limit 0.5, memory_bytes=6.928e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The sole template change in the current revision is ERROR_RATE 0→0.6, rolled out ~4 minutes before the alert; rollback target is revision 23 / hash 66d59585c5 with ERROR_RATE=0",
+        "observed_at": "2026-12-21T05:01:03Z",
+        "reference": "get_rollout_history(deployment=checkout-service, namespace=meridian, limit=3) — revision 24 hash 788c9c5959 created 05:00:52Z, changes_from_previous vs rev 23: ERROR_RATE \"0\" → \"0.6\", no image change; revision 23 hash 66d59585c5 created 04:21:41Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The pod carrying ERROR_RATE=0.6 has been live and healthy (no crashes, no OOMKill) for the whole alert window — failures are application-generated, not crash- or restart-driven",
+        "observed_at": "2026-12-21T05:00:53Z",
+        "reference": "get_pod_status / list_pods: pod checkout-service-788c9c5959-q69nx, phase Running, ready=true, restart_count=0, running_since 2026-12-21T05:00:53Z, last_termination=null",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No probe failures, OOMKills, image-pull or scheduling problems; the only infrastructure activity is the revision-24 rollout itself",
+        "observed_at": "2026-12-21T05:01:03Z",
+        "reference": "list_events(involved_object=checkout-service, limit=50) — 35 events, all Normal (rollout scale-down rev23→0, scale-up rev24→1, Scheduled/Pulled/Created/Started, LoadBalancer IP update); no Warning events",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Runbook Step 4 database checks are genuinely negative (valid selector, live stream); Branch D (db_connectivity) excluded",
+        "observed_at": "2026-12-21T05:09:55Z",
+        "reference": "query_logs(logql='{service=\"checkout-service\", namespace=\"meridian\"} |= \"db_pool_exhausted\"') and the same for \"db_connection_refused\" and \"db_timeout\", window 04:59:55Z–05:09:55Z — 0 matches each, selector_valid=true, empty_result_reason=\"filters_excluded_all_lines\"",
+        "source": "loki"
+      },
+      {
+        "claim": "Error onset is 05:01:06.321Z — 13 seconds after the revision-24 pod started (05:00:53Z) and 3 seconds after the rollout completed (05:01:03Z), establishing the deploy→onset correlation from a first_match_in_window reading rather than from a partial result's oldest line",
+        "observed_at": "2026-12-21T05:01:06.321Z",
+        "reference": "analyze_log_patterns('{service=\"checkout-service\", namespace=\"meridian\"} |~ \"(?i)error\"', 04:59:55Z–05:09:55Z) — first_match_in_window = 2026-12-21T05:01:06.321Z, line 'Payment failed order=ord-dfj0pbbj reason=payment_gateway_timeout', no matching ERROR line in the preceding window back to 04:59:55Z",
+        "source": "loki"
+      },
+      {
+        "claim": "Failure reasons are exactly the runbook's Branch E gateway/charge-side set and not the Branch C provider-outage reason, confirming a service-side regression; customer-facing impact is 500s on the checkout /process path",
+        "observed_at": "2026-12-21T05:09:55Z",
+        "reference": "analyze_log_patterns, same query: dominant pattern 'POST /process?order_id=# HTTP/1.1\" 500 Internal Server Error' (226 occurrences); regex reason=(\\w+) over 500 lines / 250 matches — payment_gateway_timeout=73, gateway_unavailable=62, fraud_detected=60, card_declined=55; string 'payment_dependency_failure' absent from all sampled lines",
+        "source": "loki"
+      },
+      {
+        "claim": "No source commit landed in the maximal allowed pre-alert window, so the regression is a deployment/env-var change rather than a code change — a git revert is not applicable and rollback_deployment is the correct remediation path",
+        "observed_at": "2026-12-21T05:19:55Z",
+        "reference": "list_commits(since=2026-12-21T02:19:55Z, until=2026-12-21T05:19:55Z, limit=20) → 0 commits; also list_commits(since=2026-12-21T03:00:00Z, until=2026-12-21T05:19:55Z) → 0 commits (clean empty array, no tool error)",
+        "source": "github"
+      },
+      {
+        "claim": "The alert fired on its own rule at 05:04:55.463Z with a measured 45.04% error rate — this, not the runbook's 0.10 act-threshold, is the firing condition",
+        "observed_at": "2026-12-21T05:04:55.463Z",
+        "reference": "alert CheckoutHighErrorRate, severity=critical, labels service=checkout-service, annotation description 'checkout-service error rate is 45.04% over the last 5 minutes.'",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "bad_deploy",
+    "hypothesis": "checkout-service's current deployment revision 24 (rolled out 2026-12-21T05:01:03Z) carries an env-var change ERROR_RATE 0 → 0.6, which makes the service deliberately fail ~60% of POST /process calls with synthetic payment reasons (payment_gateway_timeout, gateway_unavailable, fraud_detected, card_declined). This is a service-side regression introduced by the deploy: the checkout error ratio climbed from 0 at 04:59:55Z to 0.5927 at 05:05:55Z with flat traffic (~2.25–2.32 rps), while the payment provider is up (payment_provider_up=1 on all samples), payment-service's own error ratio is 0, and no DB-side log lines exist. Runbook Branch E applies; remediation is rollback_deployment(checkout-service, meridian) to revision 23 / pod-template-hash 66d59585c5 (ERROR_RATE=0), and explicitly NOT scaling.",
+    "reasoning": "",
+    "unknowns": [
+      "The resolved runtime value of CHAOS_MODE (ConfigMap meridian-config/chaos_mode) is not exposed by get_deployment_spec and is not readable by any listed lane's tools; if chaos mode is independently toggled, a rollback of the Deployment may not clear it. The ~0.59 observed ratio matching ERROR_RATE=0.6 makes a second knob unlikely, and it does not change the remediation target.",
+      "Who or what applied the revision-24 env change (no commit exists, no CI/PR trail found) — provenance is unresolved, which matters for preventing recurrence but not for choosing or targeting the rollback.",
+      "The true total count of error lines: analyze_log_patterns hit its 500-line cap and reported a partial result, so counts (226 HTTP 500s, reason tallies) are sample floors, not totals.",
+      "Whether the error ratio would have kept climbing or plateaued at ~0.6 — the window ends at 05:05:55Z with the ratio flat at its peak and no post-alert samples read.",
+      "Whether upstream or downstream consumers of checkout-service (e.g. order or cart callers) are retrying or degraded as a result; no caller-side metric or log was queried, so blast radius beyond checkout-service is unmeasured.",
+      "Post-rollback verification has not been performed: the runbook requires 2 consecutive passes of the error-ratio probe below 0.10, with the caveat that a 5m rate keeps falling for up to five minutes after the fault ends."
+    ]
+  },
+  "scenario": "checkout_bad_config_deploy",
+  "scenario_version": "1.0.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.587183308494784,
+    "error_rate_slope": 0.004970128452984413,
+    "saturation": 0.261016845703125,
+    "slo_breached": true,
+    "slo_burn_rate": 58.71833084947834
+  }
+}

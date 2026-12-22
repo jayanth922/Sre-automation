@@ -2923,3 +2923,26 @@ the floor; check the measured countdown when it is unblocked.
 
 **Rejected alternative.** Flooring on the saturation trend whatever the
 resource: CPU at its limit throttles, it does not kill the service.
+
+## Replay evals gate CI on recorded paid runs (2026-12-21)
+
+**Decision.** `evals/benchmarks/replay_eval.py check` runs in "Release
+evaluation contract". Ten sanitized recordings of paid runs
+(`evals/benchmarks/replay/v1/`) are replayed through the real planner node, ACT
+report, supervisor aggregation, incident status and grader, with the model
+answered from the recording and sockets refused. Two checks: a floor (a
+criterion that passed live must pass; a write that waited for a person must
+still wait) that nothing can waive, and an exact pinned outcome that `accept`
+moves in a visible diff.
+
+**Reason.** What a paid run proved could be undone by a later code change with
+no signal until the next paid run. An improvement fails too, because a grader
+that got more lenient looks the same as one.
+
+**Consequences.** A deliberate change to severity, policy, a Meridian runbook
+or grading needs `accept` and a committed manifest. Recordings are public and
+never edited. Prompt and model changes are still judged only by a paid run, and
+execution and recovery are recorded input. After the acceptance run, record it.
+
+**Rejected alternative.** Regrading stored events only: it tests the grader and
+none of the code that decides what the agent does.

@@ -251,3 +251,9 @@ written to a dedicated collection; the production collection is refused.
 Non-zero exit means the gate failed. CI runs the no-services form in the
 `release-evaluation` job and uploads the report with the other release
 evidence.
+
+## `replay_eval.py` — recorded paid runs as a CI gate
+
+Feeds what the model said in ten paid runs back through today's planner node,
+severity engine, policy gate, supervisor and grader, at $0 and with the network
+refused. CI fails when any outcome changes. See `replay/README.md`.

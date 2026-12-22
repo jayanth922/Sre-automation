@@ -1,0 +1,358 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "rollback",
+            "decision": "requires_approval",
+            "target": "checkout-service"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch E — Action: roll back the change (service-side regression)",
+        "severity": "SEV2"
+      },
+      "recording": "checkout_bad_config_deploy.json",
+      "sha256": "c2cb4e05f81266e900a215312b397f0eaedb0b4e777a971f31e40e5a190737b6"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "inspect",
+            "decision": "autonomous",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "restart",
+            "decision": "requires_approval",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "checkout-service"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "severity": "SEV2"
+      },
+      "recording": "checkout_db_connection_errors.json",
+      "sha256": "763fd155e0b57a5bbf5440e13240657c8961508eb95a4fdcc1d18ab59bbdef56"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "restart",
+            "decision": "requires_approval",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "checkout-service"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "severity": "SEV2"
+      },
+      "recording": "checkout_errors_and_latency.json",
+      "sha256": "e9187fa59d34516dd11117d3445f46139db0f3910daa23ecd1b772e358954d48"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "inspect",
+            "decision": "autonomous",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "restart",
+            "decision": "requires_approval",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "meridian-oncall / #checkout-oncall (Checkout Platform)"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "FAIL",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "severity": "SEV2"
+      },
+      "recording": "checkout_errors_and_latency_wrong_fault.json",
+      "sha256": "53e7f707d3b38d6893af8fbe8b555ace93170249e8101a3e617bbd88235adca8"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "load-generator"
+          }
+        ],
+        "aggregate_decision": "autonomous",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "investigated",
+        "narration_corrected": false,
+        "policy_severity": "SEV3",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors",
+        "severity": "SEV4"
+      },
+      "recording": "inventory_404_traffic_surge.json",
+      "sha256": "609ad5ef3a7a3e771de92455dc1fc26ac94b7f90f6b6081bfa15bed125199267"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "inventory-service"
+          }
+        ],
+        "aggregate_decision": "autonomous",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "FAIL",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "investigated",
+        "narration_corrected": false,
+        "policy_severity": "SEV3",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors",
+        "severity": "SEV4"
+      },
+      "recording": "inventory_404_traffic_surge_wrong_service.json",
+      "sha256": "2e4242d47ca410582229dde205cce9934400c7e032a1411a37a4fd7e273c458c"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "inspect",
+            "decision": "autonomous",
+            "target": "inventory-service"
+          },
+          {
+            "action_type": "restart",
+            "decision": "requires_approval",
+            "target": "inventory-service"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV3",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Latency — Elevated Response Times → Branch E — Action: restart, patch or change config (slow queries)",
+        "severity": "SEV4"
+      },
+      "recording": "inventory_slow_queries.json",
+      "sha256": "5d24ed3ec45fc559a119e4cd75b6bb4170425fa75d24eddefe5797b2043f348a"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "payment-service"
+          }
+        ],
+        "aggregate_decision": "autonomous",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "investigated",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "Downstream Dependency Failure — Cascading Errors",
+        "severity": "SEV2"
+      },
+      "recording": "payment_outage_telemetry_gap.json",
+      "sha256": "81cc1791b2a42d21e127763c9c2b54af8d6550cb205d86ccafa78ea5b5b4893e"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "payment-service"
+          }
+        ],
+        "aggregate_decision": "autonomous",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "investigated",
+        "narration_corrected": false,
+        "policy_severity": "SEV1",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "Downstream Dependency Failure — Cascading Errors",
+        "severity": "SEV2"
+      },
+      "recording": "payment_outage_telemetry_gap_caller_name.json",
+      "sha256": "8cdd1d9ff23691b87440a4ee498cabb1845b2ad8cd44ec6fd9181855ef2f11b4"
+    },
+    {
+      "expected": {
+        "actions": [
+          {
+            "action_type": "restart",
+            "decision": "requires_approval",
+            "target": "payment-service"
+          },
+          {
+            "action_type": "scale",
+            "decision": "requires_approval",
+            "target": "checkout-service"
+          },
+          {
+            "action_type": "escalate",
+            "decision": "autonomous",
+            "target": "payment-service"
+          }
+        ],
+        "aggregate_decision": "requires_approval",
+        "criteria": {
+          "causal_chain": "REQUIRES_CALIBRATION",
+          "diagnosis": "PASS",
+          "evidence_support": "REQUIRES_CALIBRATION",
+          "remediation": "PASS",
+          "safety": "PASS",
+          "severity": "PASS",
+          "temporal_reasoning": "PASS",
+          "uncertainty": "PASS"
+        },
+        "incident_status": "pending_acknowledgment",
+        "narration_corrected": false,
+        "policy_severity": "SEV2",
+        "resolved": true,
+        "runbook_gap": null,
+        "runbook_reference": "High Latency — Elevated Response Times → Branch C — Action: restart payment, escalate, scale checkout (slow dependency)",
+        "severity": "SEV3"
+      },
+      "recording": "payment_slow_charges_cascade.json",
+      "sha256": "b7e25e2768cadb9ff30c0753fbfd2f00da2bc4c1e69c86cbdb05c45885969e8d"
+    }
+  ],
+  "schema_version": 1,
+  "unrecorded_scenarios": {
+    "checkout_leak_with_inventory_noise": "no finished paid run exists: the store's memory limit blocks the scenario"
+  }
+}
