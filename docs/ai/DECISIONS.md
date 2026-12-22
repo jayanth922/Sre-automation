@@ -3112,3 +3112,24 @@ yields only an access token of the same session, never a new cookie.
 
 **Rejected.** A Redis denylist: losing Redis would restore ended sessions.
 Shorter token lifetimes: they narrow the gap without closing it.
+
+## The checkout leak runs at 320 KB under a 1536Mi limit (2026-12-22)
+
+**Decision.** Both v3 leak scenarios (dev and train) inject 320 KB per checkout
+and lose `blocked_reason`. The deployed pod's limit is 1536Mi (meridian-shop
+`8eec673`). The mark itself stays supported for a future impossible scenario.
+
+**Reason.** Measured on the deployed image at that limit: OOM-killed at about
+4,750 checkouts, rule line (200MB) at 611. At 2.25 checkouts/s (2.3 seen live)
+the alert fires 5.5 minutes after injection and the kill comes 30 minutes later,
+27 from the largest starting memory seen. Recorded runs planned in 6-14 minutes
+and recovered in 7-19. At 512 KB only 16-18 minutes would be left.
+
+**Consequences.** More checkout traffic shortens the time in proportion. The
+frozen holdout leak stays at 512 KB: it now fires, with the smaller margin.
+**Open:** the 900 s memory horizon was set for faster leaks. At typical planning
+times this leak still has 16-25 minutes left, so it measures SEV4, is escalated
+to SEV3, and fails the scenario's SEV1/SEV2 band. The rule is the owner's.
+
+**Rejected.** 512 KB in dev and train: a run as slow as the slowest recorded one
+would lose the pod before its fix.

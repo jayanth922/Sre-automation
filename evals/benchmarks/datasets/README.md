@@ -117,13 +117,17 @@ These are properties of the reference workload, not of the dataset:
   "recovered" twice running in about 2.5% of fifteen-minute trials while nothing
   has changed; at 0.40 it does not. The fault must also cross the boundary
   within `BENCH_FAULT_VISIBLE_SEC` (360 s), or the trial ends before its alert.
-- **A 200MB checkout leak cannot be held.** The pod's limit is 256Mi and the
-  process uses 60–190MB before any leak, so it is killed before
-  `CheckoutMemoryApproachingLimit` can stay true for a minute, and the restart
-  resets the knob. Two scenarios carry `blocked_reason` for this: a whole-split
-  run leaves them out and says so, and naming one is refused. The frozen
-  holdout's `checkout_memory_leak_oom` has the same problem and cannot be
-  marked. Lifting it needs a limit near 1Gi in meridian-shop.
+- **The checkout leak needs the 1536Mi limit, and its rate sets the clock.** At
+  the old 256Mi limit the pod was killed before `CheckoutMemoryApproachingLimit`
+  (200MB for 1m) could fire. With 1536Mi (meridian-shop `8eec673`) and a 320 KB
+  leak, the deployed image was OOM-killed at about request 4,750. At the usual
+  2.25 checkouts/s the rule fires about 5.5 minutes after injection and the kill
+  comes about 30 minutes after that (about 27 for a pod that starts at the
+  largest 190MB seen). Recorded incidents took 6-14 minutes to plan and 7-19 to
+  recover. More traffic shortens this in proportion. The frozen holdout's
+  `checkout_memory_leak_oom` stays at 512 KB: it can now fire its alert, with
+  about 16-18 minutes left (calculated). `tests/test_scenario_dataset.py`
+  checks the dev and train scenarios.
 - **Memory only recovers on restart.** `leak_kb_per_request` appends to a
   process-lifetime buffer that is never freed, so reverting the knob does not
   lower `process_memory_bytes_simulated`. The memory scenarios require a

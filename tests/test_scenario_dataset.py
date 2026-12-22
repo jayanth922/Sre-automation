@@ -448,30 +448,81 @@ def test_a_recorded_experiment_without_a_subset_is_untouched(monkeypatch):
 # --- Scenarios the deployed workload cannot run ------------------------------
 
 
-def test_the_impossible_leaks_are_marked_and_say_why():
-    for split, name in (
+# No v3 scenario is blocked now, so these mark one to keep the mechanism tested.
+_BLOCKED = "checkout_leak_with_inventory_noise"
+
+
+def _load_runner_with_a_blocked_scenario(monkeypatch, tmp_path, **env):
+    copied = tmp_path / "datasets"
+    shutil.copytree(DATASETS, copied)
+    dev = json.loads((copied / "v3" / "dev.json").read_text())
+    scenario = next(item for item in dev["scenarios"] if item["id"] == _BLOCKED)
+    scenario["blocked_reason"] = "the memory limit is too low"
+    _repin(copied / "v3", "dev", dev)
+    dataset = dataset_module.load_dataset(copied, "v3", "dev", ci=False)
+    monkeypatch.setattr(
+        sys.modules["scenario_dataset"], "load_dataset", lambda *a, **k: dataset
+    )
+    return _load_runner(
+        monkeypatch, BENCH_DATASET_VERSION="v3", BENCH_DATASET_SPLIT="dev", **env
+    )
+
+
+def test_a_whole_split_run_leaves_a_blocked_scenario_out_and_says_so(
+    monkeypatch, tmp_path, capsys
+):
+    module = _load_runner_with_a_blocked_scenario(monkeypatch, tmp_path)
+
+    assert [s.name for s in module.BLOCKED_SCENARIOS] == [_BLOCKED]
+    assert _BLOCKED not in {s.name for s in module.SCENARIOS}
+    assert f"not running {_BLOCKED}" in capsys.readouterr().out
+
+
+def test_naming_a_blocked_scenario_is_refused_with_its_reason(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match="cannot run.*memory limit"):
+        _load_runner_with_a_blocked_scenario(
+            monkeypatch,
+            tmp_path,
+            BENCH_SCENARIOS=f"inventory_slow_queries,{_BLOCKED}",
+        )
+
+
+# --- The checkout leak leaves time to act ------------------------------------
+
+# Meridian as deployed (meridian-shop 8eec673): the pod's limit, the rule, the
+# load generator's 5 rps at a 45% checkout share, and the most memory a checkout
+# pod was seen using before any leak. The arithmetic was checked by running the
+# deployed image under this limit until its OOM kill (about 4,750 requests).
+_LIMIT_BYTES = 1536 * 1024**2
+_RULE_BYTES, _RULE_FOR_SEC = 200_000_000, 60
+_CHECKOUTS_PER_SEC = 5 * 0.45
+_WORST_BASE_BYTES = 190_000_000
+# Slowest alert-to-recovery among the recorded paid runs that needed a fix.
+_SLOWEST_RECOVERY_SEC = 1144
+
+
+@pytest.mark.parametrize(
+    "split, name",
+    [
         ("dev", "checkout_leak_with_inventory_noise"),
         ("train", "checkout_leak_and_latency"),
-    ):
-        dataset = dataset_module.load_dataset(DATASETS, "v3", split, ci=False)
-        blocked = {s.name: s.blocked_reason for s in dataset.scenarios if s.blocked_reason}
-        assert list(blocked) == [name]
-        assert "memory limit" in blocked[name]
+    ],
+)
+def test_a_leak_pages_with_time_left_before_the_oom_kill(monkeypatch, split, name):
+    dataset = dataset_module.load_dataset(DATASETS, "v3", split, ci=False)
+    spec = next(s for s in dataset.scenarios if s.name == name)
+    assert spec.blocked_reason is None
+    leak_kb = next(
+        contract["inject"]["leak_kb_per_request"]
+        for contract in spec.fault["contracts"]
+        if contract["target"] == "checkout-service"
+    )
+    bytes_per_sec = leak_kb * 1024 * _CHECKOUTS_PER_SEC
 
+    probe_fails = spec.recovery_probe.threshold / bytes_per_sec
+    pages = _RULE_BYTES / bytes_per_sec + _RULE_FOR_SEC
+    killed = (_LIMIT_BYTES - _WORST_BASE_BYTES) / bytes_per_sec
 
-def test_a_whole_split_run_leaves_a_blocked_scenario_out_and_says_so(monkeypatch, capsys):
-    module = _load_runner(monkeypatch, BENCH_DATASET_VERSION="v3", BENCH_DATASET_SPLIT="dev")
-
-    assert [s.name for s in module.BLOCKED_SCENARIOS] == ["checkout_leak_with_inventory_noise"]
-    assert "checkout_leak_with_inventory_noise" not in {s.name for s in module.SCENARIOS}
-    assert "not running checkout_leak_with_inventory_noise" in capsys.readouterr().out
-
-
-def test_naming_a_blocked_scenario_is_refused_with_its_reason(monkeypatch):
-    with pytest.raises(RuntimeError, match="cannot run.*memory limit"):
-        _load_runner(
-            monkeypatch,
-            BENCH_DATASET_VERSION="v3",
-            BENCH_DATASET_SPLIT="dev",
-            BENCH_SCENARIOS="inventory_slow_queries,checkout_leak_with_inventory_noise",
-        )
+    monkeypatch.delenv("BENCH_FAULT_VISIBLE_SEC", raising=False)
+    assert probe_fails < _load_runner(monkeypatch).FAULT_VISIBLE_SEC
+    assert killed - pages > _SLOWEST_RECOVERY_SEC
