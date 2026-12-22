@@ -2907,7 +2907,7 @@ names the harness and the account it used.
 **Decision.** New optional profile key `memory_saturation_query` (memory as a
 fraction of its limit). Severity telemetry reads it and its 5-minute per-second
 trend. When memory is at its limit, or reaches it within
-`SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` (900), measured severity is at
+`SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` (900; 1800 since 2026-12-22), measured severity is at
 least SEV2 for a user-facing or revenue service, else SEV3. It only raises.
 
 **Reason.** A leak fails no request until the OOM-kill, so impact × urgency
@@ -3127,9 +3127,34 @@ and recovered in 7-19. At 512 KB only 16-18 minutes would be left.
 
 **Consequences.** More checkout traffic shortens the time in proportion. The
 frozen holdout leak stays at 512 KB: it now fires, with the smaller margin.
-**Open:** the 900 s memory horizon was set for faster leaks. At typical planning
-times this leak still has 16-25 minutes left, so it measures SEV4, is escalated
-to SEV3, and fails the scenario's SEV1/SEV2 band. The rule is the owner's.
+At typical planning times this leak still has 16-25 minutes left, past the
+900 s memory horizon; the next entry raises it.
 
 **Rejected.** 512 KB in dev and train: a run as slow as the slowest recorded one
 would lose the pod before its fix.
+
+## Memory running out within 30 minutes is imminent (2026-12-22)
+
+**Decision** (owner). `SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` defaults to
+1800, was 900.
+
+**Reason.** Recorded runs took 7-19 minutes to recover, so 15 minutes graded a
+leak SEV4 while a slow fix would already lose the race. The 320 KB benchmark
+leak was such a case and would have missed its SEV1/SEV2 band.
+
+**Consequences.** Any service 15-30 minutes from its memory limit now measures
+at least SEV2 (user-facing or revenue) or SEV3, so short warm-up climbs can
+raise an open incident's severity too. The ten replay recordings hold no memory
+reading, so none changes grade. The leak scenario still needs traffic: at a
+typical plan time it grades SEV2 from about 2 checkouts/s; at 1.5/s it has over
+30 minutes left and measures SEV4. Check the rate before the paid run.
+
+## No forgot-password flow (2026-12-22)
+
+**Decision** (owner). Dropped. The login page offers no reset.
+
+**Reason.** There is no email channel to prove who is asking, and a link issued
+by an admin would let that admin take over the member's account.
+
+**Consequences.** A signed-in user can change their password on the Team page; a
+user who has forgotten it has no way back in through the product.

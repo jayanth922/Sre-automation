@@ -7,6 +7,7 @@
 
 The access token remains in browser memory. The refresh token is an httpOnly
 cookie and rotates on refresh; reuse revokes its token family. There is no
-seeded account or default password.
+seeded account or default password. There is no forgot-password flow, by decision
+(`docs/ai/DECISIONS.md`, 2026-12-22).
 
 Public-route changes must also update `PUBLIC_PAGES` in `apps/dashboard/proxy.ts`.

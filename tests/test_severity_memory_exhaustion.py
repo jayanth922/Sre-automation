@@ -104,6 +104,30 @@ def test_memory_that_is_not_about_to_run_out_changes_nothing(memory, slope):
     assert "memory at" not in classify_severity(signals).rationale
 
 
+@pytest.mark.parametrize("start_mb", [60, 190], ids=["fresh pod", "largest start seen"])
+@pytest.mark.parametrize("planned_after", [339, 520, 854], ids=["fastest", "typical", "slowest"])
+def test_the_benchmark_leak_measures_sev2_when_the_plan_is_ready(start_mb, planned_after):
+    """320 KB per checkout at 2.25/s under 1536Mi; the alert comes at ~331 s and
+    memory is read once the plan exists (recorded runs: 339-854 s later)."""
+    limit = 1536 * 1024 * 1024
+    per_second = 320 * 1024 * 2.25
+    used = start_mb * 1e6 + per_second * (331 + planned_after)
+    signals = _leak(
+        saturation=used / limit,
+        memory_saturation=used / limit,
+        memory_saturation_slope=per_second / limit,
+    )
+    assert classify_severity(signals).measured_severity is Severity.SEV2
+
+
+@pytest.mark.parametrize(
+    "seconds_left, expected", [(1790, Severity.SEV2), (1810, Severity.SEV4)]
+)
+def test_the_horizon_is_thirty_minutes(seconds_left, expected):
+    signals = _leak(memory_saturation=0.5, memory_saturation_slope=0.5 / seconds_left)
+    assert classify_severity(signals).measured_severity is expected
+
+
 def test_the_floor_never_lowers_a_worse_reading():
     """Errors already burning the budget stay SEV1, whatever memory says."""
     burning = _leak(error_rate=0.6, slo_breached=True, slo_burn_rate=60.0, error_rate_slope=0.05)
