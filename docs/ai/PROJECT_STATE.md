@@ -64,8 +64,8 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
-  how it shows what the agent did and why, not SaaS features. Audit items
-  1–3 done; 4–5 demoted.
+  how it shows what the agent did and why. Audit items
+  1–3 done.
 - Learning on teaches the agent each run: back up and clear learned items
   first (with approval).
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -94,16 +94,18 @@ Rule: batch fixes, verify offline, then spend.
   `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools.
 - Writes use the deployment's target; a different saved one is refused
   (`write_target.py`).
-- **One paid run, at the end** (owner, 2026-12-21; DECISIONS.md): none
-  before; price it and get approval. ≈$53.81 spent.
-- Refresh model prices by 2027-01-17.
+- **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
+- Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `.env.*` backups, `dashboard/`.
 - A local-image deploy is not recorded: if it migrates the DB, boot then
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-The one paid acceptance run, once the owner approves the price (expected
-≈$11–12, cap $15): `reports/codespace-acceptance-20261221/paid_run.sh PAY`
-(gitignored, on the Mac). Then read every failed check, record the runs into
-the replay gate, and update `AI_RESULTS.md`.
+**No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
+1. Incident page: specialist evidence (stored, no route), `severity_evidence`,
+   hypotheses, learning outcomes (not stored).
+2. Ignored settings (protected; owner to decide).
+3. Session sign-out and minor items (`FRONTEND_AUDIT.md`).
+4. Leak scenario: meridian-shop memory limit.
+Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (≈$11–12, cap $15).
