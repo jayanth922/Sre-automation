@@ -8,7 +8,8 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { ErrorNote, SectionTitle, Spinner, useFreshness } from "@/components/console/ui"
 import { Account } from "@/components/console/Account"
-import { Markdown } from "@/components/console/Markdown"
+import { InlineMarkdown, Markdown } from "@/components/console/Markdown"
+import { Report } from "@/components/console/Report"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/console"
 import { accountSentence, accountSpans, actionText, executedActions, totalText } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
+import { reportParts, symptom } from "@/lib/plain"
 import {
   type AgentMetrics,
   type ApprovalRecord,
@@ -448,6 +450,7 @@ export default function IncidentConsolePage() {
   const hyp = hypothesesWhy(events)
   const lastRanked = isMissing(hyp) ? undefined : [...hyp.value].reverse().find((r) => !isMissing(r.ranking) && r.ranking.value.length > 0)
   const topCause = lastRanked && !isMissing(lastRanked.ranking) ? lastRanked.ranking.value[0].hypothesis : null
+  const short = tx.summary ? reportParts(tx.summary)?.short : undefined
   const executed = executedActions(actReport)
   const planned = actReport?.action_reports ?? []
   const approvalView = approvalsWhy(approvals, approvalsErr, approvalLink(whySource, events))
@@ -470,7 +473,7 @@ export default function IncidentConsolePage() {
       updated={freshness}
     >
       <Account
-        sentence={accountSentence(inc, actReport, awaitingApproval)}
+        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, awaitingApproval)].filter(Boolean).join(" ")}
         context={
           <>
             <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
@@ -483,8 +486,8 @@ export default function IncidentConsolePage() {
         answers={[
           {
             q: "Cause",
-            a: topCause ? opening(topCause, 230) : tx.summary ? opening(plainText(tx.summary), 230) : "The agent has not named a cause.",
-            note: topCause ? "The agent’s own ranking, not independently confirmed" : undefined,
+            a: short ? <InlineMarkdown text={short} /> : topCause ? opening(topCause, 230) : tx.summary ? opening(plainText(tx.summary), 230) : "The agent has not named a cause.",
+            note: short || topCause ? "The agent’s own conclusion, not independently confirmed" : undefined,
           },
           {
             q: executed.length > 0 ? "Fix" : planned.length > 0 ? "Proposed fix" : "Fix",
@@ -511,8 +514,8 @@ export default function IncidentConsolePage() {
         <div>
           {tx.summary && (
             <>
-              <SectionTitle title="What the agent reported" />
-              <div style={{ marginTop: 12 }}><Markdown text={tx.summary} /></div>
+              <SectionTitle title="The agent’s report" />
+              <Report text={tx.summary} />
             </>
           )}
 

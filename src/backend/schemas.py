@@ -273,6 +273,27 @@ class IncidentResponse(BaseModel):
     created_at: datetime
     resolved_at: Optional[datetime] = None
 
+class IncidentOutcomeAction(BaseModel):
+    action_type: Optional[str] = None
+    target: Optional[str] = None
+    status: Optional[str] = None
+
+
+class IncidentOutcomeVerification(BaseModel):
+    status: Optional[str] = None
+
+
+class IncidentOutcome(BaseModel):
+    """How the last run ended, cut down from its act report."""
+
+    live_results: List[IncidentOutcomeAction] = []
+    verification: Optional[IncidentOutcomeVerification] = None
+
+
+class IncidentListItem(IncidentResponse):
+    outcome: Optional[IncidentOutcome] = None
+
+
 class IncidentTimelineEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

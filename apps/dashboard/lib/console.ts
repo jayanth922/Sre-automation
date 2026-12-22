@@ -56,6 +56,11 @@ export interface Incident {
   summary: string | null
   created_at: string
   resolved_at: string | null
+  /** Lists only: what the act step recorded. Null when nothing was recorded. */
+  outcome?: {
+    live_results: { action_type?: string | null; target?: string | null; status?: string | null }[]
+    verification: { status: string | null } | null
+  } | null
 }
 
 export interface TimelineEvent {

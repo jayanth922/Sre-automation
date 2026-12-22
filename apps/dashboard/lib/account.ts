@@ -17,7 +17,13 @@ const VERB: Record<string, [done: string, todo: string]> = {
   inspect: ["inspected", "inspect"],
 }
 
-interface Act { action_type?: string; target?: string }
+interface Act { action_type?: string | null; target?: string | null }
+
+/** The part of an act report that says how things ended. */
+export interface OutcomeLite {
+  live_results?: (Act & { status?: string | null })[]
+  verification?: { status?: string | null } | null
+}
 
 export function actionText(a: Act, tense: "done" | "todo"): string {
   const type = a.action_type ?? "action"
@@ -29,15 +35,21 @@ export function actionText(a: Act, tense: "done" | "todo"): string {
 
 const joined = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`)
 
-export function executedActions(report: ActReport | null): Act[] {
+export function executedActions(report: OutcomeLite | null): Act[] {
   return (report?.live_results ?? []).filter((r) => /^(EXECUTED|SUCCESS)$/i.test(r.status ?? ""))
 }
+
+/** Actions that run but alter nothing. */
+const HARMLESS = new Set(["escalate", "inspect"])
+
+export const changesMade = (r: OutcomeLite | null) => executedActions(r).filter((a) => !HARMLESS.has(a.action_type ?? ""))
+export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some((a) => a.action_type === "escalate")
 
 export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, awaiting: boolean): string {
   const name = incidentName(inc.title)
   const service = incidentService(inc.title)
   const about = service ? `${name} on ${service}` : name
-  const done = executedActions(report).map((a) => actionText(a, "done"))
+  const done = changesMade(report).map((a) => actionText(a, "done"))
   const planned = (report?.action_reports ?? []).map((a) => actionText(a, "todo"))
   const verdict = report?.verification?.status?.toUpperCase()
 
@@ -59,6 +71,11 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
     }
     if (verdict === "FAILED") return `${did}, but the problem did not clear.`
     return `${did}, but recovery was not confirmed.`
+  }
+  if (askedForPerson(report)) {
+    return inc.status === "resolved"
+      ? "Sentinel changed nothing and asked a person to step in. The incident is now closed."
+      : "Sentinel changed nothing and asked a person to step in."
   }
   if (inc.status === "remediation_failed") return "The fix failed and the problem has not cleared."
   if (inc.status === "verification_unknown") return "A fix ran, but recovery was not confirmed."
