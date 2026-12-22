@@ -161,8 +161,14 @@ export interface ServiceBudgets {
   }[]
 }
 
-/** One service's budget in words. No reading never reads as a full budget. */
-export function serviceBudgetView(s: ServiceBudgets["services"][number], targetPercent: number) {
+const spanOf = (hours: number) => {
+  const n = Math.round(hours >= 48 ? hours / 24 : hours)
+  return `${n} ${hours >= 48 ? "day" : "hour"}${n === 1 ? "" : "s"}`
+}
+
+/** One service's budget in words. No reading never reads as a full budget, and
+ *  under half a window of readings is no verdict: one bad hour would decide it. */
+export function serviceBudgetView(s: ServiceBudgets["services"][number], targetPercent: number, windowDays: number) {
   if (s.consumed_percent === null || s.failed_percent === null) {
     return { remaining: null, tone: "unknown" as const, left: "No reading", why: "No requests were measured" }
   }
@@ -175,11 +181,15 @@ export function serviceBudgetView(s: ServiceBudgets["services"][number], targetP
       : s.burn_rate_1h === 0
         ? "None failed in the last hour"
         : `${Number((s.burn_rate_1h * allowed).toFixed(2))}% failed in the last hour`
+  const held = s.measured_hours / (windowDays * 24)
+  const over = held < 0.98 ? ` in the ${spanOf(s.measured_hours)} on record` : ""
+  const why = `${Number(s.failed_percent.toFixed(2))}% of requests failed${over}, ${allowed}% allowed. ${now}`
+  if (held < 0.5) return { remaining: null, tone: "unknown" as const, left: "Too little history", why }
   return {
     remaining,
     tone,
     left: s.consumed_percent >= 100 ? "All spent" : `${remaining}% left`,
-    why: `${Number(s.failed_percent.toFixed(2))}% of requests failed, ${allowed}% allowed. ${now}`,
+    why,
   }
 }
 
@@ -187,8 +197,9 @@ export function serviceBudgetView(s: ServiceBudgets["services"][number], targetP
 export function budgetHistory(b: ServiceBudgets): string | null {
   const hours = Math.max(0, ...b.services.map((s) => s.measured_hours))
   if (hours >= b.window_days * 24 * 0.98) return null
-  const span = hours >= 48 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hour${Math.round(hours) === 1 ? "" : "s"}`
-  return `Prometheus holds only ${span} of readings for these ${b.window_days} days, so older failures are not counted.`
+  return `Prometheus holds only ${spanOf(hours)} of readings for these ${b.window_days} days, so ${
+    hours < b.window_days * 12 ? "it is too early to say how much budget is left" : "older failures are not counted"
+  }.`
 }
 
 export interface MetricsSnapshot {

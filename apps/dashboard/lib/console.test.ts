@@ -65,14 +65,24 @@ test("the cluster's status says what was heard and when", () => {
 })
 
 test("a service's budget is put in words, and no reading is never a full budget", () => {
-  const row = { name: "checkout", failed_percent: 6.5, consumed_percent: 650, burn_rate_1h: 0, measured_hours: 27 }
-  const spent = serviceBudgetView(row, 99)
+  const row = { name: "checkout", failed_percent: 6.5, consumed_percent: 650, burn_rate_1h: 0, measured_hours: 720 }
+  const spent = serviceBudgetView(row, 99, 30)
   assert.deepEqual([spent.remaining, spent.tone, spent.left], [0, "crit", "All spent"])
   assert.equal(spent.why, "6.5% of requests failed, 1% allowed. None failed in the last hour")
-  assert.equal(serviceBudgetView({ ...row, failed_percent: 0.1, consumed_percent: 10 }, 99).left, "90% left")
-  assert.match(serviceBudgetView({ ...row, burn_rate_1h: 2 }, 99).why, /2% failed in the last hour$/)
-  const unread = serviceBudgetView({ ...row, failed_percent: null, consumed_percent: null }, 99)
+  assert.equal(serviceBudgetView({ ...row, failed_percent: 0.1, consumed_percent: 10 }, 99, 30).left, "90% left")
+  assert.match(serviceBudgetView({ ...row, burn_rate_1h: 2 }, 99, 30).why, /2% failed in the last hour$/)
+  const unread = serviceBudgetView({ ...row, failed_percent: null, consumed_percent: null }, 99, 30)
   assert.deepEqual([unread.remaining, unread.left], [null, "No reading"])
-  assert.match(budgetHistory({ target_percent: 99, window_days: 30, services: [row] }) ?? "", /only 27 hours/)
-  assert.equal(budgetHistory({ target_percent: 99, window_days: 30, services: [{ ...row, measured_hours: 720 }] }), null)
+})
+
+test("a few hours of readings never judge a 30-day budget", () => {
+  const row = { name: "checkout", failed_percent: 6.04, consumed_percent: 604, burn_rate_1h: 0, measured_hours: 29 }
+  const early = serviceBudgetView(row, 99, 30)
+  assert.deepEqual([early.remaining, early.tone, early.left], [null, "unknown", "Too little history"])
+  assert.equal(early.why, "6.04% of requests failed in the 29 hours on record, 1% allowed. None failed in the last hour")
+  assert.match(serviceBudgetView({ ...row, measured_hours: 480 }, 99, 30).why, /in the 20 days on record/)
+  const note = (measured_hours: number) => budgetHistory({ target_percent: 99, window_days: 30, services: [{ ...row, measured_hours }] })
+  assert.match(note(29) ?? "", /only 29 hours .* too early/)
+  assert.match(note(480) ?? "", /older failures are not counted/)
+  assert.equal(note(720), null)
 })

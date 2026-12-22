@@ -436,11 +436,12 @@ def test_the_incident_page_does_not_claim_an_origin_it_cannot_know():
 
 
 def test_the_gate_line_does_not_claim_every_action_was_dry_run():
-    """Only autonomous actions are dry-run first; the act report's own summary
-    says how many were."""
-    src = _INCIDENT_PAGE.read_text()
-    assert "dry-run verified" not in src
-    assert "const actSummary = actReport?.summary" in src
+    """Only autonomous actions are dry-run first, so neither the page nor its
+    list of actions may say it of all of them."""
+    ran = _CONSOLE_LIB.parents[1] / "components" / "console" / "Ran.tsx"
+    assert "<Ran" in _INCIDENT_PAGE.read_text()
+    for page in (_INCIDENT_PAGE, ran):
+        assert "dry-run verified" not in page.read_text(), page
 
 
 def test_a_budget_that_was_not_measured_is_never_drawn_as_full():

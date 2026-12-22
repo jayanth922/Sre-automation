@@ -201,6 +201,7 @@
 .sx-cmp{display:inline-grid;grid-template-columns:90px minmax(3ch,auto);align-items:center;gap:10px;text-align:right;font-variant-numeric:tabular-nums}
 .sx-hbar{display:inline-block;width:90px;height:8px;flex:none}
 .sx-hbar i{display:block;height:100%;background:var(--agent);border-radius:0 4px 4px 0;min-width:2px}
+@media (max-width:820px){.sx-tbl .sx-cmp{grid-template-columns:auto}.sx-tbl .sx-cmp .sx-hbar{display:none}}
 
 /* ── tabs ───────────────────────────────────────────────────────────────── */
 .sx-tabs{display:flex;gap:4px;margin:20px 0 4px;overflow-x:auto;scrollbar-width:none}

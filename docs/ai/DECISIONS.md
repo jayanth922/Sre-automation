@@ -3263,3 +3263,20 @@ that mattered. On recorded results it removes 31% overall and 72% of error logs.
 counts what was stripped. A new tool shape passes through until it is added.
 
 **Rejected.** Summarising with a model: it costs a call and can invent.
+
+## A 30-day budget is not judged on a few hours of readings (2026-12-22)
+
+**Decision.** With under half the window recorded, a budget reads "Too little
+history" and shows the failure rate with the hours it covers. Severity is not
+affected; it uses recent burn rate.
+
+**Reason.** 29 hours of readings made three services look "All spent".
+
+## Advice is kept, and rests on what the record says (2026-12-22)
+
+**Decision.** The latest advice is stored on the cluster (`advice`,
+`advice_at`). The model gets each frequent alert's fixes, how often recovery was
+confirmed, and the newest report, as untrusted evidence.
+
+**Reason.** Advice cost a model call, was lost on reload, and saw only names and
+counts.

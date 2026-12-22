@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
@@ -8,15 +9,16 @@ import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
 import { Bar } from "@/components/console/Chart"
 import { Markdown } from "@/components/console/Markdown"
-import { apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, type Analytics, type Incident, type Recommendations } from "@/lib/console"
+import { SEV, apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, timeAgo, type Analytics, type Incident, type Recommendations } from "@/lib/console"
 import { daily } from "@/lib/chart"
+import { ENDINGS, endings, repeats } from "@/lib/patterns"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [a, setA] = useState<Analytics | null>(null)
-  // When each incident opened, for the by-day view; null until read.
-  const [opened, setOpened] = useState<string[] | null>(null)
+  const [incidents, setIncidents] = useState<Incident[] | null>(null)
+  const [incidentsErr, setIncidentsErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [recs, setRecs] = useState<Recommendations | null>(null)
@@ -31,10 +33,12 @@ export default function AnalyticsPage() {
     try {
       const { data } = await api.get<Analytics>(`/clusters/${id}/analytics`)
       setA(data)
-      // Only for the by-day view; the weekly one stands in if it fails.
       api.get<Incident[]>(`/clusters/${id}/incidents`).then(
-        (r) => setOpened(r.data.map((i) => i.created_at)),
-        () => setOpened(null),
+        (r) => {
+          setIncidents(r.data)
+          setIncidentsErr(null)
+        },
+        (e) => setIncidentsErr(apiErrorDetail(e, "The API may be unreachable.")),
       )
       setErr(null)
       setUpdatedAt(Date.now())
@@ -91,6 +95,7 @@ export default function AnalyticsPage() {
   }
   // A history of under two weeks is two lonely columns by the week, so it is
   // drawn by the day.
+  const opened = incidents?.map((i) => i.created_at)
   const days =
     opened && opened.length > 0 && opened.length === a?.stats.total_incidents &&
     updatedAt - Math.min(...opened.map((o) => Date.parse(o))) < 13 * 86_400_000
@@ -104,6 +109,9 @@ export default function AnalyticsPage() {
     : (a?.weekly_incidents ?? []).map((w) => ({ label: weekLabel(w.week), name: `Week of ${weekLabel(w.week)}`, count: w.count }))
   const tallest = Math.max(1, ...columns.map((c) => c.count))
   const open = a ? a.stats.total_incidents - a.stats.resolved : 0
+  const ended = incidents && endings(incidents)
+  const fixed = ended?.find((e) => e.ending === "fixed")?.count ?? 0
+  const again = incidents && repeats(incidents)
 
   return (
     <ConsolePage title="Trends and advice" live={connected} updated={freshness}>
@@ -118,8 +126,10 @@ export default function AnalyticsPage() {
           <p className="sx-lede" style={{ fontSize: 18, color: "var(--ink)", fontWeight: 600, maxWidth: "44em" }}>
             {a.stats.resolved} of {a.stats.total_incidents} incidents are resolved
             {a.stats.resolved > 0 ? `, in ${a.stats.mttr_minutes} minutes on average` : ""}.{" "}
+            {ended ? `The agent's own fix is confirmed in ${fixed}. ` : ""}
             {open > 0 ? `${open} ${open === 1 ? "is" : "are"} still open.` : ""}
           </p>
+          {incidentsErr && <ErrorNote>What the agent did in each incident could not be read. {incidentsErr}</ErrorNote>}
 
           <SectionTitle title={days ? "Incidents each day" : "Incidents each week"} meta={days ? "the last 14 days, UTC" : "weeks start on Monday, UTC"} />
           <div className="sx-cols" role="list" style={{ marginTop: 30 }}>
@@ -138,9 +148,36 @@ export default function AnalyticsPage() {
           </div>
 
           <div className="sx-two">
+            {ended && (
+              <div>
+                <SectionTitle title="How they ended" />
+                <div style={{ marginTop: 8 }}>
+                  {ended.map((e) => (
+                    <div className="sx-kv" key={e.ending}>
+                      <span>{ENDINGS[e.ending]}</span>
+                      <span className="sx-cmp"><Bar value={e.count} max={a.stats.total_incidents} /><b style={{ fontWeight: 600 }}>{e.count}</b></span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div>
-              <SectionTitle title="Alerts that keep coming back" />
-              {a.top_alerts.length === 0 ? (
+              <SectionTitle title="How severe they were" />
+              <div style={{ marginTop: 8 }}>
+                {a.severity_distribution.map((s) => (
+                  <div className="sx-kv" key={s.severity}>
+                    <span>{SEV[s.severity.toLowerCase() as keyof typeof SEV]?.label ?? s.severity}</span>
+                    <span className="sx-cmp"><Bar value={s.count} max={a.stats.total_incidents} /><b style={{ fontWeight: 600 }}>{s.count}</b></span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {again && (
+            <>
+              <SectionTitle title="Alerts that keep coming back" meta="a fix used again and again means the cause is still there" />
+              {again.length === 0 ? (
                 <Empty>No alert has repeated.</Empty>
               ) : (
                 <div className="sx-tblwrap">
@@ -148,35 +185,46 @@ export default function AnalyticsPage() {
                     <thead>
                       <tr>
                         <th className="l">Alert</th>
-                        <th className="l">Service</th>
                         <th>Times</th>
+                        {ended && <th className="l">What the agent changed</th>}
+                        <th>Latest</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {a.top_alerts.map((t) => (
+                      {again.map((t) => (
                         <tr key={t.title}>
-                          <td className="l" style={{ fontWeight: 600 }}>{incidentName(t.title)}</td>
-                          <td className="l">{incidentService(t.title) ?? <span style={{ color: "var(--ink3)" }}>Not named</span>}</td>
-                          <td><span className="sx-cmp"><Bar value={t.count} max={a.top_alerts[0].count} />{t.count}</span></td>
+                          <td className="l">
+                            <b style={{ fontWeight: 600 }}>{incidentName(t.title)}</b>
+                            <div style={{ color: "var(--ink3)", fontSize: 13 }}>{incidentService(t.title) ?? "Service not named"}</div>
+                          </td>
+                          <td><span className="sx-cmp"><Bar value={t.count} max={again[0].count} />{t.count}</span></td>
+                          {ended && (
+                            <td className="l">
+                              {t.fixes.length === 0 ? (
+                                <span style={{ color: "var(--ink3)" }}>Nothing on record</span>
+                              ) : (
+                                t.fixes.map((f) => (
+                                  <div key={f.what}>
+                                    {f.what} {f.times === 1 ? "once" : `${f.times} times`}
+                                    <span style={{ color: "var(--ink3)" }}>
+                                      {f.held === 0 ? ", recovery not confirmed" : f.held === f.times ? `, recovery confirmed${f.times > 1 ? " each time" : ""}` : `, recovery confirmed in ${f.held}`}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </td>
+                          )}
+                          <td style={{ whiteSpace: "nowrap" }}>
+                            <Link className="sx-link" href={`/clusters/${id}/incidents/${t.latest.id}`} aria-label={`Open the latest ${incidentName(t.title)}`}>{timeAgo(t.latest.at)}</Link>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-            </div>
-            <div>
-              <SectionTitle title="How severe they were" />
-              <div style={{ marginTop: 8 }}>
-                {a.severity_distribution.map((s) => (
-                  <div className="sx-kv" key={s.severity}>
-                    <span>{s.severity.charAt(0).toUpperCase() + s.severity.slice(1)}</span>
-                    <span className="sx-cmp"><Bar value={s.count} max={a.stats.total_incidents} /><b style={{ fontWeight: 600 }}>{s.count}</b></span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+            </>
+          )}
 
           <SectionTitle title="Advice from the agent" meta="written from the last 30 days of incidents" />
           {recsLoading || generating ? (
@@ -188,10 +236,17 @@ export default function AnalyticsPage() {
                 <div className="sx-card" style={{ marginTop: 12 }}>
                   <Markdown text={recs.recommendations} />
                   {recs.generated_at && <p className="sx-help" style={{ marginTop: 16 }}>Written {fmtDateTimeUTC(recs.generated_at)} UTC</p>}
+                  {recs.unavailable && <p className="sx-help crit" role="alert">{recs.unavailable}</p>}
+                  {recs.stats.total > 0 && (
+                    <div className="sx-btnrow" style={{ alignItems: "center" }}>
+                      <button type="button" className="sx-btn small" onClick={generate}>Write it again</button>
+                      <span className="sx-help" style={{ margin: 0 }}>Uses paid model calls and replaces this</span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="sx-empty">
-                  {recs?.unavailable ?? "The agent can look for patterns across these incidents and suggest what to fix for good."}
+                  {recs?.unavailable ?? "The agent can read what caused these incidents and which fixes held, then suggest what to fix for good. The advice is kept here."}
                   <div className="sx-btnrow" style={{ alignItems: "center" }}>
                     <button type="button" className="sx-btn primary" onClick={generate}>Write advice</button>
                     <span className="sx-help" style={{ margin: 0 }}>Uses paid model calls</span>

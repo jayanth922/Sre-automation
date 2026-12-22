@@ -51,3 +51,9 @@ def test_unreadable_payloads_are_not_an_outcome():
     rows = [(a, "act", None), (a, "act", "{"), (a, "act", "[]"), (a, "act", '{"act_report": 3}')]
     assert _outcomes(rows) == {}
     assert _outcomes([_event(a, "act", live_results=None)])[a] == {"live_results": [], "verification": None}
+
+
+def test_a_rollback_that_found_nothing_to_change_is_not_a_fix():
+    a = uuid.uuid4()
+    already = {**RAN, "detail": "no write: already on the approved target; checked"}
+    assert _outcomes([_event(a, "act", live_results=[already])])[a]["live_results"] == []

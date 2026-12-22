@@ -819,7 +819,8 @@ async def get_incident_outcomes(
             "live_results": [
                 {key: _text(row.get(key)) for key in ("action_type", "target", "status")}
                 for row in (ran if isinstance(ran, list) else [])
-                if isinstance(row, dict)
+                # The executor found the target already in place: nothing changed.
+                if isinstance(row, dict) and not str(row.get("detail") or "").startswith("no write:")
             ],
             "verification": (
                 {"status": _text(check.get("status"))} if isinstance(check, dict) else None

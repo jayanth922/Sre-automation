@@ -30,7 +30,7 @@ export function ServiceBudgetList({ budgets, clusterId }: { budgets: ServiceBudg
     <>
       <div className="sx-bud wide">
         {budgets.services.map((s) => {
-          const { remaining, tone, left, why } = serviceBudgetView(s, budgets.target_percent ?? 100)
+          const { remaining, tone, left, why } = serviceBudgetView(s, budgets.target_percent ?? 100, budgets.window_days)
           return <BudgetRow key={s.name} name={s.name} href={`/clusters/${clusterId}/services/${encodeURIComponent(s.name)}`} {...{ remaining, tone, left, why }} />
         })}
       </div>
