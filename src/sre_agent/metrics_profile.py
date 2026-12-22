@@ -226,6 +226,12 @@ def q_service_errors(c: Dict[str, str]) -> str:
     return f'sum by ({c["service_label"]}) (rate({c["request_metric"]}{sel}[5m]))'
 
 
+def q_service_requests(c: Dict[str, str], window: str, errors_only: bool = False) -> str:
+    """Each service's requests (or only its failed ones) over a whole window."""
+    extra = (f'{c["status_label"]}=~"{c["error_regex"]}"',) if errors_only else ()
+    return f"sum by ({c['service_label']}) (increase({c['request_metric']}{_sel(c, *extra)}[{window}]))"
+
+
 def q_service_latency(c: Dict[str, str], quantile: float) -> str:
     return f"histogram_quantile({quantile}, sum by ({c['service_label']}, le) (rate({c['latency_histogram']}_bucket{_sel(c)}[5m]))) * 1000"
 

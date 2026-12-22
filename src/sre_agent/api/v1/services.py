@@ -373,6 +373,93 @@ async def get_cluster_services(
     return await fetch_service_health(cluster)
 
 
+# The period the severity thresholds are written for (14.4x empties a budget in
+# two days only if it is a 30-day one), so the dashboard and the agent agree.
+_BUDGET_DAYS = 30
+_BUDGET_STEP_MINUTES = 5
+
+
+async def _query_strict(client: httpx.AsyncClient, base: str, promql: str, label: str) -> Dict[str, float]:
+    """An instant query by label that raises on failure. A failed read of the
+    error count must never pass for "no errors", which would be a full budget."""
+    resp = await client.get(f"{base}/api/v1/query", params={"query": promql})
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ValueError(f"Prometheus responded {resp.status_code}") from None
+    if data.get("status") != "success":
+        raise ValueError(f"Prometheus rejected the query: {data.get('error') or 'no reason given'}")
+    found = {
+        row["metric"][label]: float(row["value"][1])
+        for row in data["data"]["result"]
+        if row.get("metric", {}).get(label)
+    }
+    return {name: value for name, value in found.items() if math.isfinite(value)}
+
+
+@router.get("/{cluster_id}/budgets")
+async def get_service_budgets(
+    cluster_id: uuid.UUID,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """Each service's error budget against the cluster's availability target,
+    the same target the agent measures burn rate against when it sets severity.
+
+    ``target_percent`` is null when the cluster set none. ``measured_hours`` is
+    how much of the window Prometheus holds for that service."""
+    cluster = await _load_cluster(cluster_id, user, db)
+    base = _prom_base(cluster)
+    if not base:
+        raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
+    try:
+        cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
+    except mp.MetricsProfileNotConfigured as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+        )
+    target = mp.slo_target(cfg)
+    if target is None or not 0 < target < 1:
+        return {"target_percent": None, "window_days": _BUDGET_DAYS, "services": []}
+
+    window = f"{_BUDGET_DAYS}d"
+    queries = (
+        mp.q_service_requests(cfg, window),
+        mp.q_service_requests(cfg, window, errors_only=True),
+        mp.q_service_requests(cfg, "1h"),
+        mp.q_service_requests(cfg, "1h", errors_only=True),
+        f"count_over_time(({mp.q_service_total(cfg)})[{window}:{_BUDGET_STEP_MINUTES}m])",
+    )
+    try:
+        async with tenant_client(10.0) as client:
+            total, failed, hour_total, hour_failed, steps = await asyncio.gather(
+                *(_query_strict(client, base, q, cfg["service_label"]) for q in queries)
+            )
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Error budgets could not be read. {_failure_reason(exc)}")
+
+    allowed = 1.0 - target
+
+    def ratio(bad: Dict[str, float], every: Dict[str, float], name: str) -> Optional[float]:
+        # No requests is no reading; requests with no error series is a real 0.
+        return min(1.0, bad.get(name, 0.0) / every[name]) if every.get(name, 0.0) > 0 else None
+
+    rows: List[Dict[str, Any]] = []
+    for name in sorted(total):
+        month, hour = ratio(failed, total, name), ratio(hour_failed, hour_total, name)
+        rows.append(
+            {
+                "name": name,
+                "failed_percent": None if month is None else round(month * 100, 3),
+                "consumed_percent": None if month is None else round(month / allowed * 100, 1),
+                "burn_rate_1h": None if hour is None else round(hour / allowed, 2),
+                "measured_hours": round(steps.get(name, 0.0) * _BUDGET_STEP_MINUTES / 60, 1),
+            }
+        )
+    return {"target_percent": round(target * 100, 4), "window_days": _BUDGET_DAYS, "services": rows}
+
+
 _TREND_SECONDS = 3600
 _TREND_STEP_SECONDS = 60
 

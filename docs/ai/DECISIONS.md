@@ -3203,3 +3203,18 @@ as first loaded, so a status update never discards unsaved edits.
 
 **Rejected.** An always-firing Watchdog alert: every customer would have to route
 one, and it proves only that Alertmanager can call out.
+
+## The Overview's error budgets use the agent's own target (2026-12-22)
+
+**Decision.** `GET /clusters/{id}/budgets` measures every service against the
+cluster's `slo_target` over 30 days, as failed requests over all requests. SLOs
+a person adds are listed after them.
+
+**Reason.** Budgets appeared only after someone wrote an SLO by hand, while the
+agent was already setting severity from `slo_target` with nothing on screen.
+
+**Consequences.** Overspend is reported uncapped. A failed query is an error,
+never a full budget. The page says how much history Prometheus holds.
+
+**Rejected.** Creating SLO rows automatically: they would be commitments nobody
+made, and would drift from the target in settings.

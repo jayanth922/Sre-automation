@@ -20,7 +20,10 @@ import {
   type Analytics,
   type MetricsSnapshot,
   type BudgetView,
+  type ServiceBudgets,
+  budgetHistory,
   budgetView,
+  serviceBudgetView,
   apiErrorDetail,
   fmtDateTimeUTC,
   round,
@@ -42,9 +45,10 @@ export default function OverviewPage() {
   const [incidents, setIncidents] = useState<Incident[] | null>(null)
   const [services, setServices] = useState<ServiceHealth[] | null>(null)
   const [budgets, setBudgets] = useState<BudgetRow[] | null>(null)
+  const [svcBudgets, setSvcBudgets] = useState<ServiceBudgets | null>(null)
   const [audit, setAudit] = useState<AuditEvent[] | null>(null)
   // Why each section's last refresh failed; absent when it succeeded.
-  const [failed, setFailed] = useState<Partial<Record<"incidents" | "services" | "slos" | "audit" | "analytics", string>>>({})
+  const [failed, setFailed] = useState<Partial<Record<"incidents" | "services" | "slos" | "budgets" | "audit" | "analytics", string>>>({})
   const [analytics, setAnalytics] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -54,11 +58,12 @@ export default function OverviewPage() {
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
-    const [m, inc, svc, slos, aud, ana] = await Promise.allSettled([
+    const [m, inc, svc, slos, bud, aud, ana] = await Promise.allSettled([
       api.get<MetricsSnapshot>(`/clusters/${id}/metrics`),
       api.get<Incident[]>(`/clusters/${id}/incidents`),
       api.get<ServiceHealth[]>(`/clusters/${id}/services`),
       api.get<SLO[]>(`/clusters/${id}/slos`),
+      api.get<ServiceBudgets>(`/clusters/${id}/budgets`),
       api.get<AuditEvent[]>(`/clusters/${id}/audit`, { params: { limit: 8 } }),
       api.get<Analytics>(`/clusters/${id}/analytics`),
     ])
@@ -77,6 +82,7 @@ export default function OverviewPage() {
     } else setMetricsErr(apiErrorDetail(m.reason, "Could not read metrics from this cluster's Prometheus."))
     if (inc.status === "fulfilled") setIncidents(inc.value.data)
     if (svc.status === "fulfilled") setServices(svc.value.data)
+    if (bud.status === "fulfilled") setSvcBudgets(bud.value.data)
     if (aud.status === "fulfilled") setAudit(aud.value.data)
     if (ana.status === "fulfilled") setAnalytics(ana.value.data)
     const why = (r: PromiseSettledResult<unknown>, what: string) =>
@@ -85,6 +91,7 @@ export default function OverviewPage() {
       incidents: why(inc, "incidents"),
       services: why(svc, "service health"),
       slos: why(slos, "SLOs"),
+      budgets: why(bud, "error budgets"),
       audit: why(aud, "recent changes"),
       analytics: why(ana, "analytics"),
     })
@@ -155,6 +162,18 @@ export default function OverviewPage() {
     )
   }
 
+  const budgetRow = (key: string, name: string, remaining: number | null, tone: string, left: string, why: string) => {
+    const color = tone === "unknown" ? "var(--ink3)" : `var(--${tone})`
+    return (
+      <div className="row" key={key}>
+        <b>{name}</b>
+        <div className="sx-track"><span style={{ width: `${remaining ?? 0}%`, background: color }} /></div>
+        <span className="p" style={{ color }}>{left}</span>
+        <small>{why}</small>
+      </div>
+    )
+  }
+
   return (
     <ConsolePage title="Overview" live={connected} updated={freshness}>
       {loading ? (
@@ -213,70 +232,79 @@ export default function OverviewPage() {
             <ServiceTable services={services} clusterId={id} />
           )}
 
-          <div className="sx-two">
-            <div>
-              <SectionTitle title="Latest actions" action={<Link href={`/clusters/${id}/audit`} className="more">See the audit trail</Link>} />
-              {failNote(failed.audit, audit !== null)}
-              {audit === null ? null : audit.length === 0 ? (
-                <Empty>Neither Sentinel nor a person has acted on this cluster yet.</Empty>
-              ) : (
-                <div className="sx-chg">
-                  {audit.slice(0, 6).map((a) => {
-                    const w = auditSentence(a)
-                    const d = readDetails(a.details)
-                    return (
-                      <div className="c" key={a.id}>
-                        <div className="ct">
-                          <span className={`sx-by ${w.who}`}>{w.actor}</span>{" "}
-                          {d.incidentId ? <Link href={`/clusters/${id}/incidents/${d.incidentId}`} style={{ color: "inherit" }}>{w.did}</Link> : w.did}
-                        </div>
-                        <div className="cm" title={fmtDateTimeUTC(a.timestamp)}>
-                          {timeAgo(a.timestamp)}
-                          {d.permission && `. ${d.permission}`}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
+          <SectionTitle
+            title="Error budgets"
+            meta={svcBudgets?.target_percent != null ? `${svcBudgets.target_percent}% of requests must succeed over ${svcBudgets.window_days} days` : undefined}
+            action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>}
+          />
+          {failNote(failed.budgets, svcBudgets !== null)}
+          {svcBudgets === null ? null : svcBudgets.target_percent === null ? (
+            <Empty>
+              This cluster has no availability target, so there is no budget to measure and the agent sets severity without one.{" "}
+              <Link href={`/clusters/${id}/settings`} className="sx-link">Set a target</Link>
+            </Empty>
+          ) : svcBudgets.services.length === 0 ? (
+            <Empty>Prometheus holds no requests for any service, so no budget can be measured.</Empty>
+          ) : (
+            <>
+              <div className="sx-bud wide">
+                {svcBudgets.services.map((s) => {
+                  const b = serviceBudgetView(s, svcBudgets.target_percent ?? 100)
+                  return budgetRow(s.name, s.name, b.remaining, b.tone, b.left, b.why)
+                })}
+              </div>
+              <p className="sx-help" style={{ marginTop: 12 }}>
+                The agent raises an incident&apos;s severity when a service fails faster than this target allows.
+                {budgetHistory(svcBudgets) && ` ${budgetHistory(svcBudgets)}`}
+              </p>
+            </>
+          )}
+          {failNote(failed.slos, budgets !== null)}
+          {budgets !== null && budgets.length > 0 && (
+            <div className="sx-bud wide">
+              {budgets.map((b) =>
+                budgetRow(
+                  b.slo.id,
+                  b.slo.name,
+                  b.remaining,
+                  b.tone,
+                  b.remaining === null ? "No reading" : `${b.remaining}% left`,
+                  `Your SLO: ${b.slo.target}% over ${b.slo.window_days} days`,
+                ),
               )}
             </div>
+          )}
 
-            <div>
-              <SectionTitle title="Error budgets" action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>} />
-              {failNote(failed.slos, budgets !== null)}
-              {budgets === null ? null : budgets.length === 0 ? (
-                <Empty>
-                  No SLO is set. With one, this shows how much failure a service can still afford.{" "}
-                  <Link href={`/clusters/${id}/slos`} className="sx-link">Add one</Link>
-                </Empty>
-              ) : (
-                <div className="sx-bud">
-                  {budgets.map((b) => (
-                    <div className="row" key={b.slo.id}>
-                      <div className="rt">
-                        <span>{b.slo.name}</span>
-                        <span className="p" style={{ color: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }}>
-                          {b.remaining === null ? b.note : `${b.remaining}% left`}
-                        </span>
-                      </div>
-                      <div className="sx-track">
-                        <span style={{ width: `${b.remaining ?? 0}%`, background: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }} />
-                      </div>
-                      <small>
-                        Target {b.slo.target}% over {b.slo.window_days} days
-                      </small>
+          <SectionTitle title="Latest actions" action={<Link href={`/clusters/${id}/audit`} className="more">See the audit trail</Link>} />
+          {failNote(failed.audit, audit !== null)}
+          {audit === null ? null : audit.length === 0 ? (
+            <Empty>Neither Sentinel nor a person has acted on this cluster yet.</Empty>
+          ) : (
+            <div className="sx-chg">
+              {audit.slice(0, 6).map((a) => {
+                const w = auditSentence(a)
+                const d = readDetails(a.details)
+                return (
+                  <div className="c" key={a.id}>
+                    <div className="ct">
+                      <span className={`sx-by ${w.who}`}>{w.actor}</span>{" "}
+                      {d.incidentId ? <Link href={`/clusters/${id}/incidents/${d.incidentId}`} style={{ color: "inherit" }}>{w.did}</Link> : w.did}
                     </div>
-                  ))}
-                </div>
-              )}
-              {analytics && analytics.stats.resolved > 0 && (
-                <p className="sx-help" style={{ marginTop: 18 }}>
-                  Incidents take {analytics.stats.mttr_minutes} minutes to resolve on average.{" "}
-                  <Link href={`/clusters/${id}/analytics`} className="sx-link">See trends</Link>
-                </p>
-              )}
+                    <div className="cm" title={fmtDateTimeUTC(a.timestamp)}>
+                      {timeAgo(a.timestamp)}
+                      {d.permission && `. ${d.permission}`}
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-          </div>
+          )}
+          {analytics && analytics.stats.resolved > 0 && (
+            <p className="sx-help" style={{ marginTop: 18 }}>
+              Incidents take {analytics.stats.mttr_minutes} minutes to resolve on average.{" "}
+              <Link href={`/clusters/${id}/analytics`} className="sx-link">See trends</Link>
+            </p>
+          )}
         </>
       )}
     </ConsolePage>

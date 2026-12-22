@@ -142,6 +142,50 @@ export function burnText(v: BudgetView): string | null {
   return `Burn rate ${x(v.burn1h)} over 1h, ${x(v.burn6h)} over 6h`
 }
 
+/** Each service's budget against the cluster's availability target, the same
+ *  target the agent uses for severity. `target_percent` is null when unset. */
+export interface ServiceBudgets {
+  target_percent: number | null
+  window_days: number
+  services: {
+    name: string
+    failed_percent: number | null
+    consumed_percent: number | null
+    burn_rate_1h: number | null
+    measured_hours: number
+  }[]
+}
+
+/** One service's budget in words. No reading never reads as a full budget. */
+export function serviceBudgetView(s: ServiceBudgets["services"][number], targetPercent: number) {
+  if (s.consumed_percent === null || s.failed_percent === null) {
+    return { remaining: null, tone: "unknown" as const, left: "No reading", why: "No requests were measured" }
+  }
+  const remaining = Math.max(0, Math.round(100 - s.consumed_percent))
+  const tone = remaining < 15 ? ("crit" as const) : remaining < 40 ? ("warn" as const) : ("ok" as const)
+  const allowed = Number((100 - targetPercent).toFixed(3))
+  const now =
+    s.burn_rate_1h === null
+      ? "No requests in the last hour"
+      : s.burn_rate_1h === 0
+        ? "None failed in the last hour"
+        : `${Number((s.burn_rate_1h * allowed).toFixed(2))}% failed in the last hour`
+  return {
+    remaining,
+    tone,
+    left: s.consumed_percent >= 100 ? "All spent" : `${remaining}% left`,
+    why: `${Number(s.failed_percent.toFixed(2))}% of requests failed, ${allowed}% allowed. ${now}`,
+  }
+}
+
+/** How much history the budgets rest on, or null when the whole window is held. */
+export function budgetHistory(b: ServiceBudgets): string | null {
+  const hours = Math.max(0, ...b.services.map((s) => s.measured_hours))
+  if (hours >= b.window_days * 24 * 0.98) return null
+  const span = hours >= 48 ? `${Math.round(hours / 24)} days` : `${Math.round(hours)} hour${Math.round(hours) === 1 ? "" : "s"}`
+  return `Prometheus holds only ${span} of readings for these ${b.window_days} days, so older failures are not counted.`
+}
+
 export interface MetricsSnapshot {
   latency: number | null
   errors: number | null

@@ -1,11 +1,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+  budgetHistory,
   clusterSignal,
   fmtSpan,
   incidentName,
   incidentService,
   runSubject,
+  serviceBudgetView,
   sourceTag,
   trendLines,
 } from "./console.ts"
@@ -60,4 +62,17 @@ test("the cluster's status says what was heard and when", () => {
   assert.match(say({ heartbeat_source: "alertmanager" }), /^Online, last alert /)
   assert.equal(say({ last_heartbeat: null }), "Offline, Prometheus has not answered")
   assert.equal(say({ last_heartbeat: null, prometheus_url: null }), "No signal yet. Add Prometheus in Settings.")
+})
+
+test("a service's budget is put in words, and no reading is never a full budget", () => {
+  const row = { name: "checkout", failed_percent: 6.5, consumed_percent: 650, burn_rate_1h: 0, measured_hours: 27 }
+  const spent = serviceBudgetView(row, 99)
+  assert.deepEqual([spent.remaining, spent.tone, spent.left], [0, "crit", "All spent"])
+  assert.equal(spent.why, "6.5% of requests failed, 1% allowed. None failed in the last hour")
+  assert.equal(serviceBudgetView({ ...row, failed_percent: 0.1, consumed_percent: 10 }, 99).left, "90% left")
+  assert.match(serviceBudgetView({ ...row, burn_rate_1h: 2 }, 99).why, /2% failed in the last hour$/)
+  const unread = serviceBudgetView({ ...row, failed_percent: null, consumed_percent: null }, 99)
+  assert.deepEqual([unread.remaining, unread.left], [null, "No reading"])
+  assert.match(budgetHistory({ target_percent: 99, window_days: 30, services: [row] }) ?? "", /only 27 hours/)
+  assert.equal(budgetHistory({ target_percent: 99, window_days: 30, services: [{ ...row, measured_hours: 720 }] }), null)
 })
