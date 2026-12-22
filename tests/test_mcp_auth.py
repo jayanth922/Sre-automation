@@ -96,7 +96,7 @@ def test_mcp_client_threads_bearer_header_through_server_config():
     assert '"headers": dict(relay_headers)' in source
     assert "build_relay_headers(context, service_token=service_token)" in source
     executor_source = (_ROOT / "src" / "sre_agent" / "executor.py").read_text()
-    assert '"headers": execution_context.transport_headers()' in executor_source
+    assert 'headers = execution_context.transport_headers()' in executor_source
     assert "require_operator_mcp_endpoint(server_name, endpoint)" in executor_source
     assert "require_operator_mcp_endpoint(name, uri)" in source
     relay_auth_source = (_ROOT / "src" / "sre_agent" / "multitenant" / "relay_auth.py").read_text()

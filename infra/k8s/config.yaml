@@ -46,6 +46,10 @@ data:
   PROMETHEUS_URL: ""
   LOKI_URL: ""
 
+  # --- Checks on URLs saved per cluster (see .env.example) ---
+  SENTINEL_TENANT_URL_DENY_PRIVATE: "false"
+  SENTINEL_TENANT_URL_ALLOWED_HOSTS: ""
+
   # --- Auth / session ---
   ACCESS_TOKEN_EXPIRE_MINUTES: "15"
   REFRESH_TOKEN_EXPIRE_DAYS: "7"

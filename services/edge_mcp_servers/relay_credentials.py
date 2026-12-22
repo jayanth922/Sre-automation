@@ -27,6 +27,8 @@ K8S_API_SERVER_HEADER = b"x-sentinel-relay-k8s-api-server"
 K8S_TOKEN_HEADER = b"x-sentinel-relay-k8s-token"
 NOTION_API_KEY_HEADER = b"x-sentinel-relay-notion-key"
 NOTION_DATABASE_ID_HEADER = b"x-sentinel-relay-notion-database"
+PROMETHEUS_URL_HEADER = b"x-sentinel-relay-prometheus-url"
+LOKI_URL_HEADER = b"x-sentinel-relay-loki-url"
 
 _RELAY_HEADER_NAMES = {
     GITHUB_TOKEN_HEADER: "github_token",
@@ -35,6 +37,8 @@ _RELAY_HEADER_NAMES = {
     K8S_TOKEN_HEADER: "k8s_token",
     NOTION_API_KEY_HEADER: "notion_api_key",
     NOTION_DATABASE_ID_HEADER: "notion_database_id",
+    PROMETHEUS_URL_HEADER: "prometheus_url",
+    LOKI_URL_HEADER: "loki_url",
 }
 
 _relay_credentials: "ContextVar[Dict[str, str]]" = ContextVar(

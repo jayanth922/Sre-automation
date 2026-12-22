@@ -238,8 +238,9 @@ export default function SettingsPage() {
       }
       await api.patch(`/clusters/${id}`, {
         name: endpoints.name || undefined,
-        prometheus_url: endpoints.prometheus_url || undefined,
-        loki_url: endpoints.loki_url || undefined,
+        // Sent blank so they can be cleared, once the saved values have loaded.
+        prometheus_url: cluster ? endpoints.prometheus_url : undefined,
+        loki_url: cluster ? endpoints.loki_url : undefined,
         github_repo: endpoints.github_repo || undefined,
         github_token: endpoints.github_token || undefined,
         k8s_api_server: endpoints.k8s_api_server || undefined,
@@ -536,6 +537,9 @@ export default function SettingsPage() {
               <div>
                 <label className="sx-label" htmlFor="set-llm-url">Base URL (self-hosted / proxy)</label>
                 <input id="set-llm-url" className="sx-input sx-mono" style={{ fontSize: 12 }} placeholder="(default: api.anthropic.com)" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
+                <p style={{ color: "var(--ink2)", fontSize: 11.5, marginTop: 4, lineHeight: 1.5 }}>
+                  Moving to another host needs the API key entered again: the saved key is never sent to a new address.
+                </p>
               </div>
 
               <div style={{ padding: 12, border: "1px solid var(--rule)", borderRadius: 6 }}>

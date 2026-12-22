@@ -149,7 +149,7 @@ skip_covered = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "evals"]
+pythonpath = ["src", "evals", "services/edge_mcp_servers"]
 python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"

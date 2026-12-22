@@ -13,11 +13,13 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from prometheus_api_client import PrometheusConnect
 from pydantic import BaseModel, Field
+from telemetry_target import Target, saved_target
 
 # Configure logging
 logging.basicConfig(
@@ -270,13 +272,37 @@ def _golden_signals_summary(results: Dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+@lru_cache(maxsize=8)
+def _saved_client(target: Target) -> PrometheusConnect:
+    return PrometheusConnect(url=target.url, session=target.session)
+
+
+def _prometheus_get() -> "tuple[Optional[str], Any]":
+    """(base URL, GET function) for this request. Call it before entering a
+    worker thread, which does not see which cluster is asking."""
+    import requests
+
+    target = saved_target("prometheus_url")
+    if target is not None:
+        return target.url, target.session.get
+    return (os.getenv("PROMETHEUS_URL") or "").rstrip("/") or None, requests.get
+
+
 def get_prom_client() -> Optional[PrometheusConnect]:
     """
     Get Prometheus client, attempting to initialize if necessary.
     Implements lazy loading and backoff to handle startup race conditions.
+
+    A cluster that saved its own Prometheus gets a client for that one. This
+    raises when it saved one that may not be called: the deployment's own
+    describes another system, so it is never read instead.
     """
+    target = saved_target("prometheus_url")
+    if target is not None:
+        return _saved_client(target)
+
     global prom_client, last_connection_attempt
-    
+
     if prom_client:
         return prom_client
         
@@ -466,6 +492,23 @@ async def check_prometheus_health() -> str:
     """
     client = get_prom_client()
     url = os.getenv("PROMETHEUS_URL", "NOT_SET")
+    target = saved_target("prometheus_url")
+    if target is not None:
+        url = target.url
+        try:
+            # Not check_prometheus_connection(): it asks for "/", which
+            # Prometheus answers with a redirect to its web page.
+            loop = asyncio.get_event_loop()
+            response = await loop.run_in_executor(
+                None,
+                lambda: target.session.get(
+                    f"{target.url}/api/v1/query", params={"query": "1"}, timeout=10
+                ),
+            )
+            response.raise_for_status()
+        except Exception as e:
+            logger.warning(f"Saved Prometheus is unreachable: {e}")
+            client = None
     
     if client:
         return json.dumps({
@@ -841,18 +884,16 @@ async def get_alert_rule(alert_name: str) -> str:
     runbook's thresholds say when to act or when a fix has worked; they are not
     the alert's, and the alert can fire well below them.
     """
-    prometheus_url = os.getenv("PROMETHEUS_URL")
-    if not prometheus_url:
-        return json.dumps({"alert_name": alert_name, "rules": [], "error": "PROMETHEUS_URL not set"})
-
     try:
-        import requests
+        prometheus_url, http_get = _prometheus_get()
+        if not prometheus_url:
+            return json.dumps({"alert_name": alert_name, "rules": [], "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
             None,
-            lambda: requests.get(
-                f"{prometheus_url.rstrip('/')}/api/v1/rules",
+            lambda: http_get(
+                f"{prometheus_url}/api/v1/rules",
                 params={"type": "alert"},
                 timeout=10,
             ),
@@ -899,18 +940,16 @@ async def validate_promql_syntax(query: str) -> str:
     {"valid": true} on success, or {"valid": false, "error": "..."} with
     Prometheus's own parse error otherwise.
     """
-    prometheus_url = os.getenv("PROMETHEUS_URL")
-    if not prometheus_url:
-        return json.dumps({"valid": False, "error": "PROMETHEUS_URL not set"})
-
     try:
-        import requests
+        prometheus_url, http_get = _prometheus_get()
+        if not prometheus_url:
+            return json.dumps({"valid": False, "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
             None,
-            lambda: requests.get(
-                f"{prometheus_url.rstrip('/')}/api/v1/format_query",
+            lambda: http_get(
+                f"{prometheus_url}/api/v1/format_query",
                 params={"query": query},
                 timeout=10,
             ),

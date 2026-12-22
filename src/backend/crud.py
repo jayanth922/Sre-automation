@@ -267,6 +267,26 @@ async def create_cluster(
     return db_cluster, cluster_token
 
 
+def _require_key_for_new_model_host(cluster: models.Cluster, data: dict) -> None:
+    """Refuse to point a saved model key at a different host.
+
+    The key is write-only: nobody can read it back. Changing only the base URL
+    would hand it to whatever host the new URL names.
+    """
+    from sre_agent.anthropic_models import ANTHROPIC_API_BASE
+    from sre_agent.cluster_context import UnauthorizedLLMConfigError
+    from sre_agent.tenant_url import url_origin
+
+    new_url = (data.get("llm_base_url") or "").strip()
+    if not new_url or not cluster.llm_api_key or data.get("llm_api_key"):
+        return
+    if url_origin(new_url) != url_origin(cluster.llm_base_url or ANTHROPIC_API_BASE):
+        raise UnauthorizedLLMConfigError(
+            "Enter the API key again to change the LLM base URL: the saved key is "
+            "not sent to a new address. Nothing was saved."
+        )
+
+
 async def update_cluster(
     db: AsyncSession,
     cluster_id: uuid.UUID,
@@ -279,6 +299,7 @@ async def update_cluster(
     if not cluster or cluster.org_id != org_id:
         return None
     data = update.model_dump(exclude_unset=True)
+    _require_key_for_new_model_host(cluster, data)
     credential_fields = {
         "k8s_token",
         "github_token",

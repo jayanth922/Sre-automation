@@ -915,12 +915,19 @@ async def build_mcp_tool_caller(
 
     from langchain_mcp_adapters.client import MultiServerMCPClient  # lazy
 
+    from .multitenant.relay_auth import telemetry_headers
+
+    headers = execution_context.transport_headers()
+    if server_name == "metrics":
+        # The reading before a write and the proof of recovery after it must
+        # come from the Prometheus the investigation read.
+        headers.update(telemetry_headers(execution_context))
     client = MultiServerMCPClient(
         {
             server_name: {
                 "url": endpoint,
                 "transport": "sse",
-                "headers": execution_context.transport_headers(),
+                "headers": headers,
             }
         }
     )

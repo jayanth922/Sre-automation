@@ -95,6 +95,10 @@ spec:
             - { name: HTTP_PORT, value: "3000" }
             - name: PROMETHEUS_URL
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: PROMETHEUS_URL } }
+            - name: SENTINEL_TENANT_URL_DENY_PRIVATE
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
+            - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_ALLOWED_HOSTS } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -128,6 +132,10 @@ spec:
             - { name: HTTP_PORT, value: "3000" }
             - name: LOKI_URL
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: LOKI_URL } }
+            - name: SENTINEL_TENANT_URL_DENY_PRIVATE
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
+            - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_ALLOWED_HOSTS } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5

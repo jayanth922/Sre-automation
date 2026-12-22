@@ -18,6 +18,7 @@ from backend import crud, database, models
 from sre_agent import metrics_profile as mp
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.multitenant.slack_oauth import resolve_slack_bot_token
+from sre_agent.tenant_http import tenant_client
 
 router = APIRouter(
     prefix="/clusters",
@@ -204,6 +205,7 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
     from sre_agent.anthropic_models import ANTHROPIC_API_BASE, ANTHROPIC_VERSION
     from sre_agent.cluster_context import (
         UnauthorizedLLMConfigError,
+        model_endpoint,
         resolve_authorized_llm,
     )
     from sre_agent.provider_config import (
@@ -231,7 +233,7 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
         resolution = model_catalog.resolve(model)
         model = resolution.model_id.rsplit("/", 1)[-1]
         replaced = resolution.replaced.rsplit("/", 1)[-1] if resolution.replaced else None
-    base = (llm.get("base_url") or ANTHROPIC_API_BASE).rstrip("/")
+    base = model_endpoint(llm.get("base_url"), saved_key) or ANTHROPIC_API_BASE
     url = f"{base}/v1/models/{quote(model, safe='')}" if model else f"{base}/v1/models"
     try:
         r = await client.get(
@@ -322,7 +324,7 @@ async def fetch_service_health(cluster: models.Cluster) -> List[Dict[str, Any]]:
         return []
     label = cfg["service_label"]
 
-    async with httpx.AsyncClient(timeout=6.0) as client:
+    async with tenant_client(6.0) as client:
         rps = await _query_by_label(client, base, mp.q_service_rps(cfg), label)
         total = await _query_by_label(client, base, mp.q_service_total(cfg), label)
         five = await _query_by_label(client, base, mp.q_service_errors(cfg), label)
@@ -488,12 +490,17 @@ async def get_cluster_connections(
         )
         return _row("Alerts (Alertmanager)", True, True if ok and source == "alertmanager" else None, detail)
 
-    async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client:
+    # Two clients: the cluster's own URLs get the guarded one. Following a
+    # redirect from one of those would carry the model key to another host.
+    async with (
+        httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client,
+        tenant_client(4.0) as own,
+    ):
         prom_r, loki_r, k8s_r, llm_r, gh_r, notion_r, slack_r = await asyncio.gather(
-            check_prometheus(client),
-            check_loki(client),
+            check_prometheus(own),
+            check_loki(own),
             _check_kubernetes_writes(cluster),
-            _check_llm(cluster, client),
+            _check_llm(cluster, own),
             check_github(client),
             check_notion(client),
             check_slack(client),
@@ -524,7 +531,7 @@ async def get_cluster_metrics(
             status_code=503,
             detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
         )
-    async with httpx.AsyncClient(timeout=6.0) as client:
+    async with tenant_client(6.0) as client:
         errors = await _query_scalar(client, base, mp.q_error_rate(cfg))
         latency = await _query_scalar(client, base, mp.q_latency_p95(cfg))
         cpu = await _query_scalar(client, base, mp.q_cpu(cfg))
@@ -582,7 +589,7 @@ async def cluster_nl_query(
         result["error"] = f"This cluster's metrics profile is malformed: {exc}"
         return result
 
-    async with httpx.AsyncClient(timeout=6.0) as client:
+    async with tenant_client(6.0) as client:
         services = sorted(
             await _query_by_label(client, base, mp.q_service_rps(cfg), cfg["service_label"])
         )

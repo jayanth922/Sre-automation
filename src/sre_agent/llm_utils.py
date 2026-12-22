@@ -88,6 +88,11 @@ def _create_anthropic_llm(config: Dict[str, Any]):
             "(pip install langchain-anthropic) to use LLM_PROVIDER=anthropic."
         )
 
+    # A cluster's own endpoint gets the cluster's own key, never this server's:
+    # model_endpoint refuses the pair when the caller supplied no key.
+    from .cluster_context import model_endpoint
+
+    base_url = model_endpoint(config.get("base_url"), config.get("api_key"))
     api_key = config.get("api_key") or os.getenv("ANTHROPIC_API_KEY", "")
     if not api_key:
         raise LLMAuthenticationError(
@@ -105,17 +110,25 @@ def _create_anthropic_llm(config: Dict[str, Any]):
     from . import model_catalog
 
     model_id = model_catalog.resolve(config["model_id"]).model_id
-    sampling: Dict[str, Any] = {}
+    optional: Dict[str, Any] = {}
     temperature = config.get("temperature")
     if temperature is not None and model_catalog.accepts_sampling_params(model_id):
-        sampling["temperature"] = temperature
-    return ChatAnthropic(
+        optional["temperature"] = temperature
+    if base_url:
+        optional["base_url"] = base_url
+    llm = ChatAnthropic(
         model=model_id,
         api_key=api_key,
         max_tokens=config.get("max_tokens", 4096),
         max_retries=llm_max_retries(),
-        **sampling,
+        **optional,
     )
+    if not base_url:
+        return llm
+
+    from .tenant_http import guard_anthropic
+
+    return guard_anthropic(llm)
 
 
 def _is_auth_error(error: Exception) -> bool:

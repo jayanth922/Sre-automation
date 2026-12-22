@@ -98,8 +98,8 @@ mcp:
       - { name: mcp-k8s, image: mcp-k8s, serviceAccount: observer }
       - { name: mcp-executor, image: mcp-executor, serviceAccount: actuator,
           configEnv: [ EXECUTOR_ALLOWED_NAMESPACES, EXECUTOR_MIN_REPLICAS ] }
-      - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ PROMETHEUS_URL ] }
-      - { name: mcp-loki, image: mcp-loki, configEnv: [ LOKI_URL ] }
+      - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ PROMETHEUS_URL, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-loki, image: mcp-loki, configEnv: [ LOKI_URL, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
       - { name: mcp-github, image: mcp-github, secretEnv: [ GITHUB_TOKEN ] }
       - { name: mcp-github-exec, image: mcp-github-exec, configEnv: [ GITHUB_REPO ], secretEnv: [ GITHUB_TOKEN ] }
       - { name: mcp-runbooks, image: mcp-runbooks, secretEnv: [ NOTION_API_KEY, NOTION_DATABASE_ID ] }
@@ -110,6 +110,13 @@ mcp:
 observability:
   prometheusUrl: ""
   lokiUrl: ""
+
+# ── URLs saved by cluster admins ─────────────────────────────────────────────
+# Sentinel never calls its own machine or a cloud metadata address. Private
+# addresses are allowed; refuse them when tenants do not trust each other.
+tenantUrls:
+  denyPrivate: false
+  allowedHosts: ""   # comma-separated hosts exempt from these checks
 
 # ── Slack war-room (optional) ────────────────────────────────────────────────
 slack:

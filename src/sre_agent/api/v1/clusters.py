@@ -10,6 +10,7 @@ from backend import schemas, crud, models, database
 from sre_agent.api.v1.auth_deps import get_current_user_and_org, require_admin
 from sre_agent.api.v1.ownership import get_owned_cluster
 from sre_agent.cluster_context import UnauthorizedLLMConfigError
+from sre_agent.tenant_url import UnsafeTenantURLError, check_tenant_url
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,29 @@ def _require_notion_shapes(
         )
 
 
+def _require_callable_urls(
+    body: Union[schemas.ClusterCreate, schemas.ClusterUpdate],
+) -> None:
+    """Refuse URLs Sentinel would refuse to call (see ``tenant_url``).
+
+    A name is not looked up here: what it resolves to is checked when it is
+    called. Blank passes, because that is how a setting is cleared.
+    """
+    for value, label, login_allowed in (
+        (body.prometheus_url, "Prometheus URL", True),
+        (body.loki_url, "Loki URL", True),
+        (body.llm_base_url, "LLM base URL", False),
+    ):
+        if not (value or "").strip():
+            continue
+        try:
+            check_tenant_url(value, label, login_allowed=login_allowed)
+        except UnsafeTenantURLError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"{exc} Nothing was saved."
+            ) from exc
+
+
 @router.post("", response_model=dict)
 async def create_cluster(
     cluster: schemas.ClusterCreate,
@@ -54,6 +78,7 @@ async def create_cluster(
 ):
     """Create a new cluster and return the connection token."""
     _require_notion_shapes(cluster)
+    _require_callable_urls(cluster)
     try:
         new_cluster, token = await crud.create_cluster(db, cluster, org_id=user.org_id)
     except UnauthorizedLLMConfigError as exc:
@@ -83,6 +108,7 @@ async def update_cluster_endpoint(
     """Update a cluster's endpoints and observability config. Admin only."""
     await require_admin(user)
     _require_notion_shapes(update)
+    _require_callable_urls(update)
     try:
         cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
     except UnauthorizedLLMConfigError as exc:

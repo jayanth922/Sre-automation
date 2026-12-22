@@ -31,6 +31,7 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 from . import metrics_profile as mp
+from .tenant_http import tenant_client
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +158,7 @@ async def measure_severity_signals(
             measured[name] = value
             sources[name] = source
 
-    async with httpx.AsyncClient(timeout=QUERY_TIMEOUT_SECONDS) as client:
+    async with tenant_client(QUERY_TIMEOUT_SECONDS) as client:
         q_total = mp.q_sev_requests(profile, service, SEVERITY_WINDOW)
         q_errors = mp.q_sev_errors(profile, service, SEVERITY_WINDOW)
         q_total_prev = mp.q_sev_requests(

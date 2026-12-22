@@ -44,6 +44,10 @@ data:
   PROMETHEUS_URL: {{ .Values.observability.prometheusUrl | quote }}
   LOKI_URL: {{ .Values.observability.lokiUrl | quote }}
 
+  # Checks on the Prometheus, Loki and LLM URLs saved per cluster
+  SENTINEL_TENANT_URL_DENY_PRIVATE: {{ .Values.tenantUrls.denyPrivate | quote }}
+  SENTINEL_TENANT_URL_ALLOWED_HOSTS: {{ .Values.tenantUrls.allowedHosts | quote }}
+
   # Auth / session
   ACCESS_TOKEN_EXPIRE_MINUTES: {{ .Values.auth.accessTokenMinutes | quote }}
   REFRESH_TOKEN_EXPIRE_DAYS: {{ .Values.auth.refreshTokenDays | quote }}

@@ -6,6 +6,9 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from .cluster_context import UnauthorizedLLMConfigError, model_endpoint
+from .tenant_http import tenant_client
+
 ANTHROPIC_API_BASE = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -31,14 +34,17 @@ async def fetch_anthropic_models(
     if not api_key or not api_key.strip():
         raise AnthropicModelsError("An Anthropic API key is required", status_code=400)
 
-    base = (base_url or ANTHROPIC_API_BASE).rstrip("/")
+    try:
+        base = model_endpoint(base_url, api_key) or ANTHROPIC_API_BASE
+    except UnauthorizedLLMConfigError as exc:
+        raise AnthropicModelsError(str(exc), status_code=400) from exc
     headers = {
         "x-api-key": api_key.strip(),
         "anthropic-version": ANTHROPIC_VERSION,
     }
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with tenant_client(10.0) as client:
             response = await client.get(f"{base}/v1/models", headers=headers)
     except httpx.HTTPError as exc:
         raise AnthropicModelsError(

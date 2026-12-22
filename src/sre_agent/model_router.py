@@ -101,6 +101,22 @@ def reset_anchor_model(token) -> None:
     _current_anchor_model.reset(token)
 
 
+# The cluster's own model endpoint, bound with its key. Without it a cluster
+# that saved a gateway or self-hosted URL still called api.anthropic.com.
+_current_base_url: ContextVar[Optional[str]] = ContextVar(
+    "_current_base_url", default=None
+)
+
+
+def bind_base_url(base_url: Optional[str]):
+    """Bind the current task's model endpoint; returns a token for reset_base_url()."""
+    return _current_base_url.set(base_url)
+
+
+def reset_base_url(token) -> None:
+    _current_base_url.reset(token)
+
+
 # ── Task types (the "what am I about to do?" dimension) ─────────────────────────
 class TaskType(str, Enum):
     """The kind of work a given LLM call performs in the OODA loop."""
@@ -496,6 +512,15 @@ def route_llm(
         raise ModelRouterBlocked(decision.block_reason)
     logger.info(f"ModelRouter: {decision.reason}")
 
+    # Settled once, before either transport: a key and the endpoint it goes to
+    # belong together, and a refusal must not fall through to the other path.
+    from .cluster_context import model_endpoint
+
+    api_key = kwargs.get("api_key") or _current_api_key.get()
+    base_url = model_endpoint(
+        kwargs.get("base_url") or _current_base_url.get(), api_key
+    )
+
     def account(llm):
         from .model_accounting import instrument_llm
 
@@ -535,7 +560,8 @@ def route_llm(
                         model,
                         temperature=decision.temperature,
                         max_tokens=max_tokens,
-                        api_key=kwargs.get("api_key") or _current_api_key.get(),
+                        api_key=api_key,
+                        base_url=base_url,
                     )
                 )
             except Exception as e:
@@ -550,6 +576,9 @@ def route_llm(
     llm_kwargs.setdefault("temperature", decision.temperature)
     if decision.model_id:
         llm_kwargs["model_id"] = decision.model_id
+    if api_key:
+        llm_kwargs["api_key"] = api_key
+    llm_kwargs["base_url"] = base_url
 
     if use_fallback:
         return account(

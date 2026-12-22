@@ -4,13 +4,13 @@ import uuid
 import logging
 from typing import List, Optional
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import schemas, crud, models, database
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.api.v1.ownership import get_owned_cluster, get_owned_slo
+from sre_agent.tenant_http import tenant_client
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ async def _query_current_value(prometheus_url: str, promql: str) -> Optional[flo
     or unreachable Prometheus degrades to the last persisted value instead
     of breaking the status endpoint."""
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with tenant_client(6.0) as client:
             resp = await client.get(f"{prometheus_url}/api/v1/query", params={"query": promql})
             data = resp.json()
             if data.get("status") == "success" and data["data"]["result"]:

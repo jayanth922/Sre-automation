@@ -16,6 +16,7 @@ from typing import Optional
 
 import requests
 from mcp.server.fastmcp import FastMCP
+from telemetry_target import saved_target
 
 # Configure logging
 logging.basicConfig(
@@ -29,6 +30,23 @@ LOKI_URL = os.getenv("LOKI_URL", "http://localhost:3100")
 LOKI_QUERY_ENDPOINT = f"{LOKI_URL}/loki/api/v1/query_range"
 LOKI_LABELS_ENDPOINT = f"{LOKI_URL}/loki/api/v1/labels"
 LOKI_LABEL_VALUES_ENDPOINT = LOKI_URL + "/loki/api/v1/label/{name}/values"
+
+
+
+def _loki_get(endpoint: str, *, params: dict, timeout: int) -> requests.Response:
+    """GET one of the endpoints above, on the Loki this request's cluster saved.
+
+    The endpoints name the deployment's Loki, which answers only for a cluster
+    that saved none. A saved one that cannot be used raises: logs from another
+    system are worse than no logs.
+    """
+    target = saved_target("loki_url")
+    if target is None:
+        return requests.get(endpoint, params=params, timeout=timeout)
+    return target.session.get(
+        target.url + endpoint[len(LOKI_URL):], params=params, timeout=timeout
+    )
+
 
 # Initialize FastMCP server
 port = int(os.getenv("HTTP_PORT", "3000"))
@@ -262,7 +280,7 @@ def _get_json(url: str, params: dict) -> Optional[dict]:
     """Best-effort GET. Returns None on any transport or decode failure so the
     caller reports "could not tell" rather than inventing a verdict."""
     try:
-        response = requests.get(url, params=params, timeout=10)
+        response = _loki_get(url, params=params, timeout=10)
         response.raise_for_status()
         return response.json()
     except (requests.exceptions.RequestException, ValueError):
@@ -530,7 +548,7 @@ def _fetch_logs(
     )  # Default: last 1 hour
 
     bounded_limit = min(max(limit, 1), 1000)
-    response = requests.get(
+    response = _loki_get(
         LOKI_QUERY_ENDPOINT,
         params={
             "query": logql,

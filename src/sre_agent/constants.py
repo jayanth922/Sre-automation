@@ -276,6 +276,7 @@ class SREConstants:
                 "api_key": kwargs.get("api_key", os.getenv("ANTHROPIC_API_KEY", "")),
                 "max_tokens": kwargs.get("max_tokens", cls.model.default_max_tokens),
                 "temperature": kwargs.get("temperature", cls.model.default_temperature),
+                "base_url": kwargs.get("base_url"),
             }
 
         raise ValueError(
