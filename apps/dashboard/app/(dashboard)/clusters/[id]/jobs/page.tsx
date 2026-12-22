@@ -131,6 +131,18 @@ export default function JobsPage() {
   const [against, setAgainst] = useState("")
   const [comparison, setComparison] = useState<Comparison | null>(null)
   const [comparing, setComparing] = useState(false)
+  // `?job=<id>` (the incident page's run strip) opens that job, with its
+  // manifest and compare control. Read once on mount, from the URL.
+  const [linked, setLinked] = useState<string | null>(null)
+  const detailRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const jobId = new URLSearchParams(window.location.search).get("job")
+    if (jobId) {
+      setLinked(jobId)
+      setSelected(jobId)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     try {
@@ -170,6 +182,17 @@ export default function JobsPage() {
   const freshness = useFreshness(updatedAt)
   const job = jobs.find((j) => j.id === selected) ?? null
   const others = jobs.filter((j) => j.run_manifest && j.id !== selected)
+  const linkedMissing = !loading && !err && linked !== null && !jobs.some((j) => j.id === linked)
+
+  // The detail sits under the whole table; a deep link scrolls to it once.
+  const linkedFound = linked !== null && job?.id === linked
+  const scrolled = useRef(false)
+  useEffect(() => {
+    if (linkedFound && !scrolled.current) {
+      scrolled.current = true
+      detailRef.current?.scrollIntoView({ block: "start" })
+    }
+  }, [linkedFound])
 
   const select = (jobId: string) => {
     setSelected(jobId === selected ? null : jobId)
@@ -286,8 +309,14 @@ export default function JobsPage() {
             </tbody>
           </table>
 
+          {linkedMissing && (
+            <ErrorNote>
+              The linked job {short(linked as string)} is not in this cluster&apos;s job list.
+            </ErrorNote>
+          )}
+
           {job && (
-            <div className="sx-remedy">
+            <div className="sx-remedy" ref={detailRef}>
               <div className="h">
                 ◆ {words(job.job_type)} · {short(job.id)}
               </div>
