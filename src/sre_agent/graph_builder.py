@@ -184,10 +184,12 @@ async def _prepare_approval_node(
         incident_is_resolved,
     )
     from .checkpointer import durable_checkpointer_configured, thread_id_from_state
+    from .write_target import saved_target_policy
 
     act_report = build_act_report(
         state,
         environment=str(getattr(execution_context, "environment", "production")),
+        evaluate_fn=saved_target_policy(execution_context),
     )
     report_payload = act_report.to_dict()
     from .trace_evidence import record_span_from_state
@@ -682,10 +684,12 @@ async def _act_gate_node(
     try:
         from .act_phase import build_act_report
         from .approval_flow import compute_action_hash
+        from .write_target import saved_target_policy
 
         report = build_act_report(
             state,
             environment=str(getattr(execution_context, "environment", "production")),
+            evaluate_fn=saved_target_policy(execution_context),
         )
         report_payload = report.to_dict()
         incident_id = state.get("incident_id") or (state.get("metadata", {}) or {}).get("incident_id")

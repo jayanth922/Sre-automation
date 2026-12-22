@@ -79,7 +79,7 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3842 passed, 10 skipped (no Postgres), 3 xfailed. For the
+- Full suite: 3860 passed, 10 skipped (no Postgres), 3 xfailed. For the
   Postgres tests, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
@@ -90,8 +90,10 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Known blockers or risks
 - **Saved but still ignored** (fix needs protected files; owner to decide):
-  `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools; Kubernetes
-  and GitHub credentials for writes, which use the deployment's target.
+  `llm_base_url`; `prometheus_url`/`loki_url` in the agent's tools.
+- Writes use the deployment's target; a different saved one is refused
+  (`write_target.py`). Before the paid run, check the Meridian cluster's saved
+  API server and repo; if set, set `EXECUTOR_K8S_API_SERVER`/`GITHUB_REPO`.
 - **One paid run, at the end** (owner, 2026-12-21; DECISIONS.md): none
   before; price it and get approval. ≈$53.81 spent.
 - Refresh model prices by 2027-01-17.

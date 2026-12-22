@@ -2974,5 +2974,26 @@ Notion also `runbook_generator`. Emergency lock: the mutation gateway.
 `llm_base_url` (strict xfail). `prometheus_url` and `loki_url` in the agent's
 own metrics and logs tools, which use the deployment's URLs (strict xfails).
 `k8s_api_server`/`k8s_token` and `github_repo`/`github_token` for writes: the
-executors use the deployment's credentials, so reads and writes can name
-different targets. Slack questions use the deployment's model and key.
+executors use the deployment's credentials (a mismatch is refused; see the next
+entry). Slack questions use the deployment's model and key.
+
+## A write to a target other than the cluster's saved one is refused (2026-12-21)
+
+**Decision.** `write_target.py` compares the cluster's saved `k8s_api_server`
+and `github_repo` with what the deployment writes to (`EXECUTOR_K8S_API_SERVER`
+and `GITHUB_REPO` in the platform environment). A mismatch, or a saved target
+the deployment has not named, blocks the action in the plan and again in the
+mutation gateway (`target_mismatch`). The code-fix workflow checks before the
+patch writer runs and before a PR is raised. Nothing saved: nothing changes.
+
+**Reason.** Reads follow the saved credentials and writes follow the
+deployment's, so Sentinel could investigate one cluster and change another. The
+executors are release-protected; the owner chose a refusal over changing them.
+
+**Consequences.** An operator whose clusters save these must set both
+variables to what the executor's kubeconfig and github-exec really use: the
+check trusts them. Names are compared, not resolved, so two addresses for one
+API server count as different. One deployment still writes to one target.
+
+**Rejected alternative.** Relaying the saved credentials to the executors: it
+is the full fix, but needs protected files and the release evaluation gate.

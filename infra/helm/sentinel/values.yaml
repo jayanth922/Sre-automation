@@ -101,7 +101,7 @@ mcp:
       - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ PROMETHEUS_URL ] }
       - { name: mcp-loki, image: mcp-loki, configEnv: [ LOKI_URL ] }
       - { name: mcp-github, image: mcp-github, secretEnv: [ GITHUB_TOKEN ] }
-      - { name: mcp-github-exec, image: mcp-github-exec, secretEnv: [ GITHUB_TOKEN ] }
+      - { name: mcp-github-exec, image: mcp-github-exec, configEnv: [ GITHUB_REPO ], secretEnv: [ GITHUB_TOKEN ] }
       - { name: mcp-runbooks, image: mcp-runbooks, secretEnv: [ NOTION_API_KEY, NOTION_DATABASE_ID ] }
       - { name: mcp-sandbox, image: mcp-sandbox, serviceAccount: sandbox,
           configEnv: [ SANDBOX_NAMESPACE, SANDBOX_ALLOWED_IMAGES, SANDBOX_MAX_ACTIVE_DEADLINE_SECONDS ] }
@@ -147,6 +147,10 @@ features:
   # radius. Empty means the executor refuses every action (safe default).
   # Set per-client via overlay / --set (see examples/).
   executorAllowedNamespaces: ""
+  # The Kubernetes API server and repository this deployment writes to. A
+  # cluster that saves its own is refused writes unless they match.
+  executorK8sApiServer: ""
+  githubRepo: ""
   executorMinReplicas: "1"
   # Durability on by default (enables human-approval resume + interrupted-run
   # continuation). PostgreSQL survives API restarts and uses the same database
