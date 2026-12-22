@@ -18,19 +18,19 @@ import {
   elapsed,
 } from "@/lib/console"
 import {
-  type ActReport,
   type AgentMetrics,
   type GraphStatusLite,
   type JobLite,
   type LiveResult,
+  isMissing,
   reportSource,
+  timelineReports,
 } from "@/lib/why"
 
 type LiveResultItem = LiveResult
 
 interface GraphStatus extends GraphStatusLite {
   status: string
-  next?: unknown
   approval?: {
     approval_request_id: string
     action_hash: string
@@ -403,37 +403,28 @@ export default function IncidentConsolePage() {
   // disappear merely because `/status` cannot inspect the interrupt.
   const awaitingApproval = status?.status === "WAITING_APPROVAL" || inc.status === "awaiting_approval"
 
-  // Concrete remediation actions: prefer the live graph-state act_report
-  // (current_state.values, updated the moment the Act node runs) over the
-  // transcript-derived one, which only updates once a matching trace_step
-  // event has been persisted and fetched.
-  const transcriptActReport = (() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const p = events[i].payload as Record<string, unknown> | null
-      if (p && p.act_report) return p.act_report as ActReport
-    }
-    return null
-  })()
-  const liveActReport = status?.values?.act_report
-  const liveResults: LiveResultItem[] = liveActReport?.live_results ?? []
-  const normalizedTranscript: LiveResultItem[] = (transcriptActReport?.executed ?? []).map((a) => ({
+  // One act report for the whole page, chosen and labelled by reportSource:
+  // the act step's timeline record, else graph state's copy (kept under
+  // `values.metadata`), else the approval request's plan. Reading
+  // `values.act_report`, which no writer sets, left the live copy unused.
+  const whySource = reportSource(status, statusErr, timelineReports(events))
+  const actReport = isMissing(whySource) ? null : whySource.value.report
+  const liveResults: LiveResultItem[] = actReport?.live_results ?? []
+  const normalizedTranscript: LiveResultItem[] = (actReport?.executed ?? []).map((a) => ({
     action_type: a.action_type,
     target: a.target,
     command: a.command,
     status: a.decision === "autonomous" ? "EXECUTED" : a.decision ? "MANUAL_REQUIRED" : undefined,
     detail: a.rollback_command ? `rollback: ${a.rollback_command}` : undefined,
   }))
-  // Live graph-state results win whenever present — they're the freshest
-  // signal (updated the instant the Act node runs), independent of the
-  // transcript event stream.
+  // What the act step ran wins over the plan's dry-run preview.
   const actions: LiveResultItem[] = liveResults.length > 0 ? liveResults : normalizedTranscript
-  const aggregateDecision = liveActReport?.aggregate_decision ?? transcriptActReport?.aggregate_decision
+  const aggregateDecision = actReport?.aggregate_decision
   // The act report's own summary says how many actions were dry-run first; only
   // autonomous actions are, so the page must not claim it for every decision.
-  const actSummary = liveActReport?.summary ?? transcriptActReport?.summary
-  const verification = liveActReport?.verification
+  const actSummary = actReport?.summary
+  const verification = actReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
-  const whySource = reportSource(status, statusErr, transcriptActReport)
 
   return (
     <ConsolePage

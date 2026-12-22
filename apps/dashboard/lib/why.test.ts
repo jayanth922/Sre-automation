@@ -1,7 +1,7 @@
 // Run: `npm test` (node --test; Node 24 strips the types itself).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import type { ActReport, AgentMetrics, Field, JobLite } from "./why.ts"
+import type { ActReport, AgentMetrics, Field, JobLite, TimelineReports } from "./why.ts"
 import {
   actionWhys,
   completenessWhy,
@@ -11,6 +11,7 @@ import {
   planWhy,
   probeWhy,
   reportSource,
+  timelineReports,
 } from "./why.ts"
 
 function value<T>(f: Field<T>): T {
@@ -29,32 +30,86 @@ const HASH_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 // ---------------------------------------------------------------- source
 
-test("live graph state wins over the timeline copy and brings the binding metadata", () => {
-  const live: ActReport = { aggregate_decision: "autonomous" }
-  const src = value(
-    reportSource(
-      { status: "RUNNING", values: { act_report: live, metadata: { write_preconditions: [] } } },
-      null,
-      { aggregate_decision: "blocked" },
-    ),
-  )
-  assert.equal(src.report, live)
-  assert.match(src.source, /live graph state/)
-  assert.deepEqual(src.metadata, { write_preconditions: [] })
+const NO_TIMELINE: TimelineReports = { act: null, approval: null }
+
+test("the timeline gives the latest act and approval reports, by event type only", () => {
+  const plan: ActReport = { summary: "plan" }
+  const ran: ActReport = { summary: "ran" }
+  const got = timelineReports([
+    { event_type: "approval", payload: { act_report: { summary: "older plan" } } },
+    { event_type: "approval", payload: { act_report: plan, source: "approval_prepare" } },
+    { event_type: "act", payload: { act_report: ran, source: "act_phase" } },
+    { event_type: "trace_step", payload: { act_report: { summary: "not an act event" } } },
+    { event_type: "act", payload: null },
+  ])
+  assert.equal(got.act, ran)
+  assert.equal(got.approval, plan)
+  assert.deepEqual(timelineReports([]), NO_TIMELINE)
 })
 
-test("with graph state gone, the timeline's act event is explained instead", () => {
-  const timeline: ActReport = { aggregate_decision: "requires_approval" }
-  const src = value(reportSource({ status: "NOT_STARTED", error: "no checkpoint" }, null, timeline))
-  assert.equal(src.report, timeline)
-  assert.match(src.source, /timeline/)
+test("an act event followed by a newer plan is a past run's, not this one's", () => {
+  const plan: ActReport = { summary: "second run's plan" }
+  const got = timelineReports([
+    { event_type: "approval", payload: { act_report: { summary: "first run's plan" } } },
+    { event_type: "act", payload: { act_report: { summary: "first run" } } },
+    { event_type: "approval", payload: { act_report: plan } },
+  ])
+  assert.deepEqual(got, { act: null, approval: plan })
+})
+
+test("the act step's record wins and takes its bindings from live graph state", () => {
+  const ran: ActReport = { aggregate_decision: "autonomous", live_results: [] }
+  const live: ActReport = { aggregate_decision: "requires_approval" }
+  const meta = { act_report: live, write_preconditions: [] }
+  const src = value(reportSource({ status: "RUNNING", next: [], values: { metadata: meta } }, null, { act: ran, approval: null }))
+  assert.equal(src.report, ran)
+  assert.equal(src.stage, "act")
+  assert.match(src.source, /act step's record.*bindings from live graph state/)
+  assert.equal(src.metadata, meta)
+})
+
+test("graph state's report is read from values.metadata.act_report, where every writer keeps it", () => {
+  // No writer sets a top-level `values.act_report`; reading it made every
+  // incident fall back to the timeline (43 of 43 on the Codespace).
+  const live: ActReport = { aggregate_decision: "requires_approval" }
+  const meta = { act_report: live, write_preconditions: [] }
+  const waiting = value(reportSource({ status: "WAITING_APPROVAL", values: { metadata: meta } }, null, NO_TIMELINE))
+  assert.equal(waiting.report, live)
+  assert.equal(waiting.metadata, meta)
+  const topLevelOnly = { status: "RUNNING", values: { act_report: live } }
+  assert.match(missing(reportSource(topLevelOnly, null, NO_TIMELINE)), /not reached the act step/)
+})
+
+test("graph state's copy says whether anything in it ran", () => {
+  const live: ActReport = { aggregate_decision: "requires_approval" }
+  const at = (status: string, next: string[]) =>
+    value(reportSource({ status, next, values: { metadata: { act_report: live } } }, null, NO_TIMELINE))
+  const paused = at("WAITING_APPROVAL", ["approval_gate"])
+  assert.equal(paused.stage, "proposal")
+  assert.match(paused.source, /awaiting approval; nothing in it has run/)
+  const acting = at("RUNNING", ["act_gate"])
+  assert.equal(acting.stage, "proposal")
+  assert.match(acting.source, /act step is running/)
+  // act_gate replaces the copy when it finishes, or leaves the plan if it
+  // fails; with no act event the page cannot tell which.
+  const finished = at("RUNNING", [])
+  assert.equal(finished.stage, "unconfirmed")
+  assert.match(finished.source, /may be the plan as proposed rather than what ran/)
+})
+
+test("with graph state gone, the approval request's plan is explained as a plan", () => {
+  const plan: ActReport = { aggregate_decision: "requires_approval" }
+  const src = value(reportSource({ status: "NOT_STARTED", error: "no checkpoint" }, null, { act: null, approval: plan }))
+  assert.equal(src.report, plan)
+  assert.equal(src.stage, "proposal")
+  assert.match(src.source, /approval request.*nothing in it has run/)
   assert.equal(src.metadata, null)
 })
 
 test("no act report anywhere says which source failed and how", () => {
-  assert.match(missing(reportSource(null, "Not authenticated", null)), /\/status failed: Not authenticated/)
-  assert.match(missing(reportSource({ status: "NOT_STARTED", error: "boom" }, null, null)), /no graph state.*boom/)
-  assert.match(missing(reportSource({ status: "RUNNING", values: {} }, null, null)), /not reached the act step, or stopped before it/)
+  assert.match(missing(reportSource(null, "Not authenticated", NO_TIMELINE)), /\/status failed: Not authenticated/)
+  assert.match(missing(reportSource({ status: "NOT_STARTED", error: "boom" }, null, NO_TIMELINE)), /no graph state.*boom/)
+  assert.match(missing(reportSource({ status: "RUNNING", values: {} }, null, NO_TIMELINE)), /not reached the act step, or stopped before it/)
 })
 
 // ---------------------------------------------------------------- actions
@@ -229,11 +284,18 @@ test("the probe shows after and threshold, and says the before reading was not k
       },
     }),
   )
-  assert.match(missing(probe.before), /keeps only the probe's last reading/)
+  assert.match(missing(probe.before), /written before the reading was kept/)
   assert.equal(value(probe.after), "0.0123")
   assert.equal(value(probe.threshold), "0.05")
   assert.equal(probe.improvement, "87.5%")
   assert.equal(probe.promql, "sum(rate(...))")
+})
+
+test("a before reading the probe never took says so, unlike one an older report left out", () => {
+  // verify_live's error-rate fallback reads nothing before the write and
+  // reports original_value: null (act_phase.py).
+  const probe = value(probeWhy({ verification: { status: "RESOLVED", original_value: null, current_value: 0.01, signal: "error_rate" } }))
+  assert.match(missing(probe.before), /Not taken: this signal is read only after the write/)
 })
 
 test("an alert probe glosses its readings and shows a before reading when one is recorded", () => {
@@ -269,6 +331,16 @@ test("without an act report, or a live run, the probe claims nothing about write
     assert.doesNotMatch(why, /nothing was written/)
   }
   assert.match(missing(probeWhy({ aggregate_decision: "requires_approval" })), /records no live run/)
+})
+
+test("a plan's missing probe claims nothing about writes", () => {
+  const plan: ActReport = { aggregate_decision: "requires_approval" }
+  assert.match(missing(probeWhy(plan, "proposal")), /No probe yet: this is the plan as proposed/)
+  assert.match(missing(probeWhy(plan, "unconfirmed")), /cannot show whether a write ran/)
+  // Only the act step writes a probe, so one in an unconfirmed copy is shown.
+  const probed: ActReport = { verification: { status: "RESOLVED", signal: "alert_state", original_value: 1, current_value: 0 } }
+  const shown = value(probeWhy(probed, "unconfirmed"))
+  assert.deepEqual([shown.before, shown.after], [{ value: "1 (firing)" }, { value: "0 (clear)" }])
 })
 
 // ---------------------------------------------------------------- manifest

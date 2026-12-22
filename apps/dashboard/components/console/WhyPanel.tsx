@@ -125,7 +125,7 @@ export function WhyPanel({
   const report = isMissing(source) ? null : source.value.report
   const plan = planWhy(report)
   const actions = isMissing(source) ? [] : actionWhys(source.value.report, source.value.metadata)
-  const probe = probeWhy(report)
+  const probe = probeWhy(report, isMissing(source) ? undefined : source.value.stage)
   const manifest = manifestWhy(jobs, jobsError, incidentId)
   const cost = costWhy(metrics, metricsError)
   const completeness = completenessWhy(metrics, metricsError)
