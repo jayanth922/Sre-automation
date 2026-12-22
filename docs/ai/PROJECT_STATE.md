@@ -38,13 +38,14 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63–#65 (19-page audit `docs/ai/FRONTEND_AUDIT.md`; Connections,
-  password, invitations) and #66 ("Why this happened" panel; clicked through
-  at `5cf516f`, $0) merged: master `4841455`.
-- `why-panel-backend-gaps` (unpushed): `verify_live` returns every
-  `VerificationOutcome` field; `original_value` is 1.0 on the alert path,
-  null on the error-rate fallback (no pre-write read). Tested through the
-  checkpoint (dry-run e2e).
+- PRs #63–#66 (19-page audit `docs/ai/FRONTEND_AUDIT.md`; Connections,
+  password, invitations; "Why this happened" panel, clicked through at
+  `5cf516f`, $0) and #67 (`verify_live` keeps `original_value`: 1.0 on the
+  alert path, null on the error-rate fallback) merged: master `6ce59fa`.
+- `why-panel-metadata-key` (unpushed): one act report for the incident page,
+  chosen by `reportSource`: the timeline `act` event, else
+  `values.metadata.act_report` (labelled plan or unconfirmed), else the
+  `approval` event's plan. A plan's probe reads "no probe yet".
 - Rehearsals 4–8 VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
@@ -57,11 +58,9 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
-  how it shows what the agent did and why, not SaaS features. **The panel
-  never reads the live act report:** it reads `/status` `values.act_report`,
-  but the durable checkpoint keeps it at `values.metadata.act_report`
-  (wrong key, not lost state; FRONTEND_AUDIT item 2). Also: `/agent-metrics`
-  recorders are in memory; no approval-binding route.
+  how it shows what the agent did and why, not SaaS features. The wrong-key
+  fix (FRONTEND_AUDIT item 2) is unconfirmed on the Codespace. Also:
+  `/agent-metrics` recorders are in memory; no approval-binding route.
 - Learning on teaches the agent each run: back up and clear learned items
   (with approval). None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
@@ -85,8 +84,8 @@ Rule: batch fixes, verify offline, then spend.
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (24 cases) pass.
-- This branch: focused tests 91 passed, wiring 42, quality script passes.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (31 cases) pass.
+- This branch: wiring 42 passed.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -100,8 +99,8 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1) Push this branch, open its PR (approval first). 2) Dashboard key fix: `lib/why.ts` `reportSource` and the incident page (`page.tsx` ~417)
-read `values.metadata.act_report`; correct the `why.test.ts` fixture; a
-paused run's copy is approval_prepare's plan-time report, so say so. Confirm
-by one $0 Codespace GET of `/status` (approval first).
+1) Push `why-panel-metadata-key`, open its PR (approval first). 2) After it
+merges and CI builds a release: deploy it to the Codespace and confirm one
+incident's `/status` holds `values.metadata.act_report` and the panel names
+its source ($0, approval first; stop the Codespace after).
 Optional paid: dev batch n=3 on `3e216fc` (≈$23).

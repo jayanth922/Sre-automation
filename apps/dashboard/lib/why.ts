@@ -193,38 +193,128 @@ function fmtInt(n: number): string {
 export interface GraphStatusLite {
   status?: string
   error?: string
-  values?: ({ act_report?: ActReport; metadata?: Record<string, unknown> } & Record<string, unknown>) | null
+  /** Nodes the graph runs next; empty once it has finished. */
+  next?: string[] | null
+  /** The checkpoint. Every writer keeps the act report under `metadata`
+   * (graph_builder.py: approval_prepare, then act_gate), never at the top. */
+  values?: ({ metadata?: ({ act_report?: ActReport } & Record<string, unknown>) | null } & Record<string, unknown>) | null
 }
+
+/** One incident timeline event, as far as the panel reads it. */
+export interface TimelineEventLite {
+  event_type?: string | null
+  payload?: unknown
+}
+
+/**
+ * The two act reports the timeline can hold. The `act` event is posted by the
+ * act step after its write and probe, before the checkpoint is saved, so it is
+ * never older than graph state. The `approval` event carries the plan as
+ * proposed, before anything ran; it is posted only when a plan needs approval.
+ */
+export interface TimelineReports {
+  act: ActReport | null
+  approval: ActReport | null
+}
+
+/** `events` in timeline order, oldest first, as `/transcript` returns them. */
+export function timelineReports(events: readonly TimelineEventLite[]): TimelineReports {
+  const latest = (type: string): [ActReport | null, number] => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]
+      if (e.event_type !== type) continue
+      const p = e.payload as { act_report?: unknown } | null | undefined
+      if (p && typeof p.act_report === "object" && p.act_report) return [p.act_report as ActReport, i]
+    }
+    return [null, -1]
+  }
+  const [act, actAt] = latest("act")
+  const [approval, approvalAt] = latest("approval")
+  // A plan posted after the last act event belongs to a later run on the same
+  // incident, so that act event no longer says what this run did.
+  return { act: approvalAt > actAt ? null : act, approval }
+}
+
+/** `act`: what the act step reported after it ran. `proposal`: the plan before
+ * anything ran. `unconfirmed`: graph state's copy, which cannot show which. */
+export type ReportStage = "act" | "proposal" | "unconfirmed"
 
 export interface ReportSource {
   report: ActReport
+  stage: ReportStage
   source: string
   metadata: Record<string, unknown> | null
 }
 
 /**
- * Live graph state wins: it is updated the moment the act node runs. The
- * timeline's `act` event is written after the live write and its probe, so it
- * is a complete copy when graph state is gone (a restarted API with an
- * in-memory checkpointer), only without the binding step's metadata.
+ * Which act report to explain, and what it is a record of.
+ *
+ * 1. The timeline's `act` event: the act step's own report, written after the
+ *    write and its probe. The checkpoint copy is the same object, saved later,
+ *    so the binding metadata still comes from graph state when it is there.
+ * 2. Graph state's copy, labelled by where the run stands. approval_prepare
+ *    writes it first; act_gate replaces it, or leaves it if it fails.
+ * 3. The `approval` event's plan, when graph state is gone.
  */
 export function reportSource(
   status: GraphStatusLite | null,
   statusError: string | null,
-  timelineReport: ActReport | null,
+  timeline: TimelineReports,
 ): Field<ReportSource> {
-  const live = status?.values?.act_report
-  if (live && typeof live === "object") {
+  const metadata = status?.values?.metadata
+  const liveMetadata = metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : null
+  if (timeline.act) {
     return {
       value: {
-        report: live,
-        source: "live graph state (/status)",
-        metadata: (status?.values?.metadata as Record<string, unknown> | undefined) ?? null,
+        report: timeline.act,
+        stage: "act",
+        source: liveMetadata ? "the act step's record (timeline), bindings from live graph state" : "the act step's record (timeline)",
+        metadata: liveMetadata,
       },
     }
   }
-  if (timelineReport) {
-    return { value: { report: timelineReport, source: "the timeline's act event", metadata: null } }
+  const live = metadata?.act_report
+  if (live && typeof live === "object") {
+    const next = Array.isArray(status?.next) ? status.next : []
+    if (status?.status === "WAITING_APPROVAL") {
+      return {
+        value: {
+          report: live,
+          stage: "proposal",
+          source: "live graph state: the plan awaiting approval; nothing in it has run",
+          metadata: liveMetadata,
+        },
+      }
+    }
+    if (next.includes("act_gate")) {
+      return {
+        value: {
+          report: live,
+          stage: "proposal",
+          source: "live graph state: the plan as proposed; the act step is running",
+          metadata: liveMetadata,
+        },
+      }
+    }
+    return {
+      value: {
+        report: live,
+        stage: "unconfirmed",
+        source:
+          "live graph state; the act step left no timeline record, so this may be the plan as proposed rather than what ran",
+        metadata: liveMetadata,
+      },
+    }
+  }
+  if (timeline.approval) {
+    return {
+      value: {
+        report: timeline.approval,
+        stage: "proposal",
+        source: "the approval request (timeline): the plan as proposed; nothing in it has run",
+        metadata: null,
+      },
+    }
   }
   let graph: string
   if (statusError) graph = `/status failed: ${statusError}`
@@ -232,7 +322,7 @@ export function reportSource(
   else if (status.status === "NOT_STARTED") graph = `there is no graph state for this incident${status.error ? ` (${status.error})` : ""}`
   else if (status.status === "UNKNOWN") graph = "the graph state is empty"
   else graph = "the run has not reached the act step, or stopped before it"
-  return { missing: `No decisions to explain yet: ${graph}, and the timeline has no act event.` }
+  return { missing: `No decisions to explain yet: ${graph}, and the timeline has no act or approval event.` }
 }
 
 // ---------------------------------------------------------------------------
@@ -484,13 +574,23 @@ function reading(v: unknown, signal: string): string | null {
   return fmtNum(v)
 }
 
-/** The probe the live act node ran after a write, or why there is none. */
-export function probeWhy(report: ActReport | null | undefined): Field<ProbeWhy> {
+/** The probe the live act node ran after a write, or why there is none.
+ * `stage` is the report's, from `reportSource`: only the act step's own report
+ * can say what ran, so a plan's missing probe claims nothing about writes. */
+export function probeWhy(report: ActReport | null | undefined, stage: ReportStage = "act"): Field<ProbeWhy> {
   // Without an act report nothing is known about writes, so claim nothing.
   if (!report) return { missing: "No probe: there is no act report, so no record of a write to verify." }
   const r = report
   const v = r.verification
   if (!v || typeof v !== "object") {
+    if (stage === "proposal") {
+      return { missing: "No probe yet: this is the plan as proposed, and a probe runs only after a write." }
+    }
+    if (stage === "unconfirmed") {
+      return {
+        missing: "No probe recorded: this copy may be the plan as proposed, which never carries one, so it cannot show whether a write ran.",
+      }
+    }
     if (r.verification_error_type) {
       return { missing: `The probe itself failed (${r.verification_error_type}), so no reading was taken.` }
     }
@@ -517,7 +617,9 @@ export function probeWhy(report: ActReport | null | undefined): Field<ProbeWhy> 
       signal: signal === "alert_state" && text(v.alert_name) ? `alert ${text(v.alert_name)}` : signal || "unrecorded signal",
       before: before !== null
         ? { value: before }
-        : { missing: "Not recorded: the act report keeps only the probe's last reading." },
+        : "original_value" in v
+          ? { missing: "Not taken: this signal is read only after the write." }
+          : { missing: "Not recorded: reports written before the reading was kept hold only the probe's last reading." },
       after: after !== null ? { value: after } : { missing: "No reading: the probe's query returned nothing." },
       threshold: threshold !== null ? { value: threshold } : { missing: "Not recorded." },
       improvement: num(v.improvement_pct) ? `${v.improvement_pct.toFixed(1)}%` : undefined,

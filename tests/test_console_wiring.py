@@ -442,7 +442,7 @@ def test_the_gate_line_does_not_claim_every_action_was_dry_run():
     says how many were."""
     src = _INCIDENT_PAGE.read_text()
     assert "dry-run verified" not in src
-    assert "liveActReport?.summary ?? transcriptActReport?.summary" in src
+    assert "const actSummary = actReport?.summary" in src
 
 
 def test_a_budget_that_was_not_measured_is_never_drawn_as_full():
@@ -577,8 +577,14 @@ def test_incident_page_feeds_the_why_panel_from_status_metrics_and_jobs():
     assert "<WhyPanel" in src
     for prop in ("metricsError={agentErr}", "jobsError={jobsErr}", "source={whySource}"):
         assert prop in src, prop
-    # The live graph's report wins; the timeline copy is the fallback.
-    assert "reportSource(status, statusErr, transcriptActReport)" in src
+    # One report for the whole page, chosen and labelled by reportSource from
+    # the timeline's act/approval events and graph state.
+    assert "reportSource(status, statusErr, timelineReports(events))" in src
+    # Every writer keeps the act report under `metadata`; nothing sets a
+    # top-level `values.act_report`, so reading it found none for any incident.
+    assert "values?.act_report" not in src
+    lib = _WHY_LIB.read_text()
+    assert "values?.metadata" in lib and "values?.act_report" not in lib
     # The claim was untrue: the panel shows cost and tokens from the trace now.
     assert "Langfuse when enabled" not in src
 
