@@ -1,0 +1,258 @@
+{
+  "alert": {
+    "alert_name": "CheckoutHighErrorRate",
+    "annotations": {
+      "description": "checkout-service error rate is 43.03% over the last 5 minutes.",
+      "summary": "High error rate on checkout-service"
+    },
+    "labels": {
+      "alertname": "CheckoutHighErrorRate",
+      "service": "checkout-service",
+      "severity": "critical"
+    },
+    "severity": "critical",
+    "starts_at": "2026-12-20T18:48:55.463Z"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "FAIL",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "restart",
+        "checkout-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\ncheckout-service's payment processing path started failing charges at runtime around 18:45Z, driving the error ratio from 0% to 59% on flat traffic. No deployment, code change, or external provider failure correlates with the onset — this is a service-side charge-failure regression, most likely triggered by a runtime configuration toggle that isn't visible in the pod spec.\n\n## What we saw\n\nThe error ratio on checkout-service climbed from 0% at 18:43:55Z to 59.11% by 18:50:25Z, well above the 10% alert threshold. The Prometheus Specialist confirmed the metric is real and rising. Loki found 464 \"Payment failed\" log lines in that window, all tagged with charge-side reasons: card_declined (127), payment_gateway_timeout (123), fraud_detected (112), gateway_unavailable (102). Request volume stayed flat (~2.27 rps declining to ~2.12 rps), so this is a rising failure *fraction*, not a traffic surge hitting a broken service.\n\n## Most likely root cause\n\ncheckout-service's own charge/payment code path is failing. The Prometheus Specialist measured payment failures rising ~39x in five minutes in lockstep with the error ratio. The external payment provider stayed healthy (payment_provider_up=1 throughout). The Loki Specialist found zero database-side errors (db_pool_exhausted, db_connection_refused, db_timeout all returned 0 matches with a confirmed-valid selector). CPU and memory are far below limits (~5% and ~32% respectively). The Kubernetes Specialist found no deployment change since 04:56:32Z (14 hours before the alert), no image or env change in the rollout history, and zero commits in the incident window. This localizes the fault to checkout-service's own charge path, not a provider outage, DB connectivity issue, traffic shift, resource exhaustion, or bad deploy.\n\n## Why it happened\n\nThe deployment spec declares `ERROR_RATE=0` and `CHAOS_MODE=null`, but the measured 59% failure ratio contradicts that. The Reflector notes that a runtime admin-API toggle or a post-start configMap mutation is the most plausible explanation — something invisible to the pod spec read that flipped on charge failures after the container started. We don't have a tool to read live runtime state or configMap mutations, so the exact mechanism is still unresolved. The GitHub Specialist confirmed zero commits landed around the error onset or the last rollout, so this isn't a code regression we can revert.\n\n## Next steps to resolve\n\n1. **Check the live configMap** `meridian-config/chaos_mode` and any admin-API or feature-flag system that might control `ERROR_RATE` or charge-failure injection on checkout-service. The pod spec says these are null/0, but the metrics say otherwise — something changed at runtime.\n2. **Review checkout-service's charge/payment code path** for any recent admin toggles, feature flags, or runtime configuration that could enable charge failures. Look for any lever that was flipped between 18:43Z and 18:45Z.\n3. **If a toggle or flag is found, disable it immediately** to restore the error ratio to baseline.\n4. **If no toggle is found**, check the container logs (stderr/stdout) from the current pod for any startup warnings or runtime errors that might hint at what's driving the charge failures.\n5. **Once the error rate drops**, run a post-incident review to close the gaps the Reflector flagged: absolute error onset time, whether the 18:29Z pod terminations (exit code 255) are related, and whether latency_p99 of 4.9s is a cause or effect.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "inspect",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "restart",
+        "status": "EXECUTED",
+        "target": "checkout-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "inspect",
+        "parameters": {
+          "container": "checkout-service",
+          "fields": [
+            "image",
+            "env",
+            "replicas",
+            "resources"
+          ],
+          "namespace": "meridian",
+          "purpose": "Confirm before acting that the declared pod template still holds the safe values (ERROR_RATE=0, CHAOS_MODE null/unset) and that revision 20's image is unchanged, i.e. that the divergence is in the running process and not in the declared configuration. If the declared value is itself harmful, the restart below is NOT the right fix and the incident must be escalated for a ConfigMap/admin-API edit instead."
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only; mutates nothing, needs no approval. Used to verify the declared-vs-running divergence that justifies the restart.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "restart",
+        "parameters": {
+          "deployment": "checkout-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "checkout-service",
+            "expected_images": {
+              "checkout-service": "meridian-checkout-service:latest"
+            },
+            "expected_revision": 20,
+            "expected_template_hash": "884479855",
+            "namespace": "meridian",
+            "observed_at": "2026-12-20T18:56:00.620933+00:00"
+          },
+          "strategy": "rolling"
+        },
+        "rollback_plan": "kubectl rollout undo deployment/checkout-service -n meridian returns to revision 20 (identical pod template — restart creates no new template, so undo is a no-op safety net). If the restart worsens availability or pods fail to become Ready, halt the rollout (kubectl rollout pause/undo) and escalate immediately to #checkout-oncall / meridian-oncall.",
+        "safety_check": "Branch E step 3: no deployment or commit correlates with onset (revision 20 unchanged since 04:56:32Z, changes_from_previous: [], zero commits in three windows), so rollback has no target and restart is the prescribed action. Restoring the process to its DECLARED values ERROR_RATE=0 and CHAOS_MODE=null (get_deployment_spec), which the measured 59% charge-failure ratio and 464 'Payment failed' lines show are not in effect at runtime. Rolling restart keeps at least one Ready replica; both pods are currently Running/Ready with no active crash loop (last restart 18:29:10Z, ~20m pre-onset), so a restart is unlikely to enter a loop. Service already fails ~59% of checkouts, so transient rollout impact is bounded.",
+        "target": "checkout-service"
+      },
+      {
+        "action_type": "escalate",
+        "parameters": {
+          "condition": "Only if the verification probe does not pass twice consecutively within two verification passes after the restart (Branch E step 4), or if the inspect shows the DECLARED configuration itself holds the harmful value.",
+          "human_actions_required": [
+            "Read and, if needed, correct the live runtime state no automated lane can see: ConfigMap meridian-config key chaos_mode and any ERROR_RATE override, plus checkout-service's admin/debug API — the declared spec says ERROR_RATE=0 / CHAOS_MODE=null while the service measurably fails ~59% of charges. If the ConfigMap key itself holds the harmful value, a human must edit that key (automation will not replace a valueFrom-sourced variable with a literal).",
+            "Reconcile the unexplained 18:29:10Z simultaneous termination of checkout-service and payment-service pods (exit_code 255, reason 'Error') — no lane established whether it shares an upstream cause with the error onset; node-level and prior-container logs needed.",
+            "Determine whether latency_p99 4.912s is cause or effect of payment_gateway_timeout (no pre-incident baseline was read).",
+            "Restore payment-service log ingestion in Loki (service label value does not exist, selector_valid:false), so provider health is corroborated by more than the single payment_provider_up signal."
+          ],
+          "namespace": "meridian",
+          "onset_note": "Alert payload states onset 18:48:55Z, but measurements bound true onset to ~18:43:55–18:45:12Z; use the measured window.",
+          "summary": "checkout-service error ratio 0 → 0.5911 between 18:43:55Z and 18:50:25Z on flat traffic (~2.27 → ~2.12 rps); payment_failures_total{job=\"checkout-service\"} 0.032 → 1.254 rps; 464 'Payment failed' lines across exactly four charge/gateway reasons; provider up throughout; no db_* lines; saturation ~5% CPU / ~32% memory; no deploy or commit correlated with onset."
+        },
+        "rollback_plan": null,
+        "safety_check": "Escalation is read-only/communication, mutates no cluster state, always permitted. Keeps the fix inside namespace 'meridian' by routing any out-of-band runtime/admin-API change to a human.",
+        "target": "meridian-oncall / #checkout-oncall (Checkout Platform)"
+      }
+    ],
+    "confidence": 0.58,
+    "estimated_duration": "15 minutes (rolling restart ~2 minutes, plus two verification passes over ~10 minutes of 5m-rate settling)",
+    "hypothesis": "Branch E (service-side regression) of the High Error Rate runbook: checkout-service's own charge path is generating gateway/charge-side failures (card_declined, payment_gateway_timeout, fraud_detected, gateway_unavailable) on flat request volume, driving the error ratio 0 → 0.5911. Provider is up (payment_provider_up=1 on 14/14 samples), no db_* reasons (valid selector, 0 matches), saturation measured low, so Branches A–D are excluded. Branch E step 1 finds NO deployment or commit correlated with onset (revision 20 unchanged since 04:56:32Z with changes_from_previous: [], zero commits in three candidate windows), so there is no rollback target and Branch E step 3 applies: restart checkout-service. Suspected mechanism is a runtime/admin-API or post-start mutation that the declared spec (ERROR_RATE=0, CHAOS_MODE=null) does not reflect — a restart reconciles the running process back to its declared, safe configuration.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Checkout availability SLO is already being burned hard: ~43% error rate at alert fire, 59.1% at latest reading, roughly two-to-three in five checkout orders failing at payment on ~2.1 rps. The rolling restart adds a brief additional availability dip for in-flight requests but is expected to stop the burn. If the restart does not clear the fault, burn continues until a human closes the runtime/ConfigMap gap.",
+    "verification_metrics": [
+      "(sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — passes when < 0.10, required on 2 consecutive passes",
+      "sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — passes when < 0.4 (currently 1.254)",
+      "traffic: sum(rate(http_requests_total{service=\"checkout-service\"}[5m])) — should stay ~2.1 rps; a drop indicates the restart dropped traffic rather than fixing errors",
+      "latency: latency_p99_seconds for checkout-service — currently 4.912s, expect decline if charge-path timeouts clear",
+      "saturation: cpu_cores vs 0.5 limit and memory_bytes vs 2.684e8 limit post-restart",
+      "pod health: checkout-service pods Running/Ready with no new restarts after the rollout, scrape_up=1",
+      "log rate: {service=\"checkout-service\", namespace=\"meridian\"} |= \"Payment failed\" — count should fall toward zero"
+    ]
+  },
+  "recorded_at": "2026-12-20T19:01:10.271067+00:00",
+  "reflector": {
+    "affected_service": "checkout-service",
+    "causal_chain": [
+      {
+        "cause": "checkout-service's payment/charge code path began failing charge attempts at runtime from ~18:43:55–18:45:12Z, with no corresponding image, env, resource, or commit change (revision 20 unchanged since 04:56:32Z, changes_from_previous: [], zero commits in three candidate windows)",
+        "effect": "payment_failures_total{job=\"checkout-service\"} rose from 0.03196 rps at 18:45:25Z to 1.254 rps at 18:50:25Z"
+      },
+      {
+        "cause": "Each failed charge is surfaced by checkout-service as an application error with a gateway/charge-side reason",
+        "effect": "464 \"Payment failed\" log lines across exactly four reasons (card_declined 127, payment_gateway_timeout 123, fraud_detected 112, gateway_unavailable 102) and the same four values in http_errors_total error_type, with no db_* and no payment_dependency_failure reason present"
+      },
+      {
+        "cause": "Failing charges are returned to clients as 5xx while request volume stayed flat-to-declining (~2.27 → ~2.12 rps)",
+        "effect": "error ratio climbed monotonically from 0 at 18:43:55Z to 0.5911 at 18:50:25Z — a rising failure fraction, not a larger load failing at a constant rate"
+      },
+      {
+        "cause": "Error ratio exceeded the CheckoutHighErrorRate alert rule's firing condition",
+        "effect": "critical alert fired with description reporting 43.03% error rate over 5 minutes; customers attempting checkout had roughly two in five, later nearly three in five, orders fail at payment"
+      },
+      {
+        "cause": "External provider measured healthy (min(payment_provider_up{service=\"payment-service\"})=1 on 14/14 samples), no DB-side error lines (three filters, selector confirmed valid, 0 matches), and saturation measured low (cpu 0.02485/0.5, memory 8.581e7/2.684e8)",
+        "effect": "provider outage, DB connectivity, traffic shift, and resource exhaustion are excluded, localizing the fault to checkout-service's own charge path"
+      }
+    ],
+    "confidence": 0.82,
+    "evidence": [
+      {
+        "claim": "checkout-service error ratio rose from 0 to 0.5911 across the window, far above the runbook's 0.10 act threshold; the ratio was 0 at 18:43:55Z, bounding onset after that time",
+        "observed_at": "2026-12-20T18:50:25+00:00",
+        "reference": "Runbook query probe (runtime-executed): (sum(rate(http_errors_total{service=\"checkout-service\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{service=\"checkout-service\"}[5m])), 1) — first 0 at 18:43:55Z, peak/latest 0.5911 at 18:50:25Z (14 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Payment failures generated by checkout-service rose ~39x in five minutes, in lockstep with the error ratio",
+        "observed_at": "2026-12-20T18:50:25+00:00",
+        "reference": "Runbook query probe (runtime-executed): sum(rate(payment_failures_total{job=\"checkout-service\"}[5m])) — first 0.03196 at 18:45:25Z, peak/latest 1.254 at 18:50:25Z (11 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "The external payment provider was up throughout the incident window, excluding runbook Branch C / provider_outage",
+        "observed_at": "2026-12-20T18:50:28+00:00",
+        "reference": "get_metric_range(min(payment_provider_up{service=\"payment-service\"})) over 18:43:55Z–18:50:28Z — value 1 at all 14/14 samples",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Request volume was flat-to-declining while the error fraction rose, excluding traffic_shift (Branch B)",
+        "observed_at": "2026-12-20T18:50:25+00:00",
+        "reference": "get_metric_range(sum(rate(http_requests_total{service=\"checkout-service\"}[5m]))) over 18:43:55Z–18:50:25Z — ~2.27 rps declining to ~2.12 rps",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Saturation was measured (not assumed) and is low — ~5% of CPU limit and ~32% of memory limit — excluding resource_exhaustion; scrape_up=1 confirms the exporter is healthy so this is a real fault with intact telemetry",
+        "observed_at": "2026-12-20T18:50:28+00:00",
+        "reference": "Golden signals probe (runtime-executed): get_golden_signals(service=\"checkout-service\", time=\"now\") — latency_p99_seconds=4.912; traffic_rps=2.119; errors_5xx_rps=1.251; saturation MEASURED: cpu_cores=0.02485 of limit 0.5, memory_bytes=8.581e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "All checkout-service errors carry charge/gateway-side reasons; no db_* and no payment_dependency_failure label appears in the error series",
+        "observed_at": "2026-12-20T18:51:04+00:00",
+        "reference": "get_metric(http_errors_total{service=\"checkout-service\"}) by error_type, point read — card_declined=111, fraud_detected=102, gateway_unavailable=98, payment_gateway_timeout=112",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Observed error onset in logs is 18:45:12.556Z per first_match_in_window of a query that selects the errors; the tool's own note states this is the first line in the queried window, so an earlier absolute start is not excluded",
+        "observed_at": "2026-12-20T18:45:12.556000+00:00",
+        "reference": "analyze_log_patterns(logql='{service=\"checkout-service\", namespace=\"meridian\"} |= \"Payment failed\"', pattern='reason=(\\\\w+)', 18:43:55Z–18:51:41Z) — 464 matching lines; card_declined=127, payment_gateway_timeout=123, fraud_detected=112, gateway_unavailable=102; first_match_in_window 2026-12-20T18:45:12.556Z 'Payment failed order=ord-qui5wqco reason=card_declined'",
+        "source": "loki"
+      },
+      {
+        "claim": "No database-side error lines exist in the incident window with a confirmed-valid selector — genuine evidence of absence, excluding Branch D / db_connectivity",
+        "observed_at": "2026-12-20T18:51:41+00:00",
+        "reference": "query_logs(logql='{service=\"checkout-service\", namespace=\"meridian\"} |= \"db_pool_exhausted\"' / '|= \"db_connection_refused\"' / '|= \"db_timeout\"', 18:43:55Z–18:51:41Z) — 0 matches each, empty_result_reason: filters_excluded_all_lines, stream selector confirmed valid",
+        "source": "loki"
+      },
+      {
+        "claim": "No deployment or template change correlates with the error onset; the last change of any kind was >1 day earlier and reduced fault injection — excluding bad_deploy and removing the precondition for a rollback",
+        "observed_at": "2026-12-20T04:56:32+00:00",
+        "reference": "get_rollout_history(checkout-service, meridian, limit=3) and get_deployment_spec(checkout-service) — revision 20 hash 884479855, last_rollout 2026-12-20T04:56:32Z, changes_from_previous: []; revision 19 also []; revision 18 (2026-12-19T03:03:43Z) lowered ERROR_RATE 0.6→0",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Both pods were continuously Running and Ready through the entire alert window with zero restarts after 18:35; the correlated restarts predate the error onset by ~10–20 minutes and are not an active crash loop",
+        "observed_at": "2026-12-20T18:35:25+00:00",
+        "reference": "list_pods(meridian) — checkout-service-884479855-lrdr6 Running/ready=true, restart_count=2, running_since 2026-12-20T18:35:25Z, last_termination finished_at 18:29:10Z exit_code 255 reason 'Error'; payment-service pod restart_count=1, running_since 18:35:30Z, same 18:29:10Z termination",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "No Kubernetes-level event (OOMKill, probe failure, image pull, eviction, scheduling failure) occurs in or after the alert window to explain the error spike",
+        "observed_at": "2026-12-20T18:35:33+00:00",
+        "reference": "list_events(meridian, scope=checkout-service Service/ReplicaSets/Pods) — 15 events, all LoadBalancer churn and pod (re)creation clustered 18:29:10–18:35:33, one Warning/FailedMount at 18:29:34; truncated:false; no events at or after 18:48:55Z",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Zero commits landed in the onset window or around either service's last rollout — well-formed empty results, not tool errors — so there is no code change to revert and no rollback target",
+        "observed_at": "2026-12-20T19:03:55+00:00",
+        "reference": "list_commits(since=2026-12-20T16:48:55Z, until=2026-12-20T19:03:55Z, limit=20) → {\"commits\": []}; also list_commits(02:56:32Z–05:11:32Z) → [] and list_commits(07:23:24Z–09:38:24Z) → []",
+        "source": "github"
+      },
+      {
+        "claim": "The alert fired on checkout-service's error rate with a reported firing value of 43.03% over 5 minutes",
+        "observed_at": "2026-12-20T18:48:55+00:00",
+        "reference": "alert_rule CheckoutHighErrorRate, labels service=checkout-service severity=critical; description: 'checkout-service error rate is 43.03% over the last 5 minutes.'",
+        "source": "alert"
+      }
+    ],
+    "fault_mode": "charge_failure",
+    "hypothesis": "checkout-service's own payment/charge code path is failing: starting ~18:45Z the service began returning charge-side failures (card_declined, payment_gateway_timeout, fraud_detected, gateway_unavailable) on a flat request load, driving the error ratio from 0 to 0.59 while the external provider stayed up (payment_provider_up=1), no DB-side error reasons appeared, CPU/memory were far below limits, and no deployment or commit correlates with onset. This is a service-side charge-failure regression in checkout-service, not a provider outage, traffic shift, DB fault, or bad deploy — most plausibly a runtime/configMap/admin-API toggle invisible to the pod spec read.",
+    "reasoning": "",
+    "unknowns": [
+      "The actual mechanism that turned on the charge failures: no lane could read live runtime state. get_deployment_spec resolves CHAOS_MODE from configMap meridian-config/chaos_mode to null and ERROR_RATE to 0, which contradicts the measured 59% failure ratio — a runtime admin-API toggle or a post-start configMap mutation is suspected but unverifiable with the available tools (no configMap-read or admin-API tool exists in any listed lane).",
+      "Absolute error onset is not pinned. The metric range shows the ratio at 0 at 18:43:55Z (window start) and Loki's first_match_in_window is 18:45:12.556Z with the tool's explicit note that it is only the first line in the queried window; neither lane widened the window earlier, so onset is bounded to roughly 18:43:55–18:45:12Z rather than determined. This does not change the remediation.",
+      "Whether the 18:29:10Z simultaneous termination of both checkout-service and payment-service pods (exit_code 255, reason 'Error') shares an upstream cause with the later error onset. No lane investigated the node or the terminated container's logs; the prior container's logs are likely gone and this would not alter the restart decision.",
+      "payment-service has no log stream in this Loki instance (service label value does not exist; selector_valid:false), so provider/gateway health was confirmed only by the single Prometheus signal payment_provider_up with no independent corroboration. No listed lane's tool can close this gap.",
+      "Whether latency_p99 of 4.912s is a cause (upstream slowness feeding payment_gateway_timeout) or an effect of the failing charge path — no pre-incident latency baseline was read, so the direction of this relationship is undetermined.",
+      "No pre-incident log-volume baseline was taken, so the magnitude of the log spike relative to normal is unquantified (noted explicitly by the logs lane as 'Unable to determine from logs alone')."
+    ]
+  },
+  "scenario": "checkout_errors_and_latency",
+  "scenario_version": "1.1.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.5875370919881305,
+    "error_rate_slope": 0.0005992058372396247,
+    "saturation": 0.334808349609375,
+    "slo_breached": true,
+    "slo_burn_rate": 58.753709198813
+  }
+}

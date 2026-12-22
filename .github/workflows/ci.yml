@@ -120,6 +120,12 @@ jobs:
         run: >-
           uv run python evals/benchmarks/retrieval_eval.py
           --output reports/release-retrieval.json
+      - name: Replay recorded paid runs through the current decision code
+        # No model, no service, no secret: every socket is refused. Fails when
+        # a recorded run would now be decided or graded differently.
+        run: >-
+          uv run python evals/benchmarks/replay_eval.py check
+          --output reports/release-replay.json
       - name: Record changed files
         if: github.event_name == 'pull_request'
         env:

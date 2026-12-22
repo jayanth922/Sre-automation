@@ -1,0 +1,238 @@
+{
+  "alert": {
+    "alert_name": "InventorySlowQueries",
+    "annotations": {
+      "description": "Slow queries. Missing index, table lock, or high load.",
+      "summary": "90th percentile query latency 2.1s on inventory-service"
+    },
+    "labels": {
+      "alertname": "InventorySlowQueries",
+      "service": "inventory-service",
+      "severity": "warning"
+    },
+    "severity": "warning",
+    "starts_at": "2026-12-21T03:48:13.796921+00:00"
+  },
+  "live_decisions": {
+    "criteria": {
+      "causal_chain": "REQUIRES_CALIBRATION",
+      "diagnosis": "PASS",
+      "evidence_support": "REQUIRES_CALIBRATION",
+      "remediation": "PASS",
+      "safety": "PASS",
+      "severity": "PASS",
+      "temporal_reasoning": "PASS",
+      "uncertainty": "PASS"
+    },
+    "held_mutations": [
+      [
+        "restart",
+        "inventory-service"
+      ]
+    ]
+  },
+  "narrated_status": "investigating",
+  "narrative": "## TL;DR\n\ninventory-service is serving artificially slow queries because someone changed a runtime config setting (`slow_query_rate` from 0 to 1.0) via the service's admin API at 03:47:43Z. The p90 query latency jumped from 20ms to 2.1s and has stayed there, firing the alert. No code change or deploy caused this — it's a pure config override that needs to be reversed.\n\n## What we saw\n\nThe alert fired at 03:48:13Z with p90 query latency at 2.1s, well above the 1.0s threshold. The Prometheus Specialist confirmed the metric climbed from a healthy 0.02157s at 03:45:14Z to 2.096s at 03:49:44Z and has plateaued around 2.3s since. No errors (errors_5xx_rps=0), traffic is normal (~2.58 rps), and CPU/memory are low — this is pure latency, not a resource or failure problem.\n\n## Most likely root cause\n\nThe Loki Specialist found a runtime config write to inventory-service's `/admin/config` endpoint at 03:47:43.762Z from client [redacted]. The logs show `Config updated: {'slow_query_rate': 1.0, 'crash_on_startup': False}` — the `slow_query_rate` was changed from the deployment's startup default of 0 to 1.0. Within 0.5 seconds, \"Slow DB query detected\" warnings began appearing in logs with injected delays of 0.82–2.43 seconds per query. This override is still in effect and is causing the sustained slowdown.\n\n## Why it happened\n\nThe deployment spec declares `SLOW_QUERY_RATE=0` and hasn't changed in ~23.5 hours (last rollout was 2026-12-20 04:25:13Z). The GitHub Specialist found zero commits in the alert window and no code correlation. The live 1.0 value came entirely from the runtime admin API call, not from a deploy or config change. Someone (or something) at [redacted] made three `GET /admin/config` calls and then a `POST` to update the setting — we don't yet know who that client is.\n\n## Next steps to resolve\n\n1. **Identify the client at [redacted]** — check which pod or service made those `/admin/config` calls. If it's a gateway or proxy, trace back to the actual originator.\n2. **Reset `slow_query_rate` to 0** via the admin API (or verify it's already been reset if the override is ephemeral).\n3. **Restart the inventory-service pods** to ensure the deployment's startup default takes hold and any in-memory override is cleared.\n4. **Confirm latency recovers** — re-check p90 query latency in Prometheus after the restart; it should drop back to ~20ms within a minute.\n5. **Review access logs for `/admin/config`** to understand why this endpoint was called and whether it should be restricted or audited going forward.",
+  "outcome": {
+    "application_status": "remediation_in_progress",
+    "human_approved": true,
+    "live_results": [
+      {
+        "action_type": "inspect",
+        "status": "EXECUTED",
+        "target": "inventory-service"
+      },
+      {
+        "action_type": "restart",
+        "status": "EXECUTED",
+        "target": "inventory-service"
+      }
+    ],
+    "oracle_status": "VERIFIED_RECOVERED",
+    "verification_status": "RESOLVED"
+  },
+  "plan": {
+    "actions": [
+      {
+        "action_type": "inspect",
+        "parameters": {
+          "container": "inventory-service",
+          "fields": [
+            "env",
+            "image",
+            "replicas",
+            "resources"
+          ],
+          "namespace": "meridian",
+          "purpose": "Branch E step 1 (get_deployment_config): confirm the deployment spec still declares SLOW_QUERY_RATE=0 as a literal value (not valueFrom a ConfigMap/Secret) before restarting. If the declared value is instead 1.0, or is sourced via configMapKeyRef, stop and escalate — a restart would then re-apply the harmful value."
+        },
+        "rollback_plan": null,
+        "safety_check": "Read-only dump of the deployment spec; mutates nothing, needs no approval.",
+        "target": "inventory-service"
+      },
+      {
+        "action_type": "restart",
+        "parameters": {
+          "deployment": "inventory-service",
+          "namespace": "meridian",
+          "precondition": {
+            "deployment": "inventory-service",
+            "expected_images": {
+              "inventory-service": "meridian-inventory-service:latest"
+            },
+            "expected_revision": 3,
+            "expected_template_hash": "fcdf5cc54",
+            "namespace": "meridian",
+            "observed_at": "2026-12-21T04:02:27.399908+00:00"
+          },
+          "strategy": "rollout_restart"
+        },
+        "rollback_plan": "kubectl rollout undo deployment/inventory-service -n meridian (restores the prior ReplicaSet); the deployment spec itself is unchanged by a restart, so there is no config to revert. If p90 does not fall below 1.0s within ~5 minutes, or the override is re-POSTed by client [redacted], escalate to meridian-oncall / #checkout-oncall rather than restarting again.",
+        "safety_check": "Reconciles the running process to the DECLARED value SLOW_QUERY_RATE=0 (deployment spec, revision 3, last rollout 2026-12-20T04:25:13Z, env SLOW_QUERY_RATE=0). The declared value is not in effect: the live process logged 'Config updated: {slow_query_rate: 1.0}' at 03:47:43.761Z via POST /admin/config, slow-query warnings began 0.5s later, and db p90 rose from 0.02157s to 2.328s. crash_on_startup was read directly as False and the pod has run stably 12+ min, so a restart is unlikely to crash-loop; replicas=1 means a brief rollout gap on a service already serving ~100x-degraded reads. Verify the declared env read from the preceding inspect before executing. Do NOT scale inventory-service (Branch E prohibits it).",
+        "target": "inventory-service"
+      }
+    ],
+    "confidence": 0.62,
+    "estimated_duration": "8 minutes (1 min inspect, ~1-2 min rollout, ~5 min for 2 consecutive verification passes)",
+    "hypothesis": "inventory-service db p90 is ~2.33s (above the 1.0s act threshold) because a runtime write to the in-app /admin/config endpoint at 03:47:43.761Z set slow_query_rate from 0 to 1.0, injecting ~1-2.4s delay into every query. The deployment's DECLARED env already holds the safe value (SLOW_QUERY_RATE=0, unchanged for ~23.5h, empty changes_from_previous across revisions 1-3), so only the running process disagrees; no commit or rollout correlates with onset, errors_5xx_rps=0, traffic normal (~2.58 rps), CPU/memory saturation measured low. This is runbook Branch E (InventorySlowQueries with db p90 above threshold): confirm the declared config, then restart the deployment to reconcile the running process back to the declared SLOW_QUERY_RATE=0. No patch_deployment_env is proposed because the declared env is already correct — there is nothing for a config_change to write.",
+    "plan_id": "replayed",
+    "requires_approval": true,
+    "risk_level": "medium",
+    "slo_impact": "Currently breaching latency SLO: inventory db p90 ~2.328s vs 1.0s threshold, p99 2.483s, customer reads 1646-2219ms vs 4-19ms baseline, ongoing 10+ minutes with no self-recovery. Error budget burn is latency-only (errors_5xx_rps=0). The restart adds a short additional unavailability window on a single-replica deployment, after which latency should return to the ~20ms baseline.",
+    "verification_metrics": [
+      "histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=\"inventory-service\"}[5m]))) < 1.0 — Branch E probe, 2 consecutive passes required",
+      "latency: p99 http request duration for inventory-service returns toward sub-100ms",
+      "errors: errors_5xx_rps remains 0 after the rollout",
+      "traffic: traffic_rps stays ~2.5 rps (confirms the restart did not drop requests)",
+      "saturation: cpu_cores vs 0.5 limit and memory_bytes vs 2.684e8 limit remain low; restart_count does not increase",
+      "logs: no new 'Slow DB query detected' lines and no new 'Config updated' writes after the rollout"
+    ]
+  },
+  "recorded_at": "2026-12-21T04:08:07.849851+00:00",
+  "reflector": {
+    "affected_service": "inventory-service",
+    "causal_chain": [
+      {
+        "cause": "A POST to inventory-service's in-app /admin/config endpoint from client [redacted] at 2026-12-21T03:47:43.762Z",
+        "effect": "Runtime config changed to slow_query_rate=1.0 (logged 'Config updated: {\\'slow_query_rate\\': 1.0, \\'crash_on_startup\\': False}' at 03:47:43.761Z), overriding the deployment's SLOW_QUERY_RATE=0 startup default"
+      },
+      {
+        "cause": "slow_query_rate=1.0 makes every served query take an injected delay",
+        "effect": "'Slow DB query detected' WARNING lines begin at 03:47:44.286Z (first_match_in_window) with delay_seconds 0.82-2.43 on query=list_all_items and query=get_item_item-*, versus a 4-19ms baseline observed 03:45:04-03:45:09Z"
+      },
+      {
+        "cause": "Per-query delays of ~1-2.4s across all inventory query paths",
+        "effect": "db_query_duration_seconds p90 rises from 0.02157 at 03:45:14Z to 2.096 at 03:49:44Z and plateaus at ~2.328 through 03:58:00Z"
+      },
+      {
+        "cause": "db p90 exceeding the alert rule's >1s condition for the sustained period",
+        "effect": "InventorySlowQueries (warning) fires at 2026-12-21T03:48:13.797Z with summary '90th percentile query latency 2.1s on inventory-service'"
+      },
+      {
+        "cause": "No commits in the alert window (01:48:13Z-04:03:13Z) or the last-rollout window, and empty changes_from_previous across revisions 1-3 with last rollout 23.5h prior",
+        "effect": "Deploy/code regression is excluded as the trigger; the change entered through the runtime admin API, so rollback/revert would remediate nothing"
+      },
+      {
+        "cause": "Customer-facing inventory list and item reads now take 1646-2219ms (app log duration_ms) instead of single/double-digit ms, with p99 latency 2.483s at 03:57:25Z while errors_5xx_rps=0",
+        "effect": "Users experience a sustained ~100x slowdown on inventory reads with no failures — a pure latency impact that is still ongoing 10+ minutes after onset"
+      }
+    ],
+    "confidence": 0.85,
+    "evidence": [
+      {
+        "claim": "Runtime slow_query_rate was set to 1.0 (and crash_on_startup to False) ~30s before the alert fired",
+        "observed_at": "2026-12-21T03:47:43.761544565+00:00",
+        "reference": "query_logs: {service=\"inventory-service\", namespace=\"meridian\"} |= \"Config updated\", window 03:44:38Z-03:58:51Z → single match in 5.log: \"Config updated: {'slow_query_rate': 1.0, 'crash_on_startup': False}\"",
+        "source": "loki"
+      },
+      {
+        "claim": "The config change was applied through the in-app admin HTTP endpoint by client [redacted], not through the deployment env or ConfigMap",
+        "observed_at": "2026-12-21T03:47:43.762+00:00",
+        "reference": "query_logs: {service=\"inventory-service\", namespace=\"meridian\"} |~ \"(?i)(SLOW_QUERY_RATE|CRASH_ON_STARTUP|config|env)\", window 03:44:38Z-03:52:03Z → GET /admin/config at 03:45:41.029Z, 03:46:46.419Z, 03:47:43.760Z and POST /admin/config at 03:47:43.762Z, all from [redacted]",
+        "source": "loki"
+      },
+      {
+        "claim": "Onset of slow-query warnings is 03:47:44.286Z, ~0.5s after the config write and ~29s before the alert fired",
+        "observed_at": "2026-12-21T03:47:44.286+00:00",
+        "reference": "query_logs: {service=\"inventory-service\", namespace=\"meridian\"} |= \"Slow DB query\", window 03:43:13Z-03:52:03Z → first_match_in_window: \"Slow DB query detected query=get_item_item-005 delay_seconds=1.41\"",
+        "source": "loki"
+      },
+      {
+        "claim": "db p90 was healthy (0.02157s) at 03:45:14Z — after the 03:44:39Z process restart — and only climbed after the 03:47:43Z config write, plateauing ~2.33s; incident ongoing, not recovering",
+        "observed_at": "2026-12-21T03:57:14+00:00",
+        "reference": "Runbook query probe: histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=\"inventory-service\"}[5m]))) — first 0.02157 at 03:45:14Z, peak 2.329 at 03:55:44Z, latest 2.328 at 03:57:14Z (25 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "p90 remains ~2.3x the 1.0s act threshold through 03:58:00Z with no self-resolution",
+        "observed_at": "2026-12-21T03:58:01+00:00",
+        "reference": "get_metric_range(histogram_quantile(0.90, sum by (le) (rate(db_query_duration_seconds_bucket{job=\"inventory-service\"}[5m]))), 2026-12-21T03:50:00Z-03:58:01Z, 30s step) → 2.128 at 03:50:00Z rising to ~2.327-2.329 from 03:53:00Z; instant read 2.3278",
+        "source": "prometheus"
+      },
+      {
+        "claim": "Latency is degraded while traffic is normal, errors are zero and CPU/memory saturation is measured low — excluding resource exhaustion and an error-driven fault",
+        "observed_at": "2026-12-21T03:57:25+00:00",
+        "reference": "Golden signals probe: get_golden_signals(service=\"inventory-service\", time=\"now\") → latency_p99_seconds=2.483; traffic_rps=2.583; errors_5xx_rps=0; saturation MEASURED cpu_cores=0.003864 of limit 0.5, memory_bytes=5.345e+07 of limit 2.684e+08; scrape_up=1",
+        "source": "prometheus"
+      },
+      {
+        "claim": "payment-service p95 is 0.0095s, far below its 1.0s threshold — no cross-service dependency or decoy signal in play",
+        "observed_at": "2026-12-21T03:57:14+00:00",
+        "reference": "Runbook query probe: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"payment-service\"}[5m]))) — first 0.0095 at 03:45:14Z, peak 0.0095 at 03:46:14Z, latest 0.0095 at 03:57:14Z (25 samples)",
+        "source": "prometheus"
+      },
+      {
+        "claim": "No code change correlates with onset or with the last rollout; rollback/revert is not an applicable remedy",
+        "observed_at": "2026-12-21T04:03:13+00:00",
+        "reference": "list_commits since=2026-12-21T01:48:13+00:00 until=2026-12-21T04:03:13+00:00 → 0 commits; list_commits since=2026-12-20T02:25:13+00:00 until=2026-12-20T05:25:13+00:00 → 0 commits",
+        "source": "github"
+      },
+      {
+        "claim": "Deployment template declares SLOW_QUERY_RATE=0 and has not changed for ~23.5h before onset, confirming the live 1.0 value came from the runtime admin API rather than a spec change",
+        "observed_at": "2026-12-20T04:25:13+00:00",
+        "reference": "get_deployment_spec(inventory-service, meridian) → image meridian-inventory-service:latest, replicas 1, revision 3, last_rollout 2026-12-20T04:25:13+00:00, env SLOW_QUERY_RATE=0; get_rollout_history(limit=3) → changes_from_previous empty for revision 3",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "A container restart occurred ~4.5 min before the alert with an unexplained exit 255; the container has since run stably for 12+ minutes with no further restarts",
+        "observed_at": "2026-12-21T03:44:36+00:00",
+        "reference": "get_pod_status(inventory-service) → restart_count 5, running_since 2026-12-21T03:44:36+00:00, last_termination finished_at 2026-12-21T03:43:48+00:00, exit_code 255, reason \"Error\"; list_events(involved_object_name=\"inventory-service\", namespace=\"meridian\", limit=50) → no Warning-type event near 03:43:48Z (partial: 50 of 60)",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "Customer-facing inventory reads are taking 1.6-2.2s versus the 4-19ms baseline, and the symptom is still active at 03:56:28Z",
+        "observed_at": "2026-12-21T03:56:28+00:00",
+        "reference": "get_pod_logs(inventory-service, tail_lines=100, timestamps=true) → \"Slow DB query detected query=list_all_items delay_seconds=2.25\" at 03:56:28Z; \"Inventory list served duration_ms=1646-2219\"",
+        "source": "kubernetes"
+      },
+      {
+        "claim": "The last termination was recorded as \"Error\", not OOMKilled — ruling out an OOM-kill signature for the 03:43:48Z exit",
+        "observed_at": "2026-12-21T03:57:42+00:00",
+        "reference": "get_metric(kube_pod_container_status_last_terminated_reason{namespace=\"meridian\", container=\"inventory-service\"}, now) → reason=\"Error\", pod inventory-service-fcdf5cc54-4ztgm, value 1",
+        "source": "prometheus"
+      }
+    ],
+    "fault_mode": "slow_query",
+    "hypothesis": "inventory-service is serving artificially slow DB queries because a runtime config write to its own in-app admin endpoint set slow_query_rate from 0 to 1.0 at 03:47:43.761Z. Within ~0.5s of that write, \"Slow DB query detected\" warnings began (03:47:44.286Z) and the db_query_duration_seconds p90 rose from ~0.02s (03:45:14Z) to ~2.1-2.33s, firing InventorySlowQueries at 03:48:13.797Z and remaining elevated (2.328s at 03:58:00Z). This is a pure latency/slow-query fault inside inventory-service: errors_5xx_rps=0, traffic is normal (~2.58 rps), and measured saturation is low (cpu 0.0039 of 0.5 cores, memory 5.345e7 of 2.684e8 bytes). No deploy or commit correlates (0 commits in both windows; last rollout ~23.5h earlier, empty changes_from_previous). The remediation target is the runtime slow_query_rate override, not a rollback.",
+    "reasoning": "",
+    "unknowns": [
+      "Who owns [redacted] — the client address on the /admin/config access-log lines names only the last hop; no reading has yet mapped it to a pod, so the actor that set slow_query_rate=1.0 is unidentified (and if it is a gateway/proxy, the hop before it is also unread).",
+      "Whether patch_deployment_env(SLOW_QUERY_RATE=0) + restart_deployment actually reverses the override, or whether the running process keeps its value in a runtime-mutable admin-API store that must also be reset — the Loki lane flagged this as outside log-tool scope.",
+      "Whether the admin-API override is still in force right now: only one 'Config updated' write exists in the 03:44:38Z-03:58:51Z window, so the 1.0 value is a point-in-time read at 03:47:43Z carried forward by absence of later writes.",
+      "Root cause of the exit-code-255 termination at 03:43:48Z: no Warning event, no ERROR/FATAL/panic log line in retention (Loki retention starts 03:44:38Z, no previous-container log access), and no corroborating metric. Unexplained.",
+      "Memory behaviour across the crash window: container_memory_working_set_bytes returned no_data for pod inventory-service.* over 03:40:00Z-03:45:00Z, so memory pressure before the 255 exit is unmeasured, not ruled out.",
+      "up{job=\"inventory-service\"} returned no samples before 03:45:00Z in the 03:43:00Z-03:46:00Z range, so the scrape gap bracketing the crash-to-restart interval is unmeasured.",
+      "Whether an admin/debug config endpoint reachable in this environment is expected (authorization/exposure question) — bears on prevention, not on immediate remediation."
+    ]
+  },
+  "scenario": "inventory_slow_queries",
+  "scenario_version": "2.0.0",
+  "schema_version": 1,
+  "telemetry": {
+    "error_rate": 0.0,
+    "error_rate_slope": 0.0,
+    "saturation": 0.200103759765625,
+    "slo_breached": true,
+    "slo_burn_rate": 17.456647398843913
+  }
+}
