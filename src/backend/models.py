@@ -391,8 +391,14 @@ class EvidenceArtifact(Base):
     incident: Mapped["Incident"] = relationship(back_populates="evidence_artifacts")
 
 
+TIMELINE_SEQUENCE_CONSTRAINT = "uq_incident_timeline_events_incident_sequence"
+
+
 class IncidentTimelineEvent(Base):
     __tablename__ = "incident_timeline_events"
+    __table_args__ = (
+        UniqueConstraint("incident_id", "sequence", name=TIMELINE_SEQUENCE_CONSTRAINT),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     incident_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("incidents.id"), nullable=False, index=True)

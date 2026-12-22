@@ -12,6 +12,7 @@ only takes effect in a fresh process is the failure this module looks for.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 import uuid
@@ -58,6 +59,11 @@ class AsyncDb:
     def add(self, row):
         self._session.add(row)
 
+    @contextlib.asynccontextmanager
+    async def begin_nested(self):
+        with self._session.begin_nested():
+            yield
+
     def __getattr__(self, name):
         method = getattr(self._session, name)
 
@@ -80,6 +86,9 @@ class Store(dry.FakeStore):
 
     def is_cluster_locked(self, cluster_id):
         return self.locks.get(cluster_id, False)
+
+    def get(self, *_args, **_kwargs):
+        return None
 
     def set(self, *_args, **_kwargs):
         return True
@@ -228,6 +237,14 @@ class Platform:
 
 @pytest.fixture
 def platform(dry_run, monkeypatch, tmp_path):  # noqa: F811
+    engine = create_engine(f"sqlite:///{tmp_path / 'platform.db'}")
+    with saved_cluster(dry_run, monkeypatch, engine, lambda: AsyncDb(engine)) as p:
+        yield p
+
+
+@contextlib.contextmanager
+def saved_cluster(h, monkeypatch, engine, open_session):
+    """One saved cluster and its runtime over a database; yields its `Platform`."""
     from backend import database, models
     from sre_agent import (
         agent_runtime,
@@ -242,8 +259,6 @@ def platform(dry_run, monkeypatch, tmp_path):  # noqa: F811
         severity_telemetry,
     )
 
-    h = dry_run
-    engine = create_engine(f"sqlite:///{tmp_path / 'platform.db'}")
     models.Base.metadata.create_all(engine)
 
     # SQLite drops the offset Postgres keeps.
@@ -290,11 +305,11 @@ def platform(dry_run, monkeypatch, tmp_path):  # noqa: F811
         )
         db.commit()
 
-    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: AsyncDb(engine))
+    monkeypatch.setattr(database, "AsyncSessionLocal", open_session)
     monkeypatch.setattr(database, "SessionLocal", lambda: Session(engine))
 
     async def get_db():
-        async with AsyncDb(engine) as db:
+        async with open_session() as db:
             yield db
 
     monkeypatch.setitem(agent_runtime.app.dependency_overrides, database.get_db, get_db)

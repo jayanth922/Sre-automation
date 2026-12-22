@@ -2997,3 +2997,30 @@ API server count as different. One deployment still writes to one target.
 
 **Rejected alternative.** Relaying the saved credentials to the executors: it
 is the full fix, but needs protected files and the release evaluation gate.
+
+## The acceptance harness runs the bench under real traffic (2026-12-21)
+
+**Decision.** `evals/benchmarks/acceptance.py` wraps `sre_bench.run()`. Beside
+the trials it runs dashboard reads and streams, metric questions, Slack
+questions and a second tenant that asks for everything. Every approval is a
+race: three dashboard presses, one Slack "approve fix" and the second tenant.
+Slack gets a head start in every other race, so each side gets to win. It then
+reads the stores and checks isolation, approvals, spend, settings, traffic and
+outcome. FAIL beats INCOMPLETE beats PASS: a check that saw nothing never passes.
+
+**Reason.** The one paid run has to show that people using the platform do not
+change what the agent does. Slack is driven through the real Bolt app with
+Slack's Web API on loopback, so nothing is posted to a real workspace.
+
+**Consequences.** The harness's approvals are recorded `decided_by="harness"`.
+Its tenant is named `acceptance-…` and removed afterwards; the saved approval
+window is changed to 47 minutes and put back. A criterion lost against the
+quiet run fails the check but is one sample against one: read it before
+blaming the traffic. `--rehearse SECONDS` is the $0 form and refuses to start
+unless spend is halted. It found two product faults, both fixed: simultaneous
+timeline events lost one of the two, and the Slack bot answered nothing once
+`SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` were set.
+
+**Rejected alternative.** An exclusive incident lock around each timeline
+event: it hangs a caller that has updated the incident and emits through a
+second session before committing.

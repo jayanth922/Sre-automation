@@ -1539,6 +1539,7 @@ async def decide_action_approval(
     cluster_id: str,
     approver_user_id: str,
     on_authorized: Optional[Callable[[], Awaitable[None]]] = None,
+    decided_by: str = "human",
 ) -> Optional[str]:
     """Authorize and synchronously resume the one exact graph action pending
     on this ApprovalRequest — the same CAS-then-resume mission_control's
@@ -1671,8 +1672,8 @@ async def decide_action_approval(
             .values(
                 status=models.ApprovalStatus.APPROVED,
                 approver_user_id=uuid.UUID(str(approver_user_id)),
-                # This path is Slack's: a person pressed the button.
-                decided_by="human",
+                # A person, unless the acceptance harness says it is the one asking.
+                decided_by=decided_by,
                 decided_at=now,
             )
         )
