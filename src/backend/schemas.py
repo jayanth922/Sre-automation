@@ -324,6 +324,33 @@ class GateApprovalResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
 
+
+class ApprovalApprover(BaseModel):
+    id: uuid.UUID
+    email: str
+    full_name: Optional[str] = None
+
+
+class ActionApprovalResponse(BaseModel):
+    """One `approval_requests` row: the exact plan a person was asked to
+    authorize, by the hash of its canonical actions, and what became of it.
+
+    `status` is the stored value. A pending request is marked expired only
+    when something next touches it, so `effective_status` reads one past its
+    `expires_at` as expired. `approver` is null when nobody decided it, or
+    when the approver's account was deleted (the foreign key nulls on delete).
+    """
+
+    id: uuid.UUID
+    action_hash: str
+    status: str
+    effective_status: str
+    approver_user_id: Optional[uuid.UUID] = None
+    approver: Optional[ApprovalApprover] = None
+    created_at: datetime
+    expires_at: datetime
+    decided_at: Optional[datetime] = None
+
 # ----------------------------------------------------------------------
 # SLO Schemas
 # ----------------------------------------------------------------------

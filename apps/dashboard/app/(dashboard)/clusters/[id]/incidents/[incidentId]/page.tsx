@@ -19,9 +19,11 @@ import {
 } from "@/lib/console"
 import {
   type AgentMetrics,
+  type ApprovalRecord,
   type GraphStatusLite,
   type JobLite,
   type LiveResult,
+  approvalLink,
   isMissing,
   reportSource,
   timelineReports,
@@ -243,6 +245,9 @@ export default function IncidentConsolePage() {
   // route that maps an incident to its jobs.
   const [jobs, setJobs] = useState<JobLite[] | null>(null)
   const [jobsErr, setJobsErr] = useState<string | null>(null)
+  // Each approval request: the plan hash it bound, who decided it, when it lapses.
+  const [approvals, setApprovals] = useState<ApprovalRecord[] | null>(null)
+  const [approvalsErr, setApprovalsErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [gates, setGates] = useState<GateApproval[]>([])
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -294,6 +299,16 @@ export default function IncidentConsolePage() {
     }
   }, [id])
 
+  const loadApprovals = useCallback(async () => {
+    try {
+      const { data } = await api.get<ApprovalRecord[]>(`/incidents/${incidentId}/approvals`)
+      setApprovals(data)
+      setApprovalsErr(null)
+    } catch (e) {
+      setApprovalsErr(apiErrorDetail(e, "the request failed"))
+    }
+  }, [incidentId])
+
   const loadGates = useCallback(async () => {
     try {
       const { data } = await api.get<GateApproval[]>(`/incidents/${incidentId}/remediation-gates`)
@@ -326,7 +341,8 @@ export default function IncidentConsolePage() {
     loadAgent()
     loadGates()
     loadJobs()
-  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs])
+    loadApprovals()
+  }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals])
 
   // Graph state and gates can change without a stream frame (an interrupt
   // waiting on a person), so they are polled while the incident is live. A
@@ -337,9 +353,10 @@ export default function IncidentConsolePage() {
     const t = setInterval(() => {
       loadStatus()
       loadGates()
+      loadApprovals()
     }, 8000)
     return () => clearInterval(t)
-  }, [resolved, loadStatus, loadGates])
+  }, [resolved, loadStatus, loadGates, loadApprovals])
 
   // A new WebSocket frame for this incident → refetch canonical transcript.
   useEffect(() => {
@@ -350,8 +367,9 @@ export default function IncidentConsolePage() {
       loadAgent()
       loadGates()
       loadJobs()
+      loadApprovals()
     }
-  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadJobs])
+  }, [received, loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals])
 
   const freshness = useFreshness(updatedAt)
 
@@ -468,6 +486,9 @@ export default function IncidentConsolePage() {
             metricsError={agentErr}
             jobs={jobs}
             jobsError={jobsErr}
+            approvals={approvals}
+            approvalsError={approvalsErr}
+            approvalLink={approvalLink(whySource, events)}
           />
 
           {/* timeline */}
