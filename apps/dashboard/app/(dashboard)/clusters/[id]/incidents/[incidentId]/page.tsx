@@ -8,8 +8,8 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { ErrorNote, SectionTitle, Spinner, useFreshness } from "@/components/console/ui"
 import { Account } from "@/components/console/Account"
-import { InlineMarkdown, Markdown } from "@/components/console/Markdown"
-import { Report } from "@/components/console/Report"
+import { Markdown } from "@/components/console/Markdown"
+import { Points, Report } from "@/components/console/Report"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
@@ -26,7 +26,7 @@ import {
 } from "@/lib/console"
 import { accountSentence, accountSpans, actionText, executedActions, totalText } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
-import { reportParts, symptom } from "@/lib/plain"
+import { reportParts, sentences, symptom } from "@/lib/plain"
 import {
   type AgentMetrics,
   type ApprovalRecord,
@@ -451,6 +451,7 @@ export default function IncidentConsolePage() {
   const lastRanked = isMissing(hyp) ? undefined : [...hyp.value].reverse().find((r) => !isMissing(r.ranking) && r.ranking.value.length > 0)
   const topCause = lastRanked && !isMissing(lastRanked.ranking) ? lastRanked.ranking.value[0].hypothesis : null
   const short = tx.summary ? reportParts(tx.summary)?.short : undefined
+  const cause = short?.replace(/\s+/g, " ") ?? topCause ?? (tx.summary ? plainText(tx.summary) : "")
   const executed = executedActions(actReport)
   const planned = actReport?.action_reports ?? []
   const approvalView = approvalsWhy(approvals, approvalsErr, approvalLink(whySource, events))
@@ -486,8 +487,8 @@ export default function IncidentConsolePage() {
         answers={[
           {
             q: "Cause",
-            a: short ? <InlineMarkdown text={short} /> : topCause ? opening(topCause, 230) : tx.summary ? opening(plainText(tx.summary), 230) : "The agent has not named a cause.",
-            note: short || topCause ? "The agent’s own conclusion, not independently confirmed" : undefined,
+            a: cause ? <Points points={sentences(cause)} /> : "The agent has not named a cause.",
+            note: short || topCause ? "This is the agent’s diagnosis, not a confirmed fact." : undefined,
           },
           {
             q: executed.length > 0 ? "Fix" : planned.length > 0 ? "Proposed fix" : "Fix",

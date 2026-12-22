@@ -107,6 +107,7 @@
 .sx-answers{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr));gap:22px 32px;margin:26px 0 0;padding-top:22px;border-top:1px solid var(--rule)}
 .sx-answers dt{font-size:13.5px;color:var(--ink3);margin:0 0 4px}
 .sx-answers dd{margin:0;font-size:15px;line-height:1.5;overflow-wrap:anywhere}
+.sx-answers .sx-doc{line-height:1.5}.sx-answers .sx-doc ul{padding-left:18px;margin-bottom:8px}
 .sx-answers dd code{font-family:var(--f-mono);font-size:.9em}
 .sx-answers dd small{display:block;font-size:13px;color:var(--ink3);margin-top:3px}
 .sx-by{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink3)}

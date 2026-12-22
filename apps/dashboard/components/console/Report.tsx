@@ -3,7 +3,8 @@ import { type ReportPart, reportParts } from "@/lib/plain"
 
 const SHOWN = 3
 
-function Points({ points }: { points: string[] }) {
+/** One point to a line, the first few shown and the rest a click away. */
+export function Points({ points }: { points: string[] }) {
   const list = (xs: string[]) => <ul>{xs.map((p, i) => <li key={i}><InlineMarkdown text={p} /></li>)}</ul>
   const more = points.length - SHOWN
   // One left over is not worth a click.
