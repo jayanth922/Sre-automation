@@ -67,6 +67,9 @@ data:
   # workloads run in. Empty = the executor refuses every action (safe default).
   # Client-specific allowlists belong in an overlay under examples/.
   EXECUTOR_ALLOWED_NAMESPACES: ""
+  # What this deployment writes to; a cluster that saves another is refused.
+  EXECUTOR_K8S_API_SERVER: ""
+  GITHUB_REPO: ""
   EXECUTOR_MIN_REPLICAS: "1"
 
   # --- Agent observability / tracing ---

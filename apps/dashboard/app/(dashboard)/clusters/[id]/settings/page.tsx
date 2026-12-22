@@ -369,7 +369,7 @@ export default function SettingsPage() {
                   onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })}
                 />
                 <div style={{ color: "var(--ink3)", fontSize: 11, marginTop: 4 }}>
-                  Required for code-change remediation (revert PRs, patches) against the repo above. Write-only — never echoed back.
+                  Used to read the repo above. Pull requests are opened with this deployment&apos;s own token, and refused if it writes to a different repo. Write-only — never echoed back.
                 </div>
               </div>
               <div>
@@ -396,7 +396,7 @@ export default function SettingsPage() {
                   onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })}
                 />
                 <div style={{ color: "var(--ink3)", fontSize: 11, marginTop: 4 }}>
-                  Required for Kubernetes remediation actions (rollback, restart, scale) against this cluster. Write-only — never echoed back.
+                  Used to read this cluster. Fixes (rollback, restart, scale) use this deployment&apos;s own credentials, and are refused if it writes to a different API server. Write-only — never echoed back.
                 </div>
               </div>
             </div>

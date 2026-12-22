@@ -310,6 +310,9 @@ def platform(dry_run, monkeypatch, tmp_path):  # noqa: F811
     for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS"):
         monkeypatch.setenv(f"MCP_{name}_URI", f"http://mcp.dry-run/{name.lower()}")
     monkeypatch.setenv("MCP_SERVICE_TOKEN", "dry-run-service-token")
+    # What the deployment writes to: the targets saved before each test.
+    monkeypatch.setenv("EXECUTOR_K8S_API_SERVER", "https://K8S.before:443/")
+    monkeypatch.setenv("GITHUB_REPO", "Before/repo")
 
     class McpClient:
         def __init__(self, config):
@@ -549,6 +552,22 @@ def test_llm_settings_reach_the_console(platform):
     run(body())
 
 
+def _code_fix_params():
+    return _workflow.IncidentRemediationInput(
+        incident_id=dry.INCIDENT,
+        organization_id=dry.ORG,
+        cluster_id=dry.CLUSTER,
+        action_type="code_fix",
+        target="checkout",
+        runner_image="runner:1",
+        baseline_command=[],
+        candidate_command=[],
+        patch="",
+        failure_signature="x",
+        repo="org/repo",
+    )
+
+
 def test_llm_settings_reach_the_code_fix_writer(platform, monkeypatch):
     from temporalio.testing import ActivityEnvironment
 
@@ -571,19 +590,7 @@ def test_llm_settings_reach_the_code_fix_writer(platform, monkeypatch):
 
     async def body():
         await platform.save(llm_api_key="sk-ant-saved", llm_model=SAVED_MODEL)
-        params = _workflow.IncidentRemediationInput(
-            incident_id=dry.INCIDENT,
-            organization_id=dry.ORG,
-            cluster_id=dry.CLUSTER,
-            action_type="code_fix",
-            target="checkout",
-            runner_image="runner:1",
-            baseline_command=[],
-            candidate_command=[],
-            patch="",
-            failure_signature="x",
-            repo="org/repo",
-        )
+        params = _code_fix_params()
         await ActivityEnvironment().run(_workflow.generate_patch_activity, params)
         assert used == [("sk-ant-saved", SAVED_MODEL)]
 
@@ -672,6 +679,64 @@ def test_emergency_lock_stops_an_approved_write(platform, locked):
         await platform.next_incident()
         await platform.approve()
         assert bool(platform.h.cluster.patches) is not locked
+
+    run(body())
+
+
+# -- writes go where the reads came from --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "saved_server, allowed",
+    [("https://k8s.before", True), ("https://k8s.other", False), ("", True)],
+)
+def test_a_write_to_another_kubernetes_is_blocked_in_the_plan(platform, saved_server, allowed):
+    async def body():
+        await platform.after(k8s_api_server=saved_server)
+        [action] = (await platform.act_report())["action_reports"]
+        assert (action["decision"] == "requires_approval") is allowed
+        if not allowed:
+            assert "k8s.other" in action["reason"]
+            # A blocked plan still pauses for a person; approving releases nothing.
+            await platform.approve()
+            assert platform.h.cluster.patches == []
+
+    run(body())
+
+
+def test_a_target_saved_after_the_plan_stops_the_approved_write(platform):
+    async def body():
+        await platform.cache_runtime()
+        await platform.next_incident()
+        await platform.save(k8s_api_server="https://k8s.other")
+        try:
+            await platform.approve()
+        except _approval_flow.ApprovalValidationError:
+            pass  # refusing the approval itself is as good
+        assert platform.h.cluster.patches == []
+
+    run(body())
+
+
+def test_a_code_fix_for_another_repository_is_never_written(platform, monkeypatch):
+    from temporalio.testing import ActivityEnvironment
+
+    from sre_agent import executor
+
+    async def unreachable(*_args, **_kwargs):
+        raise AssertionError("reached the repository")
+
+    monkeypatch.setattr(_workflow, "_run_git", unreachable)
+    monkeypatch.setattr(executor, "build_github_exec_tool_caller", unreachable)
+
+    async def body():
+        await platform.save(github_repo="other/repo")
+        params = _code_fix_params()
+        env = ActivityEnvironment()
+        patch = await env.run(_workflow.generate_patch_activity, params)
+        assert patch.status == "FAILED" and "other/repo" in patch.detail
+        pr = await env.run(_workflow.raise_pr_activity, params)
+        assert pr.status == "PR_CREATION_FAILED" and "other/repo" in pr.detail
 
     run(body())
 

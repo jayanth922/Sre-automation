@@ -336,6 +336,14 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
             PatchGenerationResult("FAILED", detail="No repo configured (GITHUB_REPO env var); cannot generate a patch.")
         )
 
+    from .write_target import write_target_mismatch
+
+    # Before any model call: a fix for another repository could not be raised.
+    context = await _execution_context_for(params.organization_id, params.cluster_id)
+    mismatch = write_target_mismatch("code_fix", context)
+    if mismatch:
+        return await _finish(PatchGenerationResult("FAILED", detail=f"target_mismatch: {mismatch}"))
+
     token = os.getenv("GITHUB_TOKEN", "")
     repo_url = _repo_clone_url(params.repo, token)
 
@@ -374,7 +382,6 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
             step="run_actor", status="STARTED", detail=f"Target: {params.target}",
         )
         runtime = get_agent_runtime(workdir=clone_dir)
-        context = await _execution_context_for(params.organization_id, params.cluster_id)
         with cluster_llm(context):
             result = await asyncio.to_thread(runtime.run, task)
 
@@ -426,9 +433,13 @@ async def raise_pr_activity(params: IncidentRemediationInput) -> PrResult:
     """
     from .executor import _structured_payload, build_github_exec_tool_caller
     from .mutation_gateway import MutationRejected, _incident_mutation_guard
+    from .write_target import write_target_mismatch
 
     try:
         ctx = await _execution_context_for(params.organization_id, params.cluster_id)
+        mismatch = write_target_mismatch("code_fix", ctx)
+        if mismatch:
+            return PrResult("PR_CREATION_FAILED", f"target_mismatch: {mismatch}")
         github_caller = await build_github_exec_tool_caller(ctx)
     except Exception as exc:
         return PrResult("PR_CREATION_FAILED", f"Could not build github-exec tool caller: {exc}")
