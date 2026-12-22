@@ -38,36 +38,39 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63–#66 (19-page audit `docs/ai/FRONTEND_AUDIT.md`; Connections,
-  password, invitations; "Why this happened" panel, clicked through at
-  `5cf516f`, $0) and #67 (`verify_live` keeps `original_value`: 1.0 on the
-  alert path, null on the error-rate fallback) merged: master `6ce59fa`.
-- PR #68 merged (master `38a1cf4`): one act report for the incident page,
-  chosen by `reportSource`: the timeline `act` event, else
-  `values.metadata.act_report` (labelled plan or unconfirmed), else the
-  `approval` event's plan. Confirmed on the Codespace ($0): 25 of 43 incidents
-  hold the metadata copy, equal to the timeline's; the panel names its source.
-- Rehearsals 4–8 VERIFIED_RECOVERED; 8 (`7ef6b8a9`) is reference.
+- PRs #63–#67 merged: 19-page audit (`docs/ai/FRONTEND_AUDIT.md`),
+  Connections, password, invitations, the "Why this happened" panel, and
+  `verify_live` keeping `original_value`.
+- PRs #68–#69 merged (master `f673eac`): one act report for the incident
+  page, chosen by `reportSource` (timeline `act` event, else
+  `values.metadata.act_report`, else the `approval` event's plan). Confirmed
+  on the Codespace at `38a1cf4` ($0).
+- Branch `approval-binding-route` (offline-verified, **not pushed**):
+  `GET /incidents/{id}/approvals` (`mission_control.list_incident_approvals`)
+  returns each request's `action_hash`, status, approver, decided and expiry
+  times; the Why panel's Approval card ties it to the plan shown. No
+  migration, no protected path. Not clicked through.
+- Rehearsals 4–8 VERIFIED_RECOVERED; 8 is reference.
 - **Dev split: 7 of 8 scenarios pass every gradable criterion** (comparable,
   pinned, harness-approved; INCOMPLETE only for the missing calibrated judge).
   - Batch on `3e216fc`, $7.12 (`docs/ai/AI_RESULTS.md`); leak scenario
     blocked (meridian-shop limit).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
   when work pauses). Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `38a1cf4` (recorded; boot restores it). Wake: `codespace_boot.sh` twice.
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `38a1cf4` (boot restores
+  it). Wake: `codespace_boot.sh` twice.
   `cs_sync_deploy.sh <sha>` deploys; `cs_launch.sh --preflight` is $0.
 
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
   how it shows what the agent did and why, not SaaS features. The wrong-key
-  fix is confirmed. Open: `/agent-metrics` recorders are in memory; no
-  approval-binding route.
+  fix is confirmed. Open: `/agent-metrics` recorders are in memory.
 - Learning on teaches the agent each run: back up and clear learned items
   (with approval). None are live.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge catches planted errors
-  but failed all 12 real causal chains: single evidence entries only, opens
-  no gate. Data: main checkout `reports/judge-calibration-20261220-12cases/`.
+  but failed all 12 real causal chains; opens no gate. Data: main checkout
+  `reports/judge-calibration-20261220-12cases/`.
 - Not fixed: the bench alerts before the rule's hold; a failed run can
   overwrite a verified `RB-AUTO-*` page; a no-error leak measures SEV4.
 
@@ -85,8 +88,8 @@ Rule: batch fixes, verify offline, then spend.
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (31 cases) pass.
-- Wiring tests: 42 passed.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (44 cases) pass.
+- Wiring tests: 43 passed. `tests/test_approval_binding_route.py`: 10 passed.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -100,8 +103,7 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-FRONTEND_AUDIT item 3: make the trace recorders durable so run cost,
-tokens and completeness survive an API restart, or add the approval-binding
-route (`action_hash`, approver, expiry). Pick one; check protected paths
-first.
-Optional paid: dev batch n=3 on `3e216fc` (≈$23).
+With sign-off: push `approval-binding-route`, open its PR, then click the
+Approval card through on the Codespace ($0, an approved incident). After
+that, FRONTEND_AUDIT item 3's other gap, durable trace recorders (sized in
+the audit). Optional paid: dev batch n=3 on `3e216fc` (≈$23).

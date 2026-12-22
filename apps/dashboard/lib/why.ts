@@ -1,7 +1,7 @@
 /**
- * "Why this happened": the incident page's account of each decision, the
- * recovery probe and the run, derived from what /status, /agent-metrics and
- * the cluster's job list already return.
+ * "Why this happened": the incident page's account of each decision, its
+ * approval, the recovery probe and the run, derived from what /status,
+ * /approvals, /agent-metrics and the cluster's job list already return.
  *
  * Every field is either a value or the reason it is absent. The panel prints
  * the reason, so a field the backend did not record reads as "not recorded,
@@ -82,6 +82,9 @@ export interface ActReport {
   verification_error_type?: string
   remediation_halted?: { reason?: string; source?: string }
   live_error?: string
+  /** Set by act_gate only when the approval's hash equals the one it
+   * recomputed from the plan it was about to run (graph_builder.py). */
+  approval?: { status?: string; approval_request_id?: string; action_hash?: string }
 }
 
 /** One record of `metadata.write_preconditions` or `metadata.rollback_bindings`. */
@@ -627,6 +630,191 @@ export function probeWhy(report: ActReport | null | undefined, stage: ReportStag
       promql: text(v.promql) || undefined,
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// Approval binding
+// ---------------------------------------------------------------------------
+
+/** One row of GET /incidents/{id}/approvals (mission_control.list_incident_approvals). */
+export interface ApprovalRecord {
+  id: string
+  /** sha256 of the plan's canonical actions; the approve route and act_gate refuse any other. */
+  action_hash: string
+  /** As stored. A pending row is marked expired only when something next touches it. */
+  status: string
+  /** `status`, except a pending row past `expires_at` reads expired. */
+  effective_status: string
+  approver_user_id?: string | null
+  approver?: { id: string; email: string; full_name?: string | null } | null
+  created_at: string
+  expires_at: string
+  decided_at?: string | null
+}
+
+/** The approval request the run itself names, and where it names it. */
+export interface ApprovalLink {
+  id: string
+  hash: string | null
+  /** `act_report`: act_gate recomputed the hash from the plan it ran and it
+   * matched. `graph`: the latest plan in graph state opened this request.
+   * `timeline`: the latest approval event names it. */
+  via: "act_report" | "graph" | "timeline"
+  /** Graph state records the gate accepting this approval. */
+  approvedInGraph: boolean
+}
+
+function linkFrom(raw: unknown): { id: string; hash: string | null } | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as { approval_request_id?: unknown; action_hash?: unknown }
+  const id = text(r.approval_request_id)
+  return id ? { id, hash: text(r.action_hash) || null } : null
+}
+
+/**
+ * Which approval request the shown report belongs to.
+ *
+ * 1. The act report's own `approval`, which act_gate copies in only when the
+ *    hash matches the plan it is about to run.
+ * 2. Graph state's `pending_approval`: approval_prepare sets it for each plan
+ *    that needs a person and drops it for one that does not, so it is the
+ *    latest plan's request. `metadata.approval` is never cleared and can be a
+ *    previous run's, so it only confirms a match, never names a request.
+ * 3. The latest `approval` timeline event, when graph state is gone.
+ */
+export function approvalLink(
+  source: Field<ReportSource>,
+  events: readonly TimelineEventLite[],
+): ApprovalLink | null {
+  if (!isMissing(source)) {
+    const verified = linkFrom(source.value.report.approval)
+    if (verified) return { ...verified, via: "act_report", approvedInGraph: true }
+    const metadata = source.value.metadata ?? {}
+    const pending = linkFrom(metadata.pending_approval)
+    if (pending) {
+      const approved = linkFrom(metadata.approval)
+      const status = (metadata.approval as { status?: unknown } | undefined)?.status
+      return {
+        ...pending,
+        via: "graph",
+        approvedInGraph: approved?.id === pending.id && status === "approved",
+      }
+    }
+  }
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].event_type !== "approval") continue
+    const named = linkFrom(events[i].payload)
+    if (named) return { ...named, via: "timeline", approvedInGraph: false }
+  }
+  return null
+}
+
+/** `2026-12-21 12:00 UTC`, or the input if it is not a time. */
+export function fmtTime(iso: string | null | undefined): string {
+  const t = iso ? Date.parse(iso) : NaN
+  if (Number.isNaN(t)) return text(iso)
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`
+}
+
+export const APPROVAL_STATUS: Record<string, { label: string; tone: string }> = {
+  pending: { label: "awaiting approval", tone: "warn" },
+  approved: { label: "approved", tone: "ok" },
+  rejected: { label: "rejected", tone: "crit" },
+  expired: { label: "expired", tone: "neutral" },
+}
+
+export interface ApprovalRow {
+  id: string
+  status: { label: string; tone: string }
+  hash: string
+  requested: string
+  expires: string
+  closed: Field<string>
+  approver: Field<string>
+  /** How this request relates to the plan above, when the run names it. */
+  link?: { text: string; tone: "ok" | "warn" }
+}
+
+export interface ApprovalsWhy {
+  rows: Field<ApprovalRow[]>
+  /** The run names a request that has no record. */
+  orphan?: string
+}
+
+function approverField(r: ApprovalRecord, effective: string): Field<string> {
+  const a = r.approver
+  if (a && text(a.email)) {
+    return { value: text(a.full_name) ? `${text(a.full_name)} (${text(a.email)})` : text(a.email) }
+  }
+  if (text(r.approver_user_id)) {
+    return { missing: `User ${text(r.approver_user_id).slice(0, 8)}, no longer in this organization.` }
+  }
+  if (effective === "approved" || effective === "rejected") {
+    return { missing: "Not named: the approver's account was deleted after the decision." }
+  }
+  if (effective === "pending") return { missing: "Nobody yet." }
+  return { missing: "Nobody: the request lapsed, or was withdrawn when the incident resolved, before anyone decided." }
+}
+
+function closedField(r: ApprovalRecord, effective: string): Field<string> {
+  if (r.status === "pending") {
+    return effective === "expired"
+      ? { missing: `Never marked: the window closed at ${fmtTime(r.expires_at)} and nothing has touched the request since.` }
+      : { missing: "Still open." }
+  }
+  if (!text(r.decided_at)) return { missing: "Closed, but no time was recorded." }
+  return { value: r.status === "expired" ? `marked expired ${fmtTime(r.decided_at)}` : fmtTime(r.decided_at) }
+}
+
+function linkNote(r: ApprovalRecord, link: ApprovalLink): ApprovalRow["link"] {
+  if (link.hash && link.hash !== r.action_hash) {
+    return {
+      tone: "warn",
+      text: `The run names this request with a different hash (${link.hash.slice(0, 12)}…). The approve route and the act step both refuse a mismatch.`,
+    }
+  }
+  if (link.via === "act_report") {
+    return { tone: "ok", text: "The plan above: the act step recomputed its hash before writing and found it equal to this one." }
+  }
+  if (link.via === "graph") {
+    return {
+      tone: "ok",
+      text: link.approvedInGraph
+        ? "The plan above opened this request and the gate accepted the approval; the act step checks the hash again before it writes."
+        : "The plan above opened this request.",
+    }
+  }
+  return { tone: "ok", text: "The plan above opened this request (from the timeline's approval event)." }
+}
+
+export function approvalsWhy(
+  records: ApprovalRecord[] | null,
+  error: string | null,
+  link: ApprovalLink | null,
+): ApprovalsWhy {
+  if (error) return { rows: { missing: `Could not read the approval records: ${error}` } }
+  if (!records) return { rows: { missing: "Loading the approval records." } }
+  const orphan =
+    link && !records.some((r) => r.id === link.id)
+      ? `The run names approval request ${link.id.slice(0, 8)}, but this incident has no record of it.`
+      : undefined
+  if (records.length === 0) {
+    return { rows: { missing: "No plan for this incident opened an approval request." }, orphan }
+  }
+  const rows = records.map((r) => {
+    const effective = text(r.effective_status) || text(r.status)
+    return {
+      id: r.id,
+      status: APPROVAL_STATUS[effective] ?? { label: effective || "unknown", tone: "neutral" },
+      hash: r.action_hash,
+      requested: fmtTime(r.created_at),
+      expires: fmtTime(r.expires_at),
+      closed: closedField(r, effective),
+      approver: approverField(r, effective),
+      link: link && link.id === r.id ? linkNote(r, link) : undefined,
+    }
+  })
+  return { rows: { value: rows }, orphan }
 }
 
 // ---------------------------------------------------------------------------

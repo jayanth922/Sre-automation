@@ -278,6 +278,7 @@ def _function_source(relative_path: str, function_name: str) -> str:
         ("src/sre_agent/api/v1/mission_control.py", "get_incident_audit_logs", "get_owned_incident"),
         ("src/sre_agent/api/v1/mission_control.py", "get_incident_status", "get_owned_incident"),
         ("src/sre_agent/api/v1/mission_control.py", "get_incident_agent_metrics", "get_owned_incident"),
+        ("src/sre_agent/api/v1/mission_control.py", "list_incident_approvals", "get_owned_incident"),
         ("src/sre_agent/api/v1/mission_control.py", "approve_incident_action", "get_owned_incident"),
         ("src/sre_agent/api/v1/slos.py", "create_slo", "get_owned_cluster"),
         ("src/sre_agent/api/v1/slos.py", "list_slos", "get_owned_cluster"),

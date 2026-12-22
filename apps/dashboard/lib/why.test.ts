@@ -1,12 +1,15 @@
 // Run: `npm test` (node --test; Node 24 strips the types itself).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import type { ActReport, AgentMetrics, Field, JobLite, TimelineReports } from "./why.ts"
+import type { ActReport, AgentMetrics, ApprovalRecord, Field, JobLite, ReportSource, TimelineReports } from "./why.ts"
 import {
   actionWhys,
+  approvalLink,
+  approvalsWhy,
   completenessWhy,
   costWhy,
   describeReason,
+  fmtTime,
   manifestWhy,
   planWhy,
   probeWhy,
@@ -498,4 +501,174 @@ test("trace completeness lists its reasons in plain words, keeping the codes", (
 test("an unknown reason code passes through rather than vanishing", () => {
   assert.equal(describeReason("some_new_reason"), "some new reason")
   assert.match(describeReason("root_trace_not_recorded"), /in memory/)
+})
+
+// ---------------------------------------------------------------- approval
+
+const REQ_A = "11111111-1111-1111-1111-111111111111"
+const REQ_B = "22222222-2222-2222-2222-222222222222"
+const PLAN_HASH = "c".repeat(64)
+const OTHER_HASH = "d".repeat(64)
+
+function record(over: Partial<ApprovalRecord> = {}): ApprovalRecord {
+  return {
+    id: REQ_A,
+    action_hash: PLAN_HASH,
+    status: "pending",
+    effective_status: "pending",
+    approver_user_id: null,
+    approver: null,
+    created_at: "2026-12-21T12:00:00Z",
+    expires_at: "2026-12-21T12:30:00+00:00",
+    decided_at: null,
+    ...over,
+  }
+}
+
+function src(report: ActReport, metadata: Record<string, unknown> | null = null): Field<ReportSource> {
+  return { value: { report, stage: "act", source: "test", metadata } }
+}
+
+test("times read as minutes in UTC, and a non-time passes through", () => {
+  assert.equal(fmtTime("2026-12-21T12:30:45+00:00"), "2026-12-21 12:30 UTC")
+  assert.equal(fmtTime("2026-12-21T14:30:00+02:00"), "2026-12-21 12:30 UTC")
+  assert.equal(fmtTime("soon"), "soon")
+  assert.equal(fmtTime(null), "")
+})
+
+test("the act report's approval wins: act_gate copies it in only on a hash match", () => {
+  const report: ActReport = { approval: { status: "approved", approval_request_id: REQ_A, action_hash: PLAN_HASH } }
+  const link = approvalLink(src(report, { pending_approval: { approval_request_id: REQ_B } }), [
+    { event_type: "approval", payload: { approval_request_id: REQ_B } },
+  ])
+  assert.deepEqual(link, { id: REQ_A, hash: PLAN_HASH, via: "act_report", approvedInGraph: true })
+})
+
+test("graph state's pending request names the latest plan; a stale metadata.approval only confirms", () => {
+  const stale = approvalLink(
+    src({}, {
+      pending_approval: { approval_request_id: REQ_B, action_hash: PLAN_HASH },
+      approval: { status: "approved", approval_request_id: REQ_A, action_hash: OTHER_HASH },
+    }),
+    [],
+  )
+  assert.deepEqual(stale, { id: REQ_B, hash: PLAN_HASH, via: "graph", approvedInGraph: false })
+  const accepted = approvalLink(
+    src({}, {
+      pending_approval: { approval_request_id: REQ_B, action_hash: PLAN_HASH },
+      approval: { status: "approved", approval_request_id: REQ_B, action_hash: PLAN_HASH },
+    }),
+    [],
+  )
+  assert.equal(accepted?.approvedInGraph, true)
+})
+
+test("with graph state gone, the latest approval event names the request", () => {
+  const link = approvalLink({ missing: "no report" }, [
+    { event_type: "approval", payload: { approval_request_id: REQ_A } },
+    { event_type: "act", payload: { approval_request_id: "not-an-approval-event" } },
+    { event_type: "approval", payload: { approval_request_id: REQ_B, action_hash: PLAN_HASH } },
+  ])
+  assert.deepEqual(link, { id: REQ_B, hash: PLAN_HASH, via: "timeline", approvedInGraph: false })
+  assert.equal(approvalLink({ missing: "no report" }, []), null)
+})
+
+test("approval records: an error, loading and none each say why", () => {
+  assert.match(missing(approvalsWhy(null, "503 down", null).rows), /Could not read the approval records: 503 down/)
+  assert.match(missing(approvalsWhy(null, null, null).rows), /Loading/)
+  const none = approvalsWhy([], null, null)
+  assert.match(missing(none.rows), /No plan for this incident opened an approval request/)
+  assert.equal(none.orphan, undefined)
+})
+
+test("an approved request names its approver and when it was decided", () => {
+  const [row] = value(
+    approvalsWhy(
+      [
+        record({
+          status: "approved",
+          effective_status: "approved",
+          approver_user_id: "u1",
+          approver: { id: "u1", email: "oncall@example.com", full_name: "On Call" },
+          decided_at: "2026-12-21T12:05:00Z",
+        }),
+      ],
+      null,
+      null,
+    ).rows,
+  )
+  assert.deepEqual(row.status, { label: "approved", tone: "ok" })
+  assert.equal(value(row.approver), "On Call (oncall@example.com)")
+  assert.equal(value(row.closed), "2026-12-21 12:05 UTC")
+  assert.equal(row.requested, "2026-12-21 12:00 UTC")
+  assert.equal(row.expires, "2026-12-21 12:30 UTC")
+  assert.equal(row.hash, PLAN_HASH)
+  assert.equal(row.link, undefined)
+})
+
+test("a pending request past its window reads expired and says it was never marked", () => {
+  const [row] = value(approvalsWhy([record({ effective_status: "expired" })], null, null).rows)
+  assert.deepEqual(row.status, { label: "expired", tone: "neutral" })
+  assert.match(missing(row.closed), /Never marked: the window closed at 2026-12-21 12:30 UTC/)
+  assert.match(missing(row.approver), /lapsed/)
+})
+
+test("an open request has no approver and is still open", () => {
+  const [row] = value(approvalsWhy([record()], null, null).rows)
+  assert.deepEqual(row.status, { label: "awaiting approval", tone: "warn" })
+  assert.equal(missing(row.approver), "Nobody yet.")
+  assert.equal(missing(row.closed), "Still open.")
+})
+
+test("a stored expiry shows when it was marked; a deleted approver is said, not blank", () => {
+  const [expired, orphaned] = value(
+    approvalsWhy(
+      [
+        record({ status: "expired", effective_status: "expired", decided_at: "2026-12-21T12:31:00Z" }),
+        record({ id: REQ_B, status: "approved", effective_status: "approved", decided_at: "2026-12-21T12:01:00Z" }),
+      ],
+      null,
+      null,
+    ).rows,
+  )
+  assert.equal(value(expired.closed), "marked expired 2026-12-21 12:31 UTC")
+  assert.match(missing(orphaned.approver), /account was deleted/)
+})
+
+test("an approver id outside the organization is named by id, not dropped", () => {
+  const [row] = value(
+    approvalsWhy([record({ status: "approved", effective_status: "approved", approver_user_id: "abcdef12-3456" })], null, null)
+      .rows,
+  )
+  assert.match(missing(row.approver), /User abcdef12, no longer in this organization/)
+})
+
+test("the request the run names is marked, and how it is bound is said", () => {
+  const records = [record({ id: REQ_B }), record()]
+  const verified = value(
+    approvalsWhy(records, null, { id: REQ_A, hash: PLAN_HASH, via: "act_report", approvedInGraph: true }).rows,
+  )
+  assert.equal(verified[0].link, undefined)
+  assert.equal(verified[1].link?.tone, "ok")
+  assert.match(verified[1].link?.text ?? "", /recomputed its hash before writing/)
+  const graph = value(approvalsWhy(records, null, { id: REQ_B, hash: null, via: "graph", approvedInGraph: true }).rows)
+  assert.match(graph[0].link?.text ?? "", /gate accepted the approval/)
+  const timeline = value(approvalsWhy(records, null, { id: REQ_B, hash: null, via: "timeline", approvedInGraph: false }).rows)
+  assert.match(timeline[0].link?.text ?? "", /timeline's approval event/)
+})
+
+test("a hash that differs from the record's is a warning, whatever names it", () => {
+  const [row] = value(
+    approvalsWhy([record()], null, { id: REQ_A, hash: OTHER_HASH, via: "act_report", approvedInGraph: true }).rows,
+  )
+  assert.equal(row.link?.tone, "warn")
+  assert.match(row.link?.text ?? "", /different hash \(dddddddddddd…\)/)
+})
+
+test("a request the run names but the table lacks is reported", () => {
+  const link = { id: REQ_B, hash: null, via: "timeline" as const, approvedInGraph: false }
+  assert.match(approvalsWhy([record()], null, link).orphan ?? "", /names approval request 22222222, but this incident has no record/)
+  const empty = approvalsWhy([], null, link)
+  assert.ok(empty.orphan)
+  missing(empty.rows)
 })

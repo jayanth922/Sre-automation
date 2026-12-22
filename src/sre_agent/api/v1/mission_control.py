@@ -21,6 +21,7 @@ from sre_agent.approval_flow import (
     ApprovalValidationError,
     compute_action_hash,
     current_approval_interrupt,
+    is_expired,
     record_resumed_run,
     resume_remediation_config,
     validate_pending_approval,
@@ -906,6 +907,84 @@ async def _incident_spend_ledger(incident_id: str) -> dict:
         "incident_calls": reading.get("incident_calls"),
         "basis": "settled_actual_plus_unsettled_worst_case",
     }
+
+
+def approval_view(
+    request: models.ApprovalRequest,
+    approver: Optional[models.User],
+    now: datetime,
+) -> Dict[str, Any]:
+    """One approval request as the dashboard reads it.
+
+    The stored status is reactive: nothing sweeps a pending request when its
+    window closes, so `effective_status` says expired for one past
+    `expires_at` rather than leave the dashboard claiming it can still be
+    approved.
+    """
+    stored = str(getattr(request.status, "value", request.status))
+    effective = stored
+    if stored == models.ApprovalStatus.PENDING.value and is_expired(
+        request.expires_at, now
+    ):
+        effective = models.ApprovalStatus.EXPIRED.value
+    return {
+        "id": request.id,
+        "action_hash": request.action_hash,
+        "status": stored,
+        "effective_status": effective,
+        "approver_user_id": request.approver_user_id,
+        "approver": (
+            {
+                "id": approver.id,
+                "email": approver.email,
+                "full_name": approver.full_name,
+            }
+            if approver is not None
+            else None
+        ),
+        "created_at": request.created_at,
+        "expires_at": request.expires_at,
+        "decided_at": request.decided_at,
+    }
+
+
+@router.get(
+    "/{incident_id}/approvals",
+    response_model=List[schemas.ActionApprovalResponse],
+)
+async def list_incident_approvals(
+    incident_id: str,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+    owned_incident: models.Incident = Depends(get_owned_incident),
+):
+    """Every approval this incident's plans asked for, newest first.
+
+    Each request binds one exact plan by `action_hash`; the approve route
+    refuses any other hash, and act_gate recomputes it from the plan it is
+    about to run. This is the read side: the bound hash, who decided and
+    when, and when the request lapses. Scoped like the approve route, to the
+    incident, its cluster and the caller's organization; the approver is
+    named only if they belong to that organization.
+    """
+    result = await db.execute(
+        select(models.ApprovalRequest, models.User)
+        .outerjoin(
+            models.User,
+            (models.User.id == models.ApprovalRequest.approver_user_id)
+            & (models.User.org_id == user.org_id),
+        )
+        .where(
+            models.ApprovalRequest.incident_id == owned_incident.id,
+            models.ApprovalRequest.organization_id == user.org_id,
+            models.ApprovalRequest.cluster_id == owned_incident.cluster_id,
+        )
+        .order_by(
+            desc(models.ApprovalRequest.created_at), desc(models.ApprovalRequest.id)
+        )
+    )
+    now = datetime.now(timezone.utc)
+    return [approval_view(request, approver, now) for request, approver in result.all()]
 
 
 @router.post("/{incident_id}/approve")

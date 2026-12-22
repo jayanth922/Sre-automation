@@ -602,6 +602,27 @@ def test_why_panel_shows_every_field_or_says_it_is_missing():
     assert "/jobs?job=${m.jobId}" in panel
 
 
+def test_why_panel_reads_the_approval_binding_from_its_route():
+    """`approval_requests` holds the plan hash each request bound, who decided
+    it and when it lapses; the panel reads them from /approvals, with the
+    route's error, and ties the request to the plan the run names."""
+    src = _INCIDENT_PAGE.read_text()
+    assert "`/incidents/${incidentId}/approvals`" in src
+    for prop in ("approvals={approvals}", "approvalsError={approvalsErr}",
+                 "approvalLink={approvalLink(whySource, events)}"):
+        assert prop in src, prop
+    # Approvals change without a stream frame (a window closing), so they are
+    # polled with graph state while the incident is live.
+    poll = src.split("const t = setInterval(", 1)[1].split("}, 8000)", 1)[0]
+    assert "loadApprovals()" in poll
+    panel = _WHY_PANEL.read_text()
+    for label in ("Plan hash", "Approver", "Requested", "Expires", "Closed"):
+        assert f">{label}<" in panel, label
+    assert "approvalsWhy(approvals, approvalsError, approvalLink)" in panel
+    route = (_ROOT / "src" / "sre_agent" / "api" / "v1" / "mission_control.py").read_text()
+    assert '"/{incident_id}/approvals"' in route
+
+
 def test_jobs_page_opens_the_job_named_in_the_url():
     src = _JOBS_PAGE.read_text()
     assert 'new URLSearchParams(window.location.search).get("job")' in src

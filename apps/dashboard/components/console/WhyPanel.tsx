@@ -5,11 +5,15 @@ import Link from "next/link"
 import {
   type ActionWhy,
   type AgentMetrics,
+  type ApprovalLink,
+  type ApprovalRecord,
+  type ApprovalsWhy,
   type Binding,
   type Field,
   type JobLite,
   type ReportSource,
   actionWhys,
+  approvalsWhy,
   completenessWhy,
   costWhy,
   fmtNum,
@@ -105,6 +109,65 @@ function ActionCard({ a }: { a: ActionWhy }) {
 
 const PROBE_TONE: Record<string, string> = { RESOLVED: "ok", FAILED: "crit", UNKNOWN: "warn" }
 
+function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
+  const rows = isMissing(approval.rows) ? [] : approval.rows.value
+  const head = rows.find((r) => r.link) ?? rows[0]
+  return (
+    <div className="sx-action" style={{ marginBottom: 10 }}>
+      <div className="at">
+        {head ? (
+          <span className={`sx-badge ${head.status.tone}`}>{head.status.label}</span>
+        ) : (
+          <span className="sx-badge neutral">no approval</span>
+        )}
+        Approval
+        {rows.length > 0 && (
+          <span style={{ color: "var(--ink3)" }}>
+            {" "}· {rows.length} request{rows.length === 1 ? "" : "s"}, newest first
+          </span>
+        )}
+      </div>
+      {isMissing(approval.rows) ? (
+        <div className="sx-why-grid">
+          <span className="na">{approval.rows.missing}</span>
+        </div>
+      ) : (
+        <>
+          <div className="sub" style={{ marginBottom: 6 }}>
+            Each request binds one exact plan by the hash of its actions. Approving any other plan is refused.
+          </div>
+          {rows.map((r) => (
+            <dl className="sx-why-grid" key={r.id} style={{ marginBottom: 6 }}>
+              <dt>Status</dt>
+              <dd>
+                <span className={`sx-badge ${r.status.tone}`}>{r.status.label}</span>
+                {r.link && <div className={r.link.tone === "ok" ? "sub" : "warnc"}>{r.link.text}</div>}
+              </dd>
+              <dt>Plan hash</dt>
+              <dd className="mono" title={r.hash}>
+                {r.hash.slice(0, 16)}…
+              </dd>
+              <dt>Approver</dt>
+              <dd>
+                <F f={r.approver} />
+              </dd>
+              <dt>Requested</dt>
+              <dd className="mono">{r.requested}</dd>
+              <dt>Expires</dt>
+              <dd className="mono">{r.expires}</dd>
+              <dt>Closed</dt>
+              <dd>
+                <F f={r.closed} />
+              </dd>
+            </dl>
+          ))}
+        </>
+      )}
+      {approval.orphan && <div className="warnc">{approval.orphan}</div>}
+    </div>
+  )
+}
+
 export function WhyPanel({
   clusterId,
   incidentId,
@@ -113,6 +176,9 @@ export function WhyPanel({
   metricsError,
   jobs,
   jobsError,
+  approvals,
+  approvalsError,
+  approvalLink,
 }: {
   clusterId: string
   incidentId: string
@@ -121,6 +187,9 @@ export function WhyPanel({
   metricsError: string | null
   jobs: JobLite[] | null
   jobsError: string | null
+  approvals: ApprovalRecord[] | null
+  approvalsError: string | null
+  approvalLink: ApprovalLink | null
 }) {
   const report = isMissing(source) ? null : source.value.report
   const plan = planWhy(report)
@@ -129,6 +198,7 @@ export function WhyPanel({
   const manifest = manifestWhy(jobs, jobsError, incidentId)
   const cost = costWhy(metrics, metricsError)
   const completeness = completenessWhy(metrics, metricsError)
+  const approval = approvalsWhy(approvals, approvalsError, approvalLink)
 
   return (
     <section className="sx-why" aria-label="Why this happened">
@@ -168,6 +238,8 @@ export function WhyPanel({
           ))}
         </>
       )}
+
+      <ApprovalCard approval={approval} />
 
       <div className="sx-action" style={{ marginBottom: 10 }}>
         <div className="at">
