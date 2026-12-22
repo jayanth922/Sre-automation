@@ -462,7 +462,6 @@ def test_simultaneous_questions_cannot_pass_the_day_cap(served, monkeypatch):
                 )
             )
         after = spend_guard.status()
-        print("RES", after, cap, p.h.ledger.reservations[-12:])
         assert spent < after["day_spent_usd"] <= cap
         assert after["day_refused"] > 0
         # Refused calls still answer the person who asked.
