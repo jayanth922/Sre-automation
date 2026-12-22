@@ -400,6 +400,7 @@ class BoundedText(BaseModel):
 
 
 class EvidenceToolCall(BaseModel):
+    id: Optional[str] = None
     name: str
     arguments: BoundedText
 
@@ -408,6 +409,7 @@ class EvidenceMessage(BaseModel):
     type: str
     tool_name: Optional[str] = None
     tool_status: Optional[str] = None
+    tool_call_id: Optional[str] = None
     content: BoundedText
     tool_calls: List[EvidenceToolCall]
 

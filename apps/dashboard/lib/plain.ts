@@ -129,3 +129,46 @@ export function reportParts(md: string): { short: string; parts: ReportPart[] } 
   }
   return plainText(short) && parts.length ? { short, parts } : null
 }
+
+export interface Step { lead: string; detail: string[] }
+
+/** A numbered list of things to do, each split into the thing itself and the
+ *  explanation behind it. Null when the text is not one flat list. */
+export function stepsOf(body: string): { steps: Step[]; after: string } | null {
+  const items: string[] = []
+  const after: string[] = []
+  let gap = false
+  for (const line of body.split("\n")) {
+    const item = /^\d+[.)]\s+(.*)$/.exec(line)
+    if (item && !after.length) items.push(item[1].trim())
+    else if (!line.trim()) { gap = true; continue }
+    else if (!items.length || /^\s+([-*+]|\d+[.)])\s|^\s*(```|\|)/.test(line)) return null
+    else if (/^\s/.test(line) || (!gap && !after.length)) items[items.length - 1] += ` ${line.trim()}`
+    else after.push(line)
+    gap = false
+  }
+  if (!items.length) return null
+  return {
+    after: after.join("\n"),
+    steps: items.map((text) => {
+      const [first, ...rest] = sentences(text)
+      const at = dash(first)
+      if (at < 0) return { lead: first, detail: rest }
+      return { lead: first.slice(0, at).trim(), detail: [cap(first.slice(at + 3).trim()), ...rest] }
+    }),
+  }
+}
+
+/** Where a sentence turns to its explanation. Never inside code or brackets. */
+function dash(text: string): number {
+  let depth = 0
+  let code = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === "`") code = !code
+    else if (c === "(") depth++
+    else if (c === ")") depth--
+    else if (!code && depth <= 0 && text.startsWith(" — ", i)) return i
+  }
+  return -1
+}

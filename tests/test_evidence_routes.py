@@ -146,6 +146,7 @@ def test_an_artifact_round_trips_to_the_route(monkeypatch):
             assert call["name"] == "get_metric"
             assert call["arguments"]["text"] == '{"query": "up"}'
             assert body["messages"][1]["tool_name"] == "get_metric"
+            assert call["id"] == body["messages"][1]["tool_call_id"] == "t1"
             assert body["messages"][1]["content"]["text"] == '{"value": 0.24}'
             assert body["tool_failures"] == [{"tool": "get_range", "error": "timeout"}]
 

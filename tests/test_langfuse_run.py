@@ -1,0 +1,117 @@
+"""The incident page reads its run back from the organization's Langfuse."""
+
+import asyncio
+from datetime import datetime, timezone
+
+import httpx
+
+from sre_agent import langfuse_run
+
+INCIDENT = "11111111-1111-1111-1111-111111111111"
+KEYS = {"public_key": "pk", "secret_key": "sk", "host": "https://langfuse.example.com"}
+
+
+def _read(monkeypatch, handler, **overrides):
+    def client(timeout):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    monkeypatch.setattr(langfuse_run, "tenant_client", client)
+    monkeypatch.setattr(langfuse_run, "check_tenant_url", lambda url, label: url.rstrip("/"))
+    return asyncio.run(
+        langfuse_run.read_run(**{**KEYS, "incident_id": INCIDENT, **overrides})
+    )
+
+
+def _project(request):
+    return httpx.Response(200, json={"data": [{"id": "proj", "name": "Sentinel"}]})
+
+
+def _row(**fields):
+    return {
+        "traceId": "t1",
+        "traceName": "investigation",
+        "type": "SPAN",
+        "level": "DEFAULT",
+        "startTime": "2026-12-22T10:00:00Z",
+        "endTime": "2026-12-22T10:00:05Z",
+        **fields,
+    }
+
+
+def test_no_keys_is_not_an_error_and_makes_no_call(monkeypatch):
+    def handler(request):  # pragma: no cover - must never run
+        raise AssertionError("no keys, no request")
+
+    out = _read(monkeypatch, handler, public_key=None)
+    assert out["state"] == "not_connected"
+
+
+def test_a_run_is_added_up_across_pages_and_linked(monkeypatch):
+    seen = []
+
+    def handler(request):
+        assert request.headers["authorization"].startswith("Basic ")
+        if request.url.path.endswith("/projects"):
+            return _project(request)
+        seen.append(dict(request.url.params))
+        if "cursor" not in request.url.params:
+            generation = _row(
+                type="GENERATION", model="claude-x", totalCost=0.25,
+                usageDetails={"input": 90, "output": 10, "total": 100},
+            )
+            return httpx.Response(200, json={"data": [_row(), generation], "meta": {"cursor": "next"}})
+        later = _row(
+            traceId="t2", type="TOOL", level="ERROR",
+            startTime="2026-12-22T11:00:00Z", endTime=None,
+        )
+        return httpx.Response(200, json={"data": [later], "meta": {}})
+
+    out = _read(monkeypatch, handler, since=datetime(2026, 12, 22, 10, tzinfo=timezone.utc))
+    assert out["state"] == "ready" and out["partial"] is False
+    assert out["session_url"] == f"https://langfuse.example.com/project/proj/sessions/{INCIDENT}"
+    first, second = out["traces"]
+    assert (first["id"], first["model_calls"], first["tokens"], first["cost_usd"]) == ("t1", 1, 100, 0.25)
+    assert first["url"].endswith("/project/proj/traces/t1")
+    assert (second["tool_calls"], second["errors"]) == (1, 1)
+    assert out["models"] == [{"name": "claude-x", "calls": 1, "tokens": 100, "cost_usd": 0.25}]
+    assert all(q["sessionId"] == INCIDENT for q in seen)
+    assert seen[0]["fromStartTime"].startswith("2026-12-22T09:55:00")
+
+
+def test_a_run_that_was_never_recorded_gets_no_link(monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/projects"):
+            return _project(request)
+        return httpx.Response(200, json={"data": [], "meta": {}})
+
+    out = _read(monkeypatch, handler)
+    assert out["state"] == "empty" and out["session_url"] is None
+
+
+def test_refused_keys_and_an_old_server_are_told_apart(monkeypatch):
+    refused = _read(monkeypatch, lambda request: httpx.Response(401))
+    assert refused["state"] == "error" and "keys" in refused["detail"]
+
+    def old(request):
+        return _project(request) if request.url.path.endswith("/projects") else httpx.Response(404)
+
+    out = _read(monkeypatch, old)
+    assert out["state"] == "error" and out["session_url"].endswith(INCIDENT)
+
+
+def test_an_unreachable_langfuse_never_leaks_its_address_or_keys(monkeypatch):
+    def handler(request):
+        raise httpx.ConnectError("https://pk:sk@langfuse.example.com refused")
+
+    out = _read(monkeypatch, handler)
+    assert out["state"] == "error"
+    assert "sk" not in out["detail"] and "example" not in out["detail"]
+
+
+def test_an_internal_address_is_refused():
+    out = asyncio.run(
+        langfuse_run.read_run(
+            public_key="pk", secret_key="sk", host="http://169.254.169.254", incident_id=INCIDENT
+        )
+    )
+    assert out["state"] == "error" and out["traces"] == []

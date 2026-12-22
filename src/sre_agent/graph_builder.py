@@ -1499,6 +1499,33 @@ async def _prepare_initial_state(state: AgentState) -> Dict[str, Any]:
     }
 
 
+async def _emit_opening(state: AgentState) -> None:
+    """Record that the supervisor opened the investigation.
+
+    The cluster read is assigned by rule and not by a model, and nothing said
+    so: the incident opened with the Kubernetes specialist speaking unasked.
+    ``emit_timeline_event`` never raises, and does nothing without an incident.
+    """
+    from .incident_timeline import emit_timeline_event
+
+    metadata = state.get("metadata") or {}
+    await emit_timeline_event(
+        metadata.get("incident_id"),
+        event_type="decision",
+        speaker_role="supervisor",
+        title="Supervisor",
+        content=(
+            "An alert came in. The Kubernetes Specialist reads the state of the "
+            "cluster first, so I can plan the rest from facts."
+        ),
+        payload={
+            "opening": True,
+            "next_agent": "kubernetes_agent",
+            "next_label": "Kubernetes Specialist",
+        },
+    )
+
+
 def _make_infra_prescan_node(kubernetes_agent):
     """The Kubernetes specialist, run once per investigation before routing.
 
@@ -1531,6 +1558,7 @@ def _make_infra_prescan_node(kubernetes_agent):
             return {}
 
         logger.info("🔎 Infra prescan: reading cluster state before routing")
+        await _emit_opening(state)
         try:
             return await kubernetes_agent(state)
         except Exception as e:

@@ -283,11 +283,15 @@ def trace_view(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "type": str(message.get("type") or "unknown"),
                 "tool_name": data.get("name") if data.get("tool_call_id") else None,
                 "tool_status": data.get("status") if data.get("tool_call_id") else None,
+                # Parallel calls answer in any order; the id ties each answer
+                # to the call that asked for it.
+                "tool_call_id": str(data["tool_call_id"]) if data.get("tool_call_id") else None,
                 "content": _bounded_text(
                     _content_text(data.get("content")), MAX_VIEW_TEXT_CHARS
                 ),
                 "tool_calls": [
                     {
+                        "id": str(call["id"]) if call.get("id") else None,
                         "name": str(call.get("name") or "unknown"),
                         "arguments": _bounded_text(
                             json.dumps(call.get("args"), ensure_ascii=False),

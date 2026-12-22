@@ -20,6 +20,7 @@ import {
   severityEvidenceWhy,
   specialistEvidenceWhy,
   timelineReports,
+  severityPoints,
 } from "./why.ts"
 
 function value<T>(f: Field<T>): T {
@@ -158,10 +159,10 @@ test("a bound rollback shows its decision, probability against threshold, and bo
   if (a.binding.state !== "bound") return
   assert.equal(a.binding.kind, "rollback")
   const facts = Object.fromEntries(a.binding.facts)
-  assert.equal(facts["expects template"], `${HASH_A.slice(0, 12)} (rev 7)`)
+  assert.equal(facts["must still be on"], `${HASH_A.slice(0, 12)} (rev 7)`)
   assert.equal(facts["rolls back to"], `${HASH_B.slice(0, 12)} (rev 6)`)
   assert.equal(facts["deployment"], "checkout -n meridian")
-  assert.equal(facts["observed"], "2026-12-21T10:00:00Z")
+  assert.equal(facts["checked at"], "2026-12-21 10:00 UTC")
   assert.equal(a.command, "kubectl rollout undo deployment/checkout")
 })
 
@@ -185,7 +186,7 @@ test("an uncalibrated run says why there is no probability and that self-reporte
   const why = missing(a.probability)
   assert.match(why, /too few supported cases/)
   assert.match(why, /0\.85/)
-  assert.match(why, /does not accept a self-reported confidence/)
+  assert.match(why, /its own word is not enough/)
 })
 
 test("an escalation needs no probability and carries no binding", () => {
@@ -240,10 +241,10 @@ test("template, replica and pod bindings each show what they hold the write to",
   const kinds = whys.map((w) => (w.binding.state === "bound" ? w.binding.kind : w.binding.state))
   assert.deepEqual(kinds, ["template", "replicas", "pod"])
   const facts = whys.map((w) => (w.binding.state === "bound" ? Object.fromEntries(w.binding.facts) : {}))
-  assert.equal(facts[0]["prior limits"], "memory=256Mi")
-  assert.equal(facts[1]["expects replicas"], "2")
+  assert.equal(facts[0]["limits before"], "memory=256Mi")
+  assert.equal(facts[1]["must still have copies"], "2")
   assert.equal(facts[2]["owner"], "ReplicaSet/checkout-5d9")
-  assert.equal(facts[2]["expects UID"], "0f0e-uid")
+  assert.equal(facts[2]["must still be pod ID"], "0f0e-uid")
 })
 
 test("with no binding in the action, the binding step's record is read by action index", () => {
@@ -540,7 +541,7 @@ test("a run split at approval adds its halves and shows each", () => {
     null,
   )
   assert.equal(value(c.calls), "6 (5 before approval + 1 after)")
-  assert.equal(value(c.traceCost), "$0.3200 · exact · split at approval: $0.3000 before + $0.0200 after")
+  assert.equal(value(c.traceCost), "$0.3200, exact, split at approval: $0.3000 before + $0.0200 after")
   assert.equal(value(c.tokens), "9,700 (split at approval: 9,000 before + 700 after)")
   assert.deepEqual(c.fallbacks, ["a → b"])
 
@@ -572,7 +573,7 @@ test("a complete trace cost is exact or a floor, with its pricing source and tok
     }),
     null,
   )
-  assert.equal(value(exact.traceCost), "$0.3100 · exact · priced by provider")
+  assert.equal(value(exact.traceCost), "$0.3100, exact, priced by provider")
   assert.equal(value(exact.tokens), "12,800 (12,000 in, 800 out, 9,000 cache read)")
   assert.equal(value(exact.calls), "4")
   assert.match(missing(exact.ledger), /Not returned/)
@@ -584,7 +585,7 @@ test("a complete trace cost is exact or a floor, with its pricing source and tok
     }),
     null,
   )
-  assert.match(value(floor.traceCost), /^\$1\.50 · a floor: 1 call\(s\) were cut off/)
+  assert.match(value(floor.traceCost), /^\$1\.50, a floor: 1 call\(s\) were cut off/)
 })
 
 test("incomplete accounting names its reasons; an unreadable ledger says so", () => {
@@ -1014,4 +1015,33 @@ test("an evidence list that failed to load is not an empty one", () => {
   const stale = specialistEvidenceWhy([ARTIFACT], "timeout", [], null)
   assert.equal(value(stale.rows).length, 1)
   assert.match(stale.unbacked[0], /out of date/)
+})
+
+test("a run with no reflection event takes its reasoning from graph state", () => {
+  const state = { values: { reflector_analysis: { hypothesis: "bad deploy", confidence: 0.8, reasoning: "errors began with release 24", alternative_hypotheses: [{ hypothesis: "provider down", why_ranked_lower: "provider was up" }] } } }
+  const got = hypothesesWhy([], state as never)
+  assert.ok("value" in got)
+  const ranking = got.value[0].ranking
+  assert.ok("value" in ranking)
+  assert.deepEqual(ranking.value.map((r) => [r.hypothesis, r.why]), [
+    ["bad deploy", { value: "errors began with release 24" }],
+    ["provider down", { value: "provider was up" }],
+  ])
+})
+
+test("an older report says why nothing was learned, and a silent one is not read as nothing", () => {
+  const read = (r: object) => learningWhy({ value: { report: r, source: "x" } } as never)
+  const got = read({ stored_incident_memory: null, learning_eligibility: { eligible_for_success: false, reasons: ["the action was not confirmed"] } })
+  assert.ok("value" in got)
+  assert.equal(got.value.length, 3)
+  assert.match(JSON.stringify(got.value[0].outcome), /not stored.*Here the action was not confirmed/)
+  assert.ok("missing" in read({}))
+})
+
+test("the severity rule reads as sentences, and an unknown shape is kept whole", () => {
+  assert.deepEqual(severityPoints("impact=0.92(high) × urgency=0.57(medium) → SEV2; policy escalated to SEV1 (diagnosis confidence is uncalibrated)"), [
+    "Impact is high (0.92) and urgency is medium (0.57), which makes it SEV-2.",
+    "Raised to SEV-1 by rule: diagnosis confidence is uncalibrated.",
+  ])
+  assert.deepEqual(severityPoints("something else"), ["something else"])
 })

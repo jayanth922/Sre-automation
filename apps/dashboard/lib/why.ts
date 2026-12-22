@@ -234,6 +234,7 @@ export interface GraphStatusLite {
 export interface TimelineEventLite {
   event_type?: string | null
   title?: string | null
+  content?: string | null
   created_at?: string | null
   payload?: unknown
 }
@@ -440,34 +441,34 @@ function bindingFromParams(key: string, raw: unknown): Binding | null {
   if (key === "rollback_binding") {
     kind = "rollback"
     push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
-    push("expects template", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
+    push("must still be on", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
     push("rolls back to", `${shortHash(b.to_template_hash)}${revision(b.to_revision)}`)
-    push("expected images", images(b.expected_images))
-    push("target images", images(b.to_images))
+    push("image now", images(b.expected_images))
+    push("image after", images(b.to_images))
   } else if (b.expected_uid !== undefined) {
     kind = "pod"
     const owner = (b.owner ?? {}) as Record<string, unknown>
     push("pod", `${text(b.pod)}${ns ? ` -n ${ns}` : ""}`)
-    push("expects UID", text(b.expected_uid))
+    push("must still be pod ID", text(b.expected_uid))
     push("owner", [text(owner.kind), text(owner.name)].filter(Boolean).join("/"))
     push("phase", text(b.phase))
     push("node", text(b.node))
   } else if (b.expected_replicas !== undefined) {
     kind = "replicas"
     push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
-    push("expects replicas", String(b.expected_replicas))
+    push("must still have copies", String(b.expected_replicas))
   } else if (b.expected_template_hash !== undefined) {
     kind = "template"
     push("deployment", `${text(b.deployment)}${ns ? ` -n ${ns}` : ""}`)
-    push("expects template", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
-    push("expected images", images(b.expected_images))
+    push("must still be on", `${shortHash(b.expected_template_hash)}${revision(b.expected_revision)}`)
+    push("image now", images(b.expected_images))
     push("container", text(b.container))
-    push("prior limits", kv(b.prior_limits))
-    push("prior env", kv(b.prior_env))
+    push("limits before", kv(b.prior_limits))
+    push("settings before", kv(b.prior_env))
   } else {
     return null
   }
-  push("observed", text(b.observed_at))
+  push("checked at", fmtTime(text(b.observed_at)) || text(b.observed_at))
   return { state: "bound", kind, facts }
 }
 
@@ -506,11 +507,11 @@ function probabilityFor(action: ActionReport, report: ActReport): Field<Probabil
   }
   const calibrated = action.confidence_calibrated ?? report.confidence_status === "calibrated"
   if (!calibrated) {
-    const why = text(report.autonomy_blocked_reason) || "no calibration artifact applied to this run"
+    const why = text(report.autonomy_blocked_reason) || "the model's confidence has never been tested against past results"
     const raw = num(report.raw_action_confidence)
-      ? ` The model reported ${fmtNum(report.raw_action_confidence)} itself; the gate does not accept a self-reported confidence as authorization.`
+      ? ` The model gave itself ${fmtNum(report.raw_action_confidence)}, but its own word is not enough to act without approval.`
       : ""
-    return { missing: `No calibrated probability: ${why}.${raw}` }
+    return { missing: `Not known: ${why}.${raw}` }
   }
   if (num(p)) return { missing: `Probability ${fmtNum(p)} was recorded with no threshold to compare it against.` }
   return { missing: "Not recorded for this action." }
@@ -1058,7 +1059,7 @@ export function costWhy(metrics: AgentMetrics | null, metricsError: string | nul
           fmtUsd(before.cost + after.cost),
           floor ? `a floor: ${cut} call(s) were cut off in flight` : "exact",
           `split at approval: ${fmtUsd(before.cost)} before + ${fmtUsd(after.cost)} after`,
-        ].join(" · "),
+        ].join(", "),
       }
     } else {
       const side = (h: Half) => (h.cost !== null ? fmtUsd(h.cost) : `not known, ${incompleteText(h)}`)
@@ -1069,8 +1070,9 @@ export function costWhy(metrics: AgentMetrics | null, metricsError: string | nul
   } else if (before.cost !== null) {
     const parts = [fmtUsd(before.cost)]
     parts.push(before.bound === "lower_bound" ? `a floor: ${before.unfinished} call(s) were cut off in flight` : "exact")
-    if (before.sources.length) parts.push(`priced by ${before.sources.join(", ")}`)
-    traceCost = { value: parts.join(" · ") }
+    const priced = before.sources.map((s) => (s === "derived" ? "worked out from list prices" : `priced by ${s}`))
+    parts.push(...priced)
+    traceCost = { value: parts.join(", ") }
   }
 
   let tokens: Field<string> = { missing: incomplete }
@@ -1312,12 +1314,25 @@ function reflectionFrom(p: Record<string, unknown>): Pick<Reflection, "ranking" 
   }
 }
 
+/** The last reflection as graph state keeps it: the first hypothesis at the top
+ *  level and the others beside it, not yet one ranked list. */
+function reflectionFromState(status: GraphStatusLite | null): ReturnType<typeof reflectionFrom> | null {
+  const a = record(status?.values?.reflector_analysis)
+  if (!a || !text(a.hypothesis)) return null
+  return reflectionFrom({
+    ...a,
+    ranking: [a, ...records(a.alternative_hypotheses)],
+    alternatives_reported: Array.isArray(a.alternative_hypotheses),
+  })
+}
+
 /**
- * Every reflection on this incident, oldest first. Runs from before rankings
- * were stored kept only the final hypothesis, on their summary event; that is
- * shown as what it is, without inventing the ranking around it.
+ * Every reflection on this incident, oldest first. Runs from before each round
+ * was put on the timeline still have the last one, in graph state. Failing
+ * that, their summary event kept the final hypothesis alone; that is shown as
+ * what it is, without inventing the ranking around it.
  */
-export function hypothesesWhy(events: readonly TimelineEventLite[]): Field<Reflection[]> {
+export function hypothesesWhy(events: readonly TimelineEventLite[], status: GraphStatusLite | null = null): Field<Reflection[]> {
   const found = events.filter((e) => e.event_type === "hypotheses")
   if (found.length > 0) {
     return {
@@ -1327,6 +1342,18 @@ export function hypothesesWhy(events: readonly TimelineEventLite[]): Field<Refle
         at: fmtTime(e.created_at) || "time not recorded",
         ...reflectionFrom(record(e.payload) ?? {}),
       })),
+    }
+  }
+  const state = reflectionFromState(status)
+  if (state) {
+    const summary = [...events].reverse().find((e) => e.event_type === "summary")
+    return {
+      value: [{
+        key: "state",
+        label: "final ranking",
+        at: fmtTime(summary?.created_at) || "time not recorded",
+        ...state,
+      }],
     }
   }
   for (let i = events.length - 1; i >= 0; i--) {
@@ -1382,13 +1409,40 @@ const LEARNED: [string, string][] = [
   ["runbook", "Runbook"],
 ]
 
+/** Runs from before the three outcomes were written down still say what was
+ *  stored, and whether the run counted as a success worth learning from. */
+function olderLearning(report: ActReport): Field<LearningRow[]> {
+  const r = report as Record<string, unknown>
+  const gate = record(r.learning_eligibility)
+  if (!gate && !("stored_incident_memory" in r)) {
+    return { missing: "This act report does not record what was learned, or why nothing was." }
+  }
+  const reasons = strings(gate?.reasons).map((x) => x.replace(/^the /, "")).join("; ")
+  const why = gate?.eligible_for_success === true
+    ? "The fix worked, so this run could have been learned from, but nothing was saved. This release did not record why; newer runs do."
+    : `Only a fix that ran and was confirmed is saved as something to repeat${reasons ? `. Here the ${reasons}` : ""}.`
+  const row = (name: string, held: unknown, avoid = false): LearningRow => ({
+    name,
+    outcome: { value: held
+      ? { ...LEARNING_STATUS[avoid ? "stored_negative" : "stored"], reason: avoid ? "Kept as something not to do again." : "Saved from this run.", reference: text(held) || undefined }
+      : { ...LEARNING_STATUS.not_stored, reason: why } },
+  })
+  return {
+    value: [
+      row("Skill", r.recorded_skill || r.negative_exemplar, !r.recorded_skill && !!r.negative_exemplar),
+      row("Incident memory", r.stored_incident_memory),
+      row("Runbook", r.generated_runbook),
+    ],
+  }
+}
+
 export function learningWhy(source: Field<ReportSource>): Field<LearningRow[]> {
   if (isMissing(source)) return { missing: "Without an act report there is no record of what this run learned." }
   if (source.value.stage === "proposal") {
     return { missing: "The act step has not finished. A run learns only after its fix ran and was checked." }
   }
   const outcomes = record(source.value.report.learning_outcomes)
-  if (!outcomes) return { missing: "This act report does not record what was learned, or why nothing was." }
+  if (!outcomes) return olderLearning(source.value.report)
   return {
     value: LEARNED.map(([key, name]) => {
       const o = record(outcomes[key])
@@ -1440,8 +1494,10 @@ export interface EvidenceDetail extends EvidenceArtifact {
     type: string
     tool_name?: string | null
     tool_status?: string | null
+    /** Absent from servers that predate it. */
+    tool_call_id?: string | null
     content: BoundedText
-    tool_calls: { name: string; arguments: BoundedText }[]
+    tool_calls: { id?: string | null; name: string; arguments: BoundedText }[]
   }[]
   raw_response: BoundedText
   tool_failures: Record<string, string>[]
@@ -1450,6 +1506,8 @@ export interface EvidenceDetail extends EvidenceArtifact {
 export interface EvidenceRow {
   id: string
   agent: string
+  /** The specialist's own short account, when it wrote one in prose. */
+  finding: string
   sha: string
   size: string
   stored: string
@@ -1462,6 +1520,17 @@ export interface SpecialistEvidence {
   unbacked: string[]
 }
 
+/** The severity rule's own line, as points. A line of another shape is kept whole. */
+export function severityPoints(line: string): string[] {
+  const m = /^impact=([\d.]+)\((\w+)\)\s*×\s*urgency=([\d.]+)\((\w+)\)\s*→\s*SEV-?(\d)(?:;\s*(.*))?$/.exec(line.trim())
+  if (!m) return [line]
+  const raised = /^policy escalated to SEV-?(\d)\s*(?:\((.*)\))?$/.exec(m[6] ?? "")
+  return [
+    `Impact is ${m[2]} (${m[1]}) and urgency is ${m[4]} (${m[3]}), which makes it SEV-${m[5]}.`,
+    ...(raised ? [`Raised to SEV-${raised[1]} by rule${raised[2] ? `: ${raised[2]}` : ""}.`] : m[6] ? [m[6]] : []),
+  ]
+}
+
 export function agentLabel(agent: string): string {
   return agent.replace(/_agent$/, "").replace(/_/g, " ") || "unnamed specialist"
 }
@@ -1472,8 +1541,13 @@ function fmtBytes(n: number): string {
 
 function findingNotes(p: Record<string, unknown>): string[] {
   const notes: string[] = []
-  const failures = Array.isArray(p.tool_failures) ? p.tool_failures.length : 0
-  if (failures > 0) notes.push(`${failures} tool call${failures === 1 ? "" : "s"} failed`)
+  // A refused call never reached its source, so it says nothing about whether
+  // the source works. A failed one does.
+  const failures = records(p.tool_failures)
+  const refused = failures.filter((f) => f.kind === "call_not_run").length
+  const failed = failures.length - refused
+  if (refused > 0) notes.push(`${refused} question${refused === 1 ? "" : "s"} not allowed`)
+  if (failed > 0) notes.push(`${failed} tool call${failed === 1 ? "" : "s"} failed`)
   const budget = record(p.specialist_turn_budget)
   if (budget && text(budget.cut_short)) notes.push(`stopped early: ${text(budget.cut_short)}`)
   else if (budget?.exhausted === true) notes.push(`used all ${num(budget.limit) ? budget.limit : "of its"} turns`)
@@ -1487,6 +1561,7 @@ export function specialistEvidenceWhy(
   metadata: Record<string, unknown> | null,
 ): SpecialistEvidence {
   const byArtifact = new Map<string, string[]>()
+  const findings = new Map<string, string>()
   const errors = record(metadata?.evidence_artifact_errors) ?? {}
   const unbacked: string[] = []
   for (const e of events) {
@@ -1496,6 +1571,9 @@ export function specialistEvidenceWhy(
     const id = text(record(p.evidence_artifact_ref)?.artifact_id)
     if (id) {
       const seen = byArtifact.get(id) ?? []
+      const said = text(e.content)
+      // A cut-off copy of its Markdown report is not a short account.
+      if (said && !/(^|\s)#{2,}\s/.test(said)) findings.set(id, said)
       byArtifact.set(id, [...new Set([...seen, ...findingNotes(p)])])
       continue
     }
@@ -1516,6 +1594,7 @@ export function specialistEvidenceWhy(
       value: artifacts.map((a) => ({
         id: a.id,
         agent: agentLabel(a.source),
+        finding: findings.get(a.id) ?? "",
         sha: a.content_sha256,
         size: fmtBytes(a.byte_count),
         stored: fmtTime(a.created_at),

@@ -1,0 +1,194 @@
+"""Read one incident's run back from its organization's Langfuse project.
+
+Every trace of an incident carries ``session_id = incident id`` (tracing.py),
+so the session is the whole run: the investigation, and each resume after an
+approval. This reads that session's figures and gives the links to open it.
+
+API shapes are from https://cloud.langfuse.com/generated/api/openapi.yml:
+``/projects`` names the project a key pair belongs to, and
+``/v2/observations`` is the read path without the ten-minute delay. A
+self-hosted Langfuse may not serve v2; the links still work there, so that is
+reported as "no figures" and not as a failure of the connection.
+
+Nothing here writes, and nothing raises: the page shows ``detail`` instead.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
+
+import httpx
+
+from .tenant_http import tenant_client
+from .tenant_url import UnsafeTenantURLError, check_tenant_url
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_HOST = "https://cloud.langfuse.com"
+TIMEOUT_SECONDS = 15.0
+PAGE_SIZE = 1000
+MAX_PAGES = 5
+
+
+def _parse(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _number(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _tokens(row: Dict[str, Any]) -> int:
+    usage = row.get("usageDetails")
+    if not isinstance(usage, dict):
+        return 0
+    if "total" in usage:
+        return int(_number(usage["total"]))
+    return int(sum(_number(v) for v in usage.values()))
+
+
+def summarize(rows: List[Dict[str, Any]], project_url: str) -> Dict[str, Any]:
+    """Observations of one session, added up per trace and per model."""
+    traces: Dict[str, Dict[str, Any]] = {}
+    models: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        trace_id = str(row.get("traceId") or "")
+        if not trace_id:
+            continue
+        trace = traces.setdefault(
+            trace_id,
+            {
+                "id": trace_id,
+                "name": None,
+                "url": f"{project_url}/traces/{quote(trace_id, safe='')}",
+                "started_at": None,
+                "ended_at": None,
+                "observations": 0,
+                "model_calls": 0,
+                "tool_calls": 0,
+                "errors": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        trace["name"] = trace["name"] or row.get("traceName")
+        start = _parse(row.get("startTime"))
+        end = _parse(row.get("endTime")) or start
+        if start and (trace["started_at"] is None or start < trace["started_at"]):
+            trace["started_at"] = start
+        if end and (trace["ended_at"] is None or end > trace["ended_at"]):
+            trace["ended_at"] = end
+        trace["observations"] += 1
+        if row.get("level") == "ERROR":
+            trace["errors"] += 1
+        if row.get("type") == "TOOL":
+            trace["tool_calls"] += 1
+        if row.get("type") != "GENERATION":
+            continue
+        cost, tokens = _number(row.get("totalCost")), _tokens(row)
+        trace["model_calls"] += 1
+        trace["tokens"] += tokens
+        trace["cost_usd"] += cost
+        name = str(row.get("model") or "model not named")
+        model = models.setdefault(name, {"name": name, "calls": 0, "tokens": 0, "cost_usd": 0.0})
+        model["calls"] += 1
+        model["tokens"] += tokens
+        model["cost_usd"] += cost
+
+    ordered = sorted(traces.values(), key=lambda t: (t["started_at"] is None, str(t["started_at"])))
+    for trace in ordered:
+        for key in ("started_at", "ended_at"):
+            trace[key] = trace[key].isoformat() if trace[key] else None
+    return {
+        "traces": ordered,
+        "models": sorted(models.values(), key=lambda m: -m["cost_usd"]),
+    }
+
+
+def _result(state: str, detail: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+    return {
+        "state": state,
+        "detail": detail,
+        "project_name": None,
+        "session_url": None,
+        "traces": [],
+        "models": [],
+        "partial": False,
+        **extra,
+    }
+
+
+async def read_run(
+    *,
+    public_key: Optional[str],
+    secret_key: Optional[str],
+    host: Optional[str],
+    incident_id: str,
+    since: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """``state`` is ``not_connected``, ``error``, ``empty`` or ``ready``."""
+    if not (public_key and secret_key):
+        return _result("not_connected")
+    try:
+        base = check_tenant_url(host or DEFAULT_HOST, "Langfuse address")
+    except UnsafeTenantURLError as exc:
+        return _result("error", str(exc))
+
+    auth = httpx.BasicAuth(public_key, secret_key)
+    try:
+        async with tenant_client(TIMEOUT_SECONDS) as client:
+            answer = await client.get(f"{base}/api/public/projects", auth=auth)
+            if answer.status_code in (401, 403):
+                return _result("error", "Langfuse did not accept the saved keys.")
+            answer.raise_for_status()
+            project = (answer.json().get("data") or [None])[0]
+            if not isinstance(project, dict) or not project.get("id"):
+                return _result("error", "Langfuse named no project for the saved keys.")
+            project_url = f"{base}/project/{quote(str(project['id']), safe='')}"
+            links = {
+                "project_name": project.get("name"),
+                "session_url": f"{project_url}/sessions/{quote(incident_id, safe='')}",
+            }
+
+            params: Dict[str, Any] = {
+                "sessionId": incident_id,
+                "fields": "core,basic,model,usage,trace_context",
+                "limit": PAGE_SIZE,
+            }
+            if since is not None:
+                params["fromStartTime"] = (since - timedelta(minutes=5)).isoformat()
+            rows: List[Dict[str, Any]] = []
+            cursor: Optional[str] = None
+            for _ in range(MAX_PAGES):
+                page = await client.get(
+                    f"{base}/api/public/v2/observations",
+                    params={**params, **({"cursor": cursor} if cursor else {})},
+                    auth=auth,
+                )
+                if page.status_code == 404:
+                    return _result(
+                        "error",
+                        "This Langfuse version does not serve run figures. The link still opens the run.",
+                        **links,
+                    )
+                page.raise_for_status()
+                body = page.json()
+                rows.extend(r for r in body.get("data") or [] if isinstance(r, dict))
+                cursor = (body.get("meta") or {}).get("cursor")
+                if not cursor:
+                    break
+    except Exception as exc:
+        # The message can carry the address; the type is enough to act on.
+        logger.warning("Langfuse run not read for incident %s: %s", incident_id, type(exc).__name__)
+        return _result("error", "Langfuse could not be read just now.")
+
+    if not rows:
+        # No link: a session that was never recorded opens on an error page.
+        return _result("empty", project_name=links["project_name"], partial=bool(cursor))
+    return _result("ready", partial=bool(cursor), **links, **summarize(rows, project_url))

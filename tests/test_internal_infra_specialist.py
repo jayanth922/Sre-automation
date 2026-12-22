@@ -66,6 +66,25 @@ def test_the_prescan_reads_the_cluster_before_anything_else_runs():
     assert out["agent_results"]["kubernetes_agent"] == "FAULT_INJECTION_ENABLED=true"
 
 
+def test_the_supervisor_speaks_before_the_kubernetes_specialist(monkeypatch):
+    """The timeline opened with a specialist nobody had asked."""
+    order = []
+
+    async def emit(incident_id, **event):
+        order.append((incident_id, event["speaker_role"], event["payload"]["next_agent"]))
+
+    async def kubernetes_agent(state):
+        order.append("kubernetes_agent")
+        return {"agent_results": {}}
+
+    monkeypatch.setattr("sre_agent.incident_timeline.emit_timeline_event", emit)
+    node = graph_builder._make_infra_prescan_node(kubernetes_agent)
+    asyncio.run(
+        node({"metadata": {"incident_id": "i-1"}, "agents_invoked": [], "agent_results": {}})
+    )
+    assert order == [("i-1", "supervisor", "kubernetes_agent"), "kubernetes_agent"]
+
+
 def test_a_follow_up_question_does_not_re_read_the_cluster():
     """Assistant mode re-enters the graph for every thread reply; the cluster
     was already read for this incident."""

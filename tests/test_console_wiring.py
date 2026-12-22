@@ -560,6 +560,7 @@ def test_auth_routes_are_not_called_under_the_api_v1_base():
 # ---------------------------------------------------------------- why panel
 
 _WHY_PANEL = _DASH / "components" / "console" / "WhyPanel.tsx"
+_EVIDENCE_VIEW = _DASH / "components" / "console" / "Evidence.tsx"
 _WHY_LIB = _DASH / "lib" / "why.ts"
 
 
@@ -592,8 +593,8 @@ def test_why_panel_shows_every_field_or_says_it_is_missing():
     lib = _WHY_LIB.read_text()
     assert 'className="na"' in panel
     assert "export type Field<T> = { value: T } | { missing: string }" in lib
-    for label in ("Probability", "Reversibility", "Write binding", "Before", "After", "Threshold",
-                  "Manifest", "Models", "Spend ledger", "Tokens", "Trace"):
+    for label in ("Chance it is right", "Can it be undone", "Safety lock", "Before", "After",
+                  "Threshold", "Run version", "Models", "Most it could have cost", "Tokens", "Trace"):
         assert f">{label}<" in panel, label
     # The run strip links the manifest to its comparison on the Jobs page.
     assert "/jobs?job=${m.jobId}" in panel
@@ -613,7 +614,7 @@ def test_why_panel_reads_the_approval_binding_from_its_route():
     poll = src.split("const t = setInterval(", 1)[1].split("}, 8000)", 1)[0]
     assert "loadApprovals()" in poll
     panel = _WHY_PANEL.read_text()
-    for label in ("Plan hash", "Approver", "Requested", "Expires", "Closed"):
+    for label in ("Plan fingerprint", "Approver", "Requested", "Expires", "Closed"):
         assert f">{label}<" in panel, label
     assert "approvalsWhy(approvals, approvalsError, approvalLink)" in panel
     route = (_ROOT / "src" / "sre_agent" / "api" / "v1" / "mission_control.py").read_text()
@@ -627,12 +628,13 @@ def test_why_panel_shows_evidence_hypotheses_and_learning():
         assert prop in src, prop
     panel = _WHY_PANEL.read_text()
     # One transcript is read when opened, never with the list.
-    assert "`/incidents/${incidentId}/evidence/${row.id}`" in panel
-    for call in ("severityEvidenceWhy(report)", "hypothesesWhy(events)", "learningWhy(source)"):
+    evidence = _EVIDENCE_VIEW.read_text()
+    assert "`/incidents/${incidentId}/evidence/${row.id}`" in evidence
+    for call in ("severityEvidenceWhy(report)", "hypothesesWhy(events, status)", "learningWhy(source)"):
         assert call in panel, call
     # A model's own confidence must not read as a measured one.
     assert "are not calibrated" in panel
-    assert "omitted_chars" in panel and "omitted_messages" in panel
+    assert "omitted_chars" in evidence and "omitted_messages" in evidence
     # The event type and report key the panel reads are the ones written.
     graph = (_ROOT / "src" / "sre_agent" / "graph_builder.py").read_text()
     assert 'event_type="hypotheses"' in graph

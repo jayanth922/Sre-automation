@@ -261,6 +261,7 @@
 .sx-doc pre{font-family:var(--f-mono);font-size:12.5px;line-height:1.6;background:#eaf0f1;border-radius:6px;padding:12px 14px;margin:0 0 14px;overflow-x:auto;white-space:pre}
 .sx-doc hr{border:none;border-top:1px solid var(--rule);margin:20px 0}
 .sx-doc a{color:var(--agent)}
+.sx-steps li{margin-bottom:12px}.sx-steps .why{font-size:14px;color:var(--ink2);margin-top:2px}
 .sx-report{margin:6px 0 30px}
 .sx-report>section{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 24px;padding:18px 0;border-top:1px solid var(--rule)}
 .sx-report>section:first-child{border-top:none}
@@ -341,6 +342,31 @@
 .sx-why .facts li{padding:2px 0;overflow-wrap:anywhere}
 .sx-why .facts .fk{color:var(--ink3)}
 .sx-why a{color:var(--agent)}
+.sx-why .lead{font-weight:600;font-size:14px;margin:12px 0 4px}
+.sx-why .sx-why-grid .sx-doc{font-size:14px}
+.sx-why .sx-why-grid .sx-doc ul{padding-left:18px}
+.sx-why p{margin:6px 0 10px;font-size:14px;max-width:72ch}
+.sx-why .sx-open{display:inline-block;margin:8px 0 2px;font-weight:600}
+
+/* ── what a specialist checked, and what came back ──────────────────────── */
+.sx-spec{border-top:1px solid var(--rule)}
+.sx-spec:first-of-type{margin-top:10px}
+.sx-spec>summary{cursor:pointer;padding:11px 0;font-weight:600}
+.sx-spec>summary:hover{color:var(--agent)}
+.sx-spec>summary .meta{font-weight:400;font-size:13.5px;color:var(--ink3);margin-left:10px}
+.sx-spec>.sub{padding-bottom:12px}
+.sx-exchange h4{font-weight:650;font-size:14.5px;margin:10px 0 6px}
+.sx-exchange .sx-doc{font-size:14.5px}
+.sx-asks{list-style:none;margin:0;padding:0}
+.sx-ask{padding:10px 0;font-size:14px}
+.sx-asks>.sx-ask+.sx-ask{border-top:1px solid var(--rule)}
+.sx-ask .q{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;font-weight:600;overflow-wrap:anywhere;min-width:0}
+.sx-ask .q>span:first-child{min-width:0}
+.sx-ask .who,.sx-ask .lbl,.sx-exchange .lbl{font-size:13px;color:var(--ink3);margin-top:4px}
+.sx-ask ul{list-style:disc;margin:4px 0 0;padding-left:20px;color:var(--ink2)}
+.sx-ask ul li{padding:1px 0;overflow-wrap:anywhere}.sx-ask ul li::marker{color:var(--ink3)}
+.sx-ask code{font-family:var(--f-mono);font-size:.88em;background:#eaf0f1;padding:1px 5px;border-radius:4px}
+.sx-logbox.tall{max-height:260px;overflow:auto}
 
 /* ── column chart (analytics) ───────────────────────────────────────────── */
 .sx-cols{display:flex;align-items:flex-end;gap:2px;height:180px;border-bottom:1px solid var(--rule2);margin-top:18px}

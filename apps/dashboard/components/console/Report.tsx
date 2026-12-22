@@ -1,5 +1,5 @@
 import { InlineMarkdown, Markdown } from "@/components/console/Markdown"
-import { type ReportPart, reportParts } from "@/lib/plain"
+import { type ReportPart, reportParts, stepsOf } from "@/lib/plain"
 
 const SHOWN = 3
 
@@ -20,11 +20,30 @@ export function Points({ points }: { points: string[] }) {
   )
 }
 
+/** What to do, in order, with the explanation in a quieter line below. */
+function Steps({ body }: { body: string }) {
+  const read = stepsOf(body)
+  if (!read) return <Markdown text={body} />
+  return (
+    <div className="sx-doc sx-steps">
+      <ol>
+        {read.steps.map((s, i) => (
+          <li key={i}>
+            <InlineMarkdown text={s.lead} />
+            {s.detail.map((d, j) => <div key={j} className="why"><InlineMarkdown text={d} /></div>)}
+          </li>
+        ))}
+      </ol>
+      {read.after && <Markdown text={read.after} />}
+    </div>
+  )
+}
+
 function Part({ part }: { part: ReportPart }) {
   return (
     <section>
       <h3>{part.heading}</h3>
-      {part.points.length > 0 ? <Points points={part.points} /> : <Markdown text={part.body} />}
+      {part.points.length > 0 ? <Points points={part.points} /> : <Steps body={part.body} />}
     </section>
   )
 }

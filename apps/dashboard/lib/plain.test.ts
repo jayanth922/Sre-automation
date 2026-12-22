@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { oneLine, reportParts, sentences, symptom } from "./plain.ts"
+import { oneLine, reportParts, sentences, stepsOf, symptom } from "./plain.ts"
 
 const inc = (over = {}) => ({ title: "[checkout-service] CheckoutHighErrorRate", status: "resolved" as const, summary: "## TL;DR\nrevision 24 has `ERROR_RATE=0.6`", ...over })
 const outcome = (action_type: string, status: string, verdict?: string) => ({ live_results: [{ action_type, target: "checkout-service", status }], verification: verdict ? { status: verdict } : null })
@@ -39,4 +39,13 @@ test("a report is split at its headings, and any other text is left alone", () =
   assert.deepEqual(r?.parts.map((p) => [p.heading, p.points.length]), [["What it saw", 2], ["What it recommended", 0]])
   assert.equal(reportParts("Investigation stopped by the spend rails"), null)
   assert.equal(reportParts("Intro\n## TL;DR\nx\n## Y\nz"), null)
+})
+
+test("a numbered list splits into what to do and why", () => {
+  assert.deepEqual(stepsOf("1. **Roll back** now — it is the runbook's fix. Do not scale.\n2. Check `a — b`"), {
+    after: "",
+    steps: [{ lead: "**Roll back** now", detail: ["It is the runbook's fix.", "Do not scale."] }, { lead: "Check `a — b`", detail: [] }],
+  })
+  assert.equal(stepsOf("no list here"), null)
+  assert.equal(stepsOf("1. one\n   - nested"), null)
 })
