@@ -38,13 +38,14 @@ Rule: batch fixes, verify offline, then spend.
 ## Completed or verified work
 - PR #62 (the whole stack) merged: master `275d281`, CI green, 10 images
   pinned. Jira removed (migration `d0e1f2a3b4c5`); Slack only.
-- PRs #63–#69 merged: 19-page audit (`docs/ai/FRONTEND_AUDIT.md`),
-  Connections, password, invitations, the "Why this happened" panel and its
-  one act report (`reportSource`), confirmed on the Codespace ($0).
-- PRs #70–#72 merged (master `b7e712b`): the approvals route and Approval
-  card; `/agent-metrics` serving saved job-row summaries after a restart
-  ("Figures from"); the error-rate probe's "before" reading
-  (`verification.original_reading`). #70–#71 clicked through ($0, 0 issues).
+- PRs #63–#72 merged: 19-page audit (`docs/ai/FRONTEND_AUDIT.md`), the
+  "Why this happened" panel (`reportSource`), the Approval card,
+  `/agent-metrics` saved summaries, the probe's "before" reading; clicked
+  through on the Codespace ($0).
+- PR #74: the four known bugs fixed (DECISIONS.md, 2026-12-21): alert waits
+  for the rule's `for:`; failed runs write `RB-AUTO-…-negative`; memory near
+  its limit floors severity (`memory_saturation_query`);
+  `approval_requests.decided_by` (migration `e2f3a4b5c6d7`).
 - Rehearsals 4–8 VERIFIED_RECOVERED. **Dev split: 7 of 8 scenarios pass
   every gradable criterion** (`3e216fc`, `docs/ai/AI_RESULTS.md`); the leak
   scenario is blocked (meridian-shop limit).
@@ -63,9 +64,9 @@ Rule: batch fixes, verify offline, then spend.
 - Judge calibration: **no human labellers; the two-person gate stays
   unmet** (DECISIONS.md, 2026-12-20). The Haiku judge failed all 12 real
   causal chains; it opens no gate.
-- Not fixed: the bench alerts before the rule's hold; a failed run can
-  overwrite a verified `RB-AUTO-*` page; a no-error leak measures SEV4; the
-  ApprovalRequest row has no harness marker.
+- Before the paid run: deploy a CI release ≥ PR #74 (migration), then
+  re-send `examples/meridian/deployment/metrics-config.json` as the Meridian
+  cluster's `metrics_config` (adds `memory_saturation_query`).
 
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (19 pages; audit in
@@ -76,12 +77,13 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 3757 passed, 10 skipped (no Postgres). For the Postgres
+- Full suite: 3794 passed, 10 skipped (no Postgres); 3804 passed with
+  Postgres. For the Postgres
   tests, set `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432),
   as CI runs it (`uv sync --frozen --python 3.12 --extra dev --extra
   temporal --extra anthropic`).
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (48 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (49 cases) pass.
 - Wiring tests: 44 passed.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
@@ -98,12 +100,11 @@ Rule: batch fixes, verify offline, then spend.
 ## Next bounded task
 Build what is left, then the one paid acceptance run. One session each, in
 order; batch the fixes and verify offline:
-1. Fix the "Not fixed" bugs under Active problem.
-2. Replay evals as a CI gate (roadmap step 7; start from
+1. Replay evals as a CI gate (roadmap step 7; start from
    `evals/benchmarks/release_evidence.py`).
-3. Settings take effect: each saved cluster setting has a reader
+2. Settings take effect: each saved cluster setting has a reader
    (`approval_flow`, `policy_engine`, `agent_runtime`, `severity_telemetry`,
    `runbook_generator`), but no test changes one and checks the next run.
-4. Acceptance harness: bench scenarios end to end while dashboard, NL-query,
+3. Acceptance harness: bench scenarios end to end while dashboard, NL-query,
    Slack and approval requests run alongside, with the settings checks.
    Rehearse at $0 (dry run), then price the paid run.
