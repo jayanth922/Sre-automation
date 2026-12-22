@@ -401,9 +401,11 @@ def _profile(**changes):
 # Taken at import, before the dry-run fixture replaces them.
 import sre_agent.agent_runtime  # noqa: E402,F401 - connects to Redis on import
 from sre_agent import approval_flow as _approval_flow  # noqa: E402
+from sre_agent import executor as _executor  # noqa: E402
 from sre_agent import incident_remediation_workflow as _workflow  # noqa: E402
 from sre_agent import severity_telemetry as _severity_telemetry  # noqa: E402
 
+_BUILD_MCP_TOOL_CALLER = _executor.build_mcp_tool_caller
 _REAL = {
     "approval": _approval_flow.create_or_reuse_pending_approval,
     "write_context": _workflow._execution_context_for,
@@ -756,28 +758,224 @@ def test_a_code_fix_for_another_repository_is_never_written(platform, monkeypatc
     run(body())
 
 
-# -- saved, but not read (each needs a release-protected file) ----------------
-
-_ignored = pytest.mark.xfail(strict=True, raises=AssertionError)
+# -- URLs a tenant saves -------------------------------------------------------
 
 
-@_ignored
-def test_llm_base_url_is_where_the_model_is_called(platform):
+@approved_in
+@pytest.mark.parametrize("transport", ["litellm", "provider"])
+def test_llm_base_url_is_where_the_model_is_called(platform, monkeypatch, via, transport):
+    monkeypatch.setenv("MODEL_ROUTER_BACKEND", transport)
+
     async def body():
-        await platform.after(llm_base_url="http://llm.saved")
-        assert platform.model_hosts() == {"llm.saved"}
+        platform.accepted_key = "sk-ant-saved"
+        await platform.after(llm_base_url="http://llm.saved/v1", llm_api_key="sk-ant-saved")
+        investigated = len(platform.model_requests)
+        await platform.approve(via)
+        assert len(platform.model_requests) > investigated  # the runbook writer
+        sent = {(r["host"], r["key"]) for r in platform.model_requests}
+        assert sent == {("llm.saved", "sk-ant-saved")}
 
     run(body())
 
 
-@_ignored
-@pytest.mark.parametrize("field", ["prometheus_url", "loki_url"])
-def test_telemetry_urls_reach_the_agents_tools(platform, field):
-    async def body():
-        await platform.after(**{field: "http://telemetry.saved"})
-        assert "http://telemetry.saved" in platform.relayed().values()
+@pytest.mark.parametrize(
+    "field, header",
+    [
+        ("prometheus_url", "X-Sentinel-Relay-Prometheus-Url"),
+        ("loki_url", "X-Sentinel-Relay-Loki-Url"),
+    ],
+)
+def test_telemetry_urls_reach_the_agents_tools(platform, field, header):
+    """What the servers do with them is in ``test_edge_telemetry_target.py``."""
 
-    platform.h.wire.routes["telemetry.saved"] = platform.h.wire.routes["prometheus.saved"]
+    async def body():
+        await platform.after(**{field: "http://prometheus.saved"})
+        assert platform.relayed()[header] == "http://prometheus.saved"
+        # Cleared: nothing is relayed, and nothing old is left behind.
+        await platform.save(**{field: ""})
+        await platform.cache_runtime()
+        assert header not in platform.relayed()
+
+    run(body())
+
+
+def test_the_reading_before_a_write_uses_the_saved_prometheus(platform, monkeypatch):
+    """The executor opens its own connection to the metrics server."""
+    from backend import models
+    from sre_agent.execution_context import ExecutionContext
+
+    opened = []
+
+    class Client:
+        def __init__(self, config):
+            opened.append(config)
+
+        async def get_tools(self):
+            return []
+
+    monkeypatch.setattr("langchain_mcp_adapters.client.MultiServerMCPClient", Client)
+    monkeypatch.setenv("MCP_EXECUTOR_URI", "http://mcp.dry-run/executor")
+    header = "X-Sentinel-Relay-Prometheus-Url"
+
+    async def body():
+        await platform.save(prometheus_url="http://prometheus.saved")
+        with Session(platform.engine) as db:
+            context = ExecutionContext.from_cluster(db.get(models.Cluster, CLUSTER))
+        for name in ("metrics", "executor"):
+            await _BUILD_MCP_TOOL_CALLER(context, name, uri=f"http://mcp.dry-run/{name}")
+        metrics, writes = opened
+        assert metrics["metrics"]["headers"][header] == "http://prometheus.saved"
+        # The write server gets none of the cluster's credentials.
+        assert not [h for h in writes["executor"]["headers"] if "Relay" in h]
+
+    run(body())
+
+
+@pytest.mark.parametrize("field", ["prometheus_url", "loki_url", "llm_base_url"])
+@pytest.mark.parametrize("url", ["http://169.254.169.254/latest", "http://localhost:9090", "nonsense"])
+def test_an_unsafe_url_is_refused_at_the_save(platform, field, url):
+    from backend import models
+
+    async def body():
+        path = f"/api/v1/clusters/{CLUSTER}"
+        refused = await platform.call("PATCH", path, {field: url, "name": "renamed"}, status=422)
+        assert "Nothing was saved" in refused["detail"] and url not in refused["detail"]
+        created = {"name": "new", field: url}
+        await platform.call("POST", "/api/v1/clusters", created, status=422)
+
+    run(body())
+    with Session(platform.engine) as db:
+        [cluster] = db.execute(select(models.Cluster)).scalars().all()
+        assert cluster.name == "saved" and getattr(cluster, field) != url
+
+
+def _write_row(platform, **fields):
+    """A row saved before these checks existed."""
+    from backend import models
+
+    with Session(platform.engine) as db:
+        cluster = db.get(models.Cluster, CLUSTER)
+        for name, value in fields.items():
+            setattr(cluster, name, value)
+        db.commit()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"llm_base_url": "http://169.254.169.254"},
+        # No key of its own: this server's must not be sent in its place.
+        {"llm_base_url": "http://llm.saved", "llm_api_key": None},
+    ],
+)
+def test_an_unusable_saved_llm_url_fails_the_run_and_calls_nobody(platform, monkeypatch, fields):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", dry.API_KEY)
+    _write_row(platform, **fields)
+
+    async def body():
+        await platform.next_incident(fails=True)
+        assert platform.model_requests == []
+
+    run(body())
+
+
+def test_a_saved_key_is_not_sent_to_a_new_host(platform):
+    """The key cannot be read back, so moving the URL must not reveal it."""
+
+    async def body():
+        path = f"/api/v1/clusters/{CLUSTER}"
+        for url in ("http://llm.saved", "http://api.anthropic.com"):
+            refused = await platform.call("PATCH", path, {"llm_base_url": url}, status=422)
+            assert "API key again" in refused["detail"]
+            await platform.call("PATCH", path, {"llm_base_url": url, "llm_api_key": ""}, status=422)
+        await platform.save(llm_base_url="https://api.anthropic.com/v1")  # same host
+        await platform.save(llm_base_url="http://llm.saved", llm_api_key="sk-ant-saved")
+        await platform.save(llm_base_url="http://llm.saved/", name="kept")
+        await platform.save(llm_base_url="")
+
+    run(body())
+
+
+OTHER_CLUSTER, OTHER_ORG = uuid.UUID(int=0xB), uuid.UUID(int=0xC)
+OTHER = {
+    "prometheus_url": "http://prometheus.other",
+    "loki_url": "http://loki.other",
+    "llm_base_url": "http://llm.other",
+    "llm_api_key": "sk-ant-other",
+}
+
+
+@pytest.fixture
+def other_tenant(platform):
+    from backend import models
+
+    with Session(platform.engine) as db:
+        db.add(models.Organization(id=OTHER_ORG, name="Other", api_key="other-key"))
+        db.commit()
+        db.add(
+            models.Cluster(
+                id=OTHER_CLUSTER, org_id=OTHER_ORG, name="other", token="other-token",
+                token_hash="o", llm_provider="anthropic", llm_model=dry.ANCHOR, **OTHER,
+            )
+        )
+        db.commit()
+    platform.h.wire.routes["llm.other"] = platform.h.wire.routes["llm.saved"]
+
+
+SAVED = {
+    "prometheus_url": "http://prometheus.saved",
+    "loki_url": "http://loki.saved",
+    "llm_base_url": "http://llm.saved",
+    "llm_api_key": "sk-ant-saved",
+}
+
+
+def test_saved_urls_stay_with_their_tenant(platform, other_tenant):
+    def telemetry(config):
+        headers = config["metrics"]["headers"]
+        return [headers.get(f"X-Sentinel-Relay-{n}-Url") for n in ("Prometheus", "Loki")]
+
+    async def body():
+        platform.accepted_key = "sk-ant-saved"
+        await platform.runtime.get_agent_runtime(OTHER_CLUSTER)
+        others = platform.mcp_configs[-1]
+        assert telemetry(others) == [OTHER["prometheus_url"], OTHER["loki_url"]]
+
+        await platform.after(**SAVED)
+        assert telemetry(platform.mcp_configs[-1]) == [SAVED["prometheus_url"], SAVED["loki_url"]]
+        assert set(platform.prometheus_hosts) == {"prometheus.saved"}
+        sent = {(r["host"], r["key"]) for r in platform.model_requests}
+        assert sent == {("llm.saved", "sk-ant-saved")}
+        # This tenant's save left the other's runtime as it was.
+        assert telemetry(others) == [OTHER["prometheus_url"], OTHER["loki_url"]]
+
+        path = f"/api/v1/clusters/{OTHER_CLUSTER}"
+        await platform.call("PATCH", path, {"loki_url": "http://loki.saved"}, status=404)
+
+    run(body())
+
+
+def test_two_tenants_at_once_each_call_their_own_model(platform, other_tenant):
+    from backend import models
+    from sre_agent import model_router
+    from sre_agent.cluster_context import cluster_llm
+
+    async def ask(cluster):
+        with cluster_llm(cluster):
+            for _ in range(3):
+                await asyncio.sleep(0)
+                llm = model_router.route_llm("narration")
+                with contextlib.suppress(Exception):  # only where it went matters
+                    await llm.ainvoke("hello")
+
+    async def body():
+        await platform.save(**SAVED)
+        with Session(platform.engine) as db:
+            clusters = [db.get(models.Cluster, c) for c in (CLUSTER, OTHER_CLUSTER)]
+        await asyncio.gather(*(ask(cluster) for cluster in clusters))
+        sent = {(r["host"], r["key"]) for r in platform.model_requests}
+        assert sent == {("llm.saved", "sk-ant-saved"), ("llm.other", "sk-ant-other")}
+
     run(body())
 
 

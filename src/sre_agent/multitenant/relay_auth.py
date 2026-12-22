@@ -43,6 +43,25 @@ K8S_API_SERVER_HEADER = "X-Sentinel-Relay-K8s-Api-Server"
 K8S_TOKEN_HEADER = "X-Sentinel-Relay-K8s-Token"
 NOTION_API_KEY_HEADER = "X-Sentinel-Relay-Notion-Key"
 NOTION_DATABASE_ID_HEADER = "X-Sentinel-Relay-Notion-Database"
+PROMETHEUS_URL_HEADER = "X-Sentinel-Relay-Prometheus-Url"
+LOKI_URL_HEADER = "X-Sentinel-Relay-Loki-Url"
+
+
+def telemetry_headers(context: "ExecutionContext") -> Dict[str, str]:
+    """The cluster's own Prometheus and Loki, for the metrics and logs servers.
+
+    An edge server given one of these uses it or reports why it cannot. It
+    never answers from the deployment's own instead, which would describe
+    another system as if it were this cluster.
+    """
+    return {
+        header: url
+        for header, name in (
+            (PROMETHEUS_URL_HEADER, "prometheus_url"),
+            (LOKI_URL_HEADER, "loki_url"),
+        )
+        if (url := context.credentials.get(name))
+    }
 
 
 async def build_relay_headers(
@@ -74,4 +93,5 @@ async def build_relay_headers(
         headers[NOTION_API_KEY_HEADER] = notion_api_key
         headers[NOTION_DATABASE_ID_HEADER] = notion_database_id
 
+    headers.update(telemetry_headers(context))
     return headers

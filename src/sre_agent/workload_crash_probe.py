@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional
 
-import httpx
+from .tenant_http import tenant_client
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def _prometheus_query_fn(prometheus_url: str) -> QueryFn:
     base = prometheus_url.rstrip("/")
 
     async def query(promql: str) -> List[Dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
+        async with tenant_client(PROBE_TIMEOUT_SECONDS) as client:
             resp = await client.get(f"{base}/api/v1/query", params={"query": promql})
             resp.raise_for_status()
             body = resp.json()

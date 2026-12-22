@@ -2970,9 +2970,9 @@ gate and gateway. `approval_ttl_minutes`: `approval_flow.saved_approval_ttl`.
 Kubernetes, GitHub and Notion fields: `relay_auth` headers to the read tools;
 Notion also `runbook_generator`. Emergency lock: the mutation gateway.
 
-**Consequences: still ignored, each behind a release-protected file.**
-`llm_base_url` (strict xfail). `prometheus_url` and `loki_url` in the agent's
-own metrics and logs tools, which use the deployment's URLs (strict xfails).
+**Consequences: still ignored.** (`llm_base_url`, `prometheus_url` and
+`loki_url` were too, until "A tenant's saved URLs are used, checked and never
+swapped", 2026-12-22.)
 `k8s_api_server`/`k8s_token` and `github_repo`/`github_token` for writes: the
 executors use the deployment's credentials (a mismatch is refused; see the next
 entry). Slack questions use the deployment's model and key.
@@ -3054,3 +3054,36 @@ stored hypothesis and say no ranking was stored.
 
 **Rejected alternative.** Deriving alternatives from the reasoning text: that
 would invent a ranking the model never gave.
+
+## A tenant's saved URLs are used, checked and never swapped (2026-12-22)
+
+**Decision.** `llm_base_url` is where every model call for its cluster goes.
+`prometheus_url` and `loki_url` are relayed to the metrics and logs servers as
+`X-Sentinel-Relay-*-Url` headers and used by every tool there, by the reading
+before a write and by the recovery check. A saved URL that cannot be used is an
+error naming the reason. The deployment's `PROMETHEUS_URL`/`LOKI_URL` answer only
+for a cluster that saved none.
+
+**The URLs are tenant input.** `tenant_url.py` (copied byte for byte into the
+edge servers) refuses loopback, link-local, metadata, multicast and reserved
+addresses, at the save (422) and again at each call. Clients from
+`tenant_http.py` and `telemetry_target.py` look a name up once, check the
+addresses and connect to a checked one (no DNS rebinding), refuse redirects, and
+ignore proxies, `.netrc` and `ANTHROPIC_CUSTOM_HEADERS`, which are the
+operator's. A new reader of a tenant URL must use `tenant_client`.
+
+**Keys.** The deployment's key is never sent to a tenant's host: a base URL
+without a key of its own is refused. Moving the base URL to another origin needs
+the key in the same request, because the saved key cannot be read back.
+
+**Consequences.** Private addresses are allowed by default, since a cluster's
+Prometheus usually has one; so a tenant can name another service on the
+operator's network. Set `SENTINEL_TENANT_URL_DENY_PRIVATE=true` where tenants do
+not trust each other. `SENTINEL_TENANT_URL_ALLOWED_HOSTS` exempts hosts such as
+`localhost`. The edge images must be deployed with the control plane: older ones
+ignore the headers and read the deployment's own. A saved URL must be reachable
+from the edge servers too. `k8s_api_server` is also tenant input and does not go
+through these checks.
+
+**Rejected.** Refusing private addresses by default: it breaks the normal
+in-cluster install.

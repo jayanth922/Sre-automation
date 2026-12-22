@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY mcp_servers/loki_real/server.py .
 COPY mcp_auth.py .
 COPY relay_credentials.py .
+COPY tenant_url.py .
+COPY telemetry_target.py .
 
 EXPOSE 3000
 

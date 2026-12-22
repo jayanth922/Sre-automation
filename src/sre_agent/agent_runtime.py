@@ -404,19 +404,16 @@ async def _build_runtime(context: ExecutionContext) -> RuntimeBundle:
 
         # The specialists and the supervisor pick their model as they are built,
         # and are then reused for every run on this runtime. Without the
-        # cluster's saved model bound here they keep the provider default.
-        from .model_router import bind_anchor_model, reset_anchor_model
+        # cluster's saved settings bound here they keep the provider defaults.
+        from .cluster_context import cluster_llm
 
-        anchor_model_token = bind_anchor_model(context.llm_model)
-        try:
+        with cluster_llm(context):
             graph, tools, client = await create_multi_agent_system(
                 provider,
                 checkpointer=checkpointer,
                 execution_context=context,
                 return_client=True,
             )
-        finally:
-            reset_anchor_model(anchor_model_token)
 
         logger.info(
             "SRE Agent system initialized for cluster %s with %s tools",
@@ -609,9 +606,8 @@ async def invoke_agent(request: InvocationRequest):
         runtime = await initialize_agent(request.input.get("cluster_id"))
         agent_graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_anchor_model, bind_api_key
-        bind_api_key(runtime.context.credentials.get("llm_api_key"))
-        bind_anchor_model(runtime.context.llm_model)
+        from .cluster_context import bind_cluster_llm
+        bind_cluster_llm(runtime.context)
 
         # Extract user prompt
         user_prompt = request.input.get("prompt", "")
@@ -910,9 +906,8 @@ async def approve_remediation(session_id: str):
         runtime = await initialize_agent(cluster_id)
         agent_graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_anchor_model, bind_api_key
-        bind_api_key(runtime.context.credentials.get("llm_api_key"))
-        bind_anchor_model(runtime.context.llm_model)
+        from .cluster_context import bind_cluster_llm
+        bind_cluster_llm(runtime.context)
 
         # Ensure we have all required state fields
         from .agent_state import AgentState
@@ -1002,9 +997,8 @@ async def run_graph_background(
         runtime = await initialize_agent(cluster_id)
         agent_graph = runtime.graph
 
-        from .model_router import bind_anchor_model, bind_api_key
-        bind_api_key(runtime.context.credentials.get("llm_api_key"))
-        bind_anchor_model(runtime.context.llm_model)
+        from .cluster_context import bind_cluster_llm
+        bind_cluster_llm(runtime.context)
         # Initial status update
         state_store.set(session_id, {
             "status": "RUNNING",
@@ -1638,8 +1632,7 @@ async def _run_graph_impl(
 
     runtime = None
     root_trace_id = None
-    api_key_token = None
-    anchor_model_token = None
+    llm_tokens = None
     # Keep a safe empty value for startup failures that happen before the
     # graph state is built. Once specialists run, this becomes the source of
     # their durable context-fitting telemetry on both success and failure.
@@ -1648,15 +1641,12 @@ async def _run_graph_impl(
         runtime = await initialize_agent(cluster_id)
         agent_graph, tools = runtime.graph, runtime.tools
 
-        # Bind the cluster's real decrypted API key for this task so route_llm()
-        # can pass it straight to LiteLLM. Task-local via contextvars (never
-        # placed into AgentState/metadata, which the checkpointer persists to
-        # Postgres/Redis) and reset in the finally below.
-        from .model_router import bind_anchor_model, bind_api_key
-        api_key_token = bind_api_key(runtime.context.credentials.get("llm_api_key"))
-        # And its chosen model, so every routed call (not only the ones handed
-        # an anchor) routes relative to it.
-        anchor_model_token = bind_anchor_model(runtime.context.llm_model)
+        # Bind the cluster's real decrypted API key, chosen model and endpoint
+        # for this task, so every call route_llm() makes uses them. Task-local
+        # via contextvars (never placed into AgentState/metadata, which the
+        # checkpointer persists to Postgres/Redis) and reset in the finally below.
+        from .cluster_context import bind_cluster_llm
+        llm_tokens = bind_cluster_llm(runtime.context)
         
         # Initialize State
         from .agent_state import AgentState, AlertContext
@@ -2498,12 +2488,9 @@ async def _run_graph_impl(
         from .audit_context import clear_audit_context as _clear_audit_context
 
         _clear_audit_context()
-        if api_key_token is not None:
-            from .model_router import reset_api_key
-            reset_api_key(api_key_token)
-        if anchor_model_token is not None:
-            from .model_router import reset_anchor_model
-            reset_anchor_model(anchor_model_token)
+        if llm_tokens is not None:
+            from .cluster_context import reset_cluster_llm
+            reset_cluster_llm(llm_tokens)
 
 @app.post(
     "/webhook/alert",
@@ -2684,9 +2671,8 @@ async def invoke_sre_agent_async(prompt: str, provider: str = "anthropic") -> st
         runtime = await initialize_agent()
         graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_anchor_model, bind_api_key
-        bind_api_key(runtime.context.credentials.get("llm_api_key"))
-        bind_anchor_model(runtime.context.llm_model)
+        from .cluster_context import bind_cluster_llm
+        bind_cluster_llm(runtime.context)
 
         # Create initial state
         initial_state: AgentState = {

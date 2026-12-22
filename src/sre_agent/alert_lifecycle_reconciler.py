@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-import httpx
+from .tenant_http import tenant_client
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +125,7 @@ async def fetch_alert_rule_snapshot(prometheus_url: str) -> AlertRuleSnapshot:
         return AlertRuleSnapshot(False, reason="prometheus_not_configured")
 
     try:
-        async with httpx.AsyncClient(timeout=_probe_timeout()) as client:
+        async with tenant_client(_probe_timeout()) as client:
             response = await client.get(
                 f"{base}/api/v1/rules", params={"type": "alert"}
             )

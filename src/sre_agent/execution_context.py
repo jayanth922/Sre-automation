@@ -145,6 +145,8 @@ class ExecutionContext:
                 "github_repo": _value(cluster, "github_repo"),
                 "notion_api_key": _value(cluster, "notion_api_key"),
                 "notion_database_id": _value(cluster, "notion_database_id"),
+                "prometheus_url": _value(cluster, "prometheus_url"),
+                "loki_url": _value(cluster, "loki_url"),
                 "llm_api_key": llm.get("api_key") or _value(cluster, "llm_api_key"),
                 "langfuse_public_key": _value(organization, "langfuse_public_key"),
                 "langfuse_secret_key": _value(organization, "langfuse_secret_key"),

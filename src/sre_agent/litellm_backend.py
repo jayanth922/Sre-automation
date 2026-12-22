@@ -112,6 +112,7 @@ def build_litellm_llm(
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> Any:
     """Build a LangChain-compatible LLM backed by LiteLLM. Guarded import.
 
@@ -120,6 +121,9 @@ def build_litellm_llm(
     process's own ``ANTHROPIC_API_KEY`` env var — which on this platform is
     just a startup-validation placeholder, not a real usable key — so every
     LiteLLM-backed call must pass this explicitly rather than relying on env.
+
+    ``base_url`` is the cluster's own model endpoint. It is tenant input, so
+    calls to it go through the guarded clients in ``tenant_http``.
     """
     try:
         import litellm  # noqa: F401 - validates the optional runtime dependency
@@ -153,4 +157,12 @@ def build_litellm_llm(
     if api_key:
         kwargs["api_key"] = api_key
     logger.info(f"ModelRouter: using LiteLLM backend (model={model})")
-    return ChatLiteLLM(**kwargs)
+    if not base_url:
+        return ChatLiteLLM(**kwargs)
+    if not model.startswith("anthropic/"):
+        # Other providers' clients are not guarded, and speak another API.
+        raise RuntimeError(f"{model} cannot be called at a cluster's own model URL")
+
+    from .tenant_http import guard_litellm
+
+    return guard_litellm(ChatLiteLLM(**kwargs, api_base=base_url))

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Mapping, Optional
+from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+
+from .tenant_url import UnsafeTenantURLError, check_tenant_url
 
 SUPPORTED_LLM_PROVIDERS = frozenset({"anthropic"})
 
@@ -61,6 +63,28 @@ def llm_run_budget() -> Optional[float]:
         raise UnauthorizedLLMConfigError(
             f"LLM_RUN_BUDGET must be numeric, got {raw!r}"
         ) from exc
+
+
+def model_endpoint(base_url: Optional[str], api_key: Optional[str]) -> Optional[str]:
+    """The API root model calls go to, or None for Anthropic's own.
+
+    Refuses an address Sentinel will not call, and an endpoint without a key of
+    its own: every client falls back to ``ANTHROPIC_API_KEY`` when given none,
+    which would send the deployment's key to a host the tenant chose. A
+    trailing ``/v1`` is dropped because the clients add it themselves.
+    """
+    if not base_url or not str(base_url).strip():
+        return None
+    try:
+        checked = check_tenant_url(str(base_url), "LLM base URL")
+    except UnsafeTenantURLError as exc:
+        raise UnauthorizedLLMConfigError(str(exc)) from exc
+    if not api_key or not str(api_key).strip():
+        raise UnauthorizedLLMConfigError(
+            "This LLM base URL has no API key of its own. Save the key for that "
+            "address: Sentinel does not send this server's key to it."
+        )
+    return checked.removesuffix("/v1").rstrip("/")
 
 
 def resolve_llm(cluster: Any) -> Dict[str, Optional[str]]:
@@ -139,6 +163,8 @@ def authorize_llm(
             "LLM_RUN_BUDGET exhausted; refusing LLM configuration"
         )
 
+    model_endpoint(base_url, api_key)
+
     return {
         "provider": resolved_provider,
         "model": resolved_model,
@@ -158,34 +184,46 @@ def resolve_authorized_llm(cluster: Any) -> Dict[str, Optional[str]]:
     )
 
 
-@contextmanager
-def cluster_llm(source: Any) -> Iterator[None]:
-    """Route model calls in this block with a cluster's saved key and model.
+def bind_cluster_llm(source: Any) -> Tuple[Any, Any, Any]:
+    """Route this task's model calls with a cluster's saved key, model and URL.
 
-    ``source`` is a cluster row or an ``ExecutionContext``. Both values travel
+    ``source`` is a cluster row or an ``ExecutionContext``. The values travel
     in context variables (never in the checkpointed state), so an entry point
-    that does not bind them silently uses the deployment's own key and default
-    model instead.
+    that does not bind them silently uses the deployment's own key, default
+    model and endpoint instead. Bind all three together: a key bound without
+    its URL would be sent to the wrong host. Returns tokens for
+    ``reset_cluster_llm``.
     """
-    from .model_router import (
-        bind_anchor_model,
-        bind_api_key,
-        reset_anchor_model,
-        reset_api_key,
-    )
+    from .model_router import bind_anchor_model, bind_api_key, bind_base_url
 
     credentials = getattr(source, "credentials", None)
     if credentials is not None:
         api_key, model = credentials.get("llm_api_key"), source.llm_model
+        base_url = source.llm_base_url
     else:
         resolved = resolve_llm(source)
         api_key, model = resolved["api_key"], resolved["model"]
-    key_token, model_token = bind_api_key(api_key), bind_anchor_model(model)
+        base_url = resolved["base_url"]
+    return bind_api_key(api_key), bind_anchor_model(model), bind_base_url(base_url)
+
+
+def reset_cluster_llm(tokens: Tuple[Any, Any, Any]) -> None:
+    from .model_router import reset_anchor_model, reset_api_key, reset_base_url
+
+    key_token, model_token, url_token = tokens
+    reset_base_url(url_token)
+    reset_anchor_model(model_token)
+    reset_api_key(key_token)
+
+
+@contextmanager
+def cluster_llm(source: Any) -> Iterator[None]:
+    """``bind_cluster_llm`` for the length of a block."""
+    tokens = bind_cluster_llm(source)
     try:
         yield
     finally:
-        reset_anchor_model(model_token)
-        reset_api_key(key_token)
+        reset_cluster_llm(tokens)
 
 
 def llm_manifest(values: Mapping[str, Any]) -> Dict[str, Optional[str]]:

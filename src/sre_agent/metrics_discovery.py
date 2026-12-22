@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from .tenant_http import tenant_client
+
 _TIMEOUT = 10.0
 _MAX_CANDIDATES = 10
 
@@ -117,7 +119,7 @@ async def discover_metrics_profile(prometheus_url: str, namespace: Optional[str]
         "mem_query": {"suggestion": None, "note": None},
     }
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with tenant_client(_TIMEOUT) as client:
         names_data = await _get_json(client, base, "/api/v1/label/__name__/values")
         if names_data is None:
             raise MetricsDiscoveryError(
