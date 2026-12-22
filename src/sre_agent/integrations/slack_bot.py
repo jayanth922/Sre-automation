@@ -154,7 +154,29 @@ async def _slack_user_email(app: Any, slack_user_id: Optional[str]) -> Optional[
         return None
 
 
-def build_slack_app(registry=None, organization: Any = None):
+def _authorize_with(token: str):
+    """Answer every Slack event with this one bot token.
+
+    With SLACK_CLIENT_ID and SLACK_CLIENT_SECRET set, which "Add to Slack"
+    needs, Bolt drops the token it is given and looks for an installation file.
+    There is none, so it refuses every event and the bot never answers.
+    """
+    identity: Any = None
+
+    async def authorize(client, context):
+        from slack_bolt.authorization import AuthorizeResult
+
+        nonlocal identity
+        if identity is None:
+            identity = AuthorizeResult.from_auth_test_response(
+                bot_token=token, auth_test_response=await client.auth_test(token=token)
+            )
+        return identity
+
+    return authorize
+
+
+def build_slack_app(registry=None, organization: Any = None, decided_by: str = "human"):
     """Build the Slack Bolt app wired to the SRE agent (lazy import).
 
     `registry` is the shared `WarRoomRegistry` (see `war_room_service.py`)
@@ -170,6 +192,9 @@ def build_slack_app(registry=None, organization: Any = None):
     socket-mode `AsyncApp` is bound to one token per process either way, so
     this only changes *which* token a given process's bot uses — not whether
     one process can serve many workspaces.
+
+    `decided_by` is written on every approval this app records. The acceptance
+    harness passes "harness", so its approvals never read as a person's.
     """
     try:
         from slack_bolt.async_app import AsyncApp  # lazy; optional dependency
@@ -192,7 +217,7 @@ def build_slack_app(registry=None, organization: Any = None):
     from ..multitenant.slack_oauth import resolve_slack_bot_token
 
     token = resolve_slack_bot_token(organization) if organization is not None else os.getenv("SLACK_BOT_TOKEN")
-    app = AsyncApp(token=token)
+    app = AsyncApp(token=token, authorize=_authorize_with(token)) if token else AsyncApp()
 
     async def _route_war_room_text(text, thread, event, say):
         """Handle one human message inside a tracked war-room thread.
@@ -235,7 +260,9 @@ def build_slack_app(registry=None, organization: Any = None):
             return
         if is_fix_approval_command(text):
             approver_email = await _slack_user_email(app, event.get("user"))
-            await route_fix_approval_command(text, thread, registry, approver_email, poster)
+            await route_fix_approval_command(
+                text, thread, registry, approver_email, poster, decided_by=decided_by
+            )
             return
         if is_approval_intent_near_miss(text):
             # Deliberately does NOT reach the LLM chat path here: that

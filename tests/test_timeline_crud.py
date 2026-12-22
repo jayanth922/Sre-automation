@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import uuid
@@ -33,6 +34,10 @@ class FakeDb:
 
     def add(self, obj):
         self.added.append(obj)
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
 
     async def commit(self):
         self.committed += 1

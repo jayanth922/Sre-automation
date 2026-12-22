@@ -383,6 +383,7 @@ async def route_fix_approval_command(
     registry: WarRoomRegistry,
     approver_email: Optional[str],
     poster: Callable[[Optional[ThreadRef], str], Awaitable[Any]],
+    decided_by: str = "human",
 ) -> Optional[Dict[str, Any]]:
     """Approve the pending high-risk remediation — the LangGraph Act-phase
     interrupt gate — from an in-thread "approve fix" reply. This is the Slack
@@ -410,7 +411,10 @@ async def route_fix_approval_command(
         receipt_posted = True
 
     result = await _decide_action_approval_for_incident(
-        incident_id, approver_email, on_authorized=_acknowledge_receipt
+        incident_id,
+        approver_email,
+        on_authorized=_acknowledge_receipt,
+        decided_by=decided_by,
     )
     # Only a receipt that actually reached Slack earns the silence.
     # `notify_authorized` swallows a posting failure so it can't unwind a
@@ -425,6 +429,7 @@ async def _decide_action_approval_for_incident(
     incident_id: str,
     approver_email: Optional[str],
     on_authorized: Optional[Callable[[], Awaitable[None]]] = None,
+    decided_by: str = "human",
 ) -> Dict[str, Any]:
     import uuid as _uuid
 
@@ -483,6 +488,7 @@ async def _decide_action_approval_for_incident(
             cluster_id=str(incident.cluster_id),
             approver_user_id=str(approver.id),
             on_authorized=on_authorized,
+            decided_by=decided_by,
         )
     except ApprovalValidationError as exc:
         detail = {

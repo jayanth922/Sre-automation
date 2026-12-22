@@ -604,21 +604,3 @@ async def cluster_nl_query(
         except Exception as e:
             result["error"] = f"Execution failed: {e}"
     return result
-
-    base = _prom_base(cluster)
-    if not base:
-        result["error"] = "No Prometheus endpoint configured for this cluster."
-        return result
-
-    async with httpx.AsyncClient(timeout=6.0) as client:
-        try:
-            resp = await client.get(f"{base}/api/v1/query", params={"query": plan.promql})
-            data = resp.json()
-            if data.get("status") == "success":
-                result["executed"] = True
-                result["data"] = data["data"]["result"]
-            else:
-                result["error"] = "Prometheus rejected the query."
-        except Exception as e:
-            result["error"] = f"Execution failed: {e}"
-    return result

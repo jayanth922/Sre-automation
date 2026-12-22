@@ -24,7 +24,7 @@ def _install_fake_slack_bolt():
     part of its real package, unlike the by-path `sb` above."""
 
     class FakeAsyncApp:
-        def __init__(self, token=None):
+        def __init__(self, token=None, authorize=None):
             self.token = token
             self.handlers = {}
 
@@ -342,7 +342,7 @@ def test_approval_commands_are_reachable_by_mention_too():
 
     calls = []
 
-    async def fake_route_fix_approval(text, thread, reg, approver_email, poster):
+    async def fake_route_fix_approval(text, thread, reg, approver_email, poster, decided_by):
         calls.append((text, thread.thread_ts))
         await poster(thread, "Approved — running the fix.")
         return {"status": "APPROVED"}

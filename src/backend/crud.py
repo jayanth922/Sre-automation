@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, func, or_, text
+from sqlalchemy.exc import IntegrityError
 from backend import auth, crypto, models, schemas
 import uuid
 
@@ -631,12 +632,24 @@ def _serialize_timeline_payload(payload: Any) -> Optional[str]:
 
 
 async def _get_next_timeline_sequence(db: AsyncSession, incident_id: uuid.UUID) -> int:
+    # The lock the insert's foreign key takes anyway, taken before a number is
+    # chosen: otherwise a writer that owns the next number and waits for the
+    # incident deadlocks with the incident's holder, who wants that number.
+    await db.execute(
+        select(models.Incident.id)
+        .where(models.Incident.id == incident_id)
+        .with_for_update(read=True, key_share=True)
+    )
     result = await db.execute(
         select(func.coalesce(func.max(models.IncidentTimelineEvent.sequence), 0)).where(
             models.IncidentTimelineEvent.incident_id == incident_id
         )
     )
     return int(result.scalar_one()) + 1
+
+
+# Each refusal means another writer got in, so this bounds the queue, not time.
+_TIMELINE_SEQUENCE_ATTEMPTS = 50
 
 
 async def create_incident_timeline_event(
@@ -650,19 +663,33 @@ async def create_incident_timeline_event(
     pending_supervisor: bool = False,
     handled_at: Optional[datetime] = None,
 ) -> models.IncidentTimelineEvent:
-    sequence = await _get_next_timeline_sequence(db, incident_id)
-    db_event = models.IncidentTimelineEvent(
-        incident_id=incident_id,
-        sequence=sequence,
-        event_type=event_type,
-        speaker_role=speaker_role,
-        title=title,
-        content=content,
-        payload_json=_serialize_timeline_payload(payload),
-        pending_supervisor=pending_supervisor,
-        handled_at=handled_at,
-    )
-    db.add(db_event)
+    # Two writers can read the same highest sequence: the agent and a Slack
+    # reply, or two lanes. The unique constraint refuses the second, and used
+    # to cost that event entirely. The savepoint keeps the caller's own work.
+    # An exclusive row lock would hang a caller that has updated the incident
+    # and emits through a second session before committing.
+    for attempt in range(_TIMELINE_SEQUENCE_ATTEMPTS):
+        db_event = models.IncidentTimelineEvent(
+            incident_id=incident_id,
+            sequence=await _get_next_timeline_sequence(db, incident_id),
+            event_type=event_type,
+            speaker_role=speaker_role,
+            title=title,
+            content=content,
+            payload_json=_serialize_timeline_payload(payload),
+            pending_supervisor=pending_supervisor,
+            handled_at=handled_at,
+        )
+        try:
+            async with db.begin_nested():
+                db.add(db_event)
+            break
+        except IntegrityError as exc:
+            if (
+                models.TIMELINE_SEQUENCE_CONSTRAINT not in str(exc.orig)
+                or attempt + 1 == _TIMELINE_SEQUENCE_ATTEMPTS
+            ):
+                raise
 
     if event_type == "summary":
         incident = await db.get(models.Incident, incident_id)
