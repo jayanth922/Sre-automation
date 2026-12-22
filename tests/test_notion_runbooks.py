@@ -157,6 +157,8 @@ def notion(monkeypatch):
             self.deleted: List[str] = []
             self.fail_appends = False
             self.rate_limit_deletes = 0
+            self.rate_limit_reads = 0
+            self.retry_after = "0"
 
         def _page_of(self, items, cursor):
             start = int(cursor or 0)
@@ -174,6 +176,9 @@ def notion(monkeypatch):
             self.requests.append((request.method, request.url.path, body))
             path = request.url.path
 
+            if self.rate_limit_reads > 0 and (request.method == "GET" or path.endswith("/query")):
+                self.rate_limit_reads -= 1
+                return httpx.Response(429, headers={"Retry-After": self.retry_after}, json={})
             if path.endswith("/query"):
                 return httpx.Response(
                     200, json=self._page_of(self.pages, body.get("start_cursor"))
@@ -455,3 +460,24 @@ async def test_a_readable_source_with_no_match_is_still_an_empty_result(monkeypa
     monkeypatch.setattr(server, "_query_database", empty)
     payload = json.loads(await server.search_runbooks(alert_name="CheckoutHighErrorRate"))
     assert payload["count"] == 0 and "error" not in payload and "source_unavailable" not in payload
+
+
+# ── Rate limits on reads ─────────────────────────────────────────────────────
+@pytest.mark.asyncio
+async def test_a_rate_limited_list_and_page_are_read_again(notion):
+    notion.pages = [{"id": "p1", "properties": {}}]
+    notion.rate_limit_reads = 2
+    assert len(await list_notion_runbooks("key", "db")) == 1
+
+    notion.children = [_block("Verification")]
+    notion.rate_limit_reads = 2
+    assert (await get_notion_runbook("key", "p1"))["content"] == "Verification"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after, requests", [("0", 3), ("60", 1)], ids=["persistent", "long wait"])
+async def test_a_console_read_gives_up_instead_of_hanging(notion, retry_after, requests):
+    notion.rate_limit_reads, notion.retry_after = 99, retry_after
+    with pytest.raises(httpx.HTTPStatusError, match="429"):
+        await list_notion_runbooks("key", "db")
+    assert len(notion.requests) == requests

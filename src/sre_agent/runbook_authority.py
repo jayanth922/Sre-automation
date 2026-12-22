@@ -37,10 +37,14 @@ fix, and escalating is the answer when no runbook applies.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+
+logger = logging.getLogger(__name__)
 
 # The code-change actions dispatch through github_exec rather than the
 # executor's infra map; everything else resolves through
@@ -360,6 +364,23 @@ async def _call(tool: Any, args: dict) -> Any:
     return tool.invoke(args)
 
 
+# Notion allows about three requests a second, shared by everything that uses
+# the cluster's integration. The runbook server relays its refusal as text.
+_TRANSIENT_READ = re.compile(r"\b(429|50[0234])\b|timed? ?out", re.IGNORECASE)
+_READ_RETRY_DELAYS = (2.0, 5.0, 10.0)
+
+
+async def _read(tool: Any, args: dict) -> Any:
+    """Call a runbook tool, waiting out a rate limit or a brief outage."""
+    for delay in (*_READ_RETRY_DELAYS, None):
+        answer = _tool_json(await _call(tool, args))
+        error = str(answer.get("error") or "") if isinstance(answer, dict) else ""
+        if delay is None or not _TRANSIENT_READ.search(error):
+            return answer
+        logger.warning("Runbook read refused (%s); retrying in %.0fs", error[:160], delay)
+        await asyncio.sleep(delay)
+
+
 async def retrieve_runbooks(
     search_tool: Any,
     content_tool: Any,
@@ -372,25 +393,32 @@ async def retrieve_runbooks(
     Search returns excerpts, and an excerpt can cut a branch's tool call off;
     authorizing from it would refuse a prescribed fix, or worse, read a
     negated call without its "do not". Every hit is re-read in full.
+
+    A hit that cannot be read is left out, and nothing is authorized from it.
+    If none of the others covers the alert, that is an unavailable source and
+    not a missing runbook.
     """
     if search_tool is None or content_tool is None or not alert_name:
         return []
     args = {"query": alert_name, "alert_name": alert_name}
     if service:
         args["service"] = service
-    found = _tool_json(await _call(search_tool, args))
+    found = await _read(search_tool, args)
     if isinstance(found, dict) and (found.get("source_unavailable") or found.get("error")):
         # An error is not an empty result: reading it as "no runbook" told an
         # operator to write a runbook that already existed.
         raise RunbookSourceUnavailable(str(found.get("error") or "runbook source unavailable"))
     hits = found.get("results", []) if isinstance(found, dict) else []
     runbooks: List[Tuple[Runbook, str]] = []
+    unread: List[str] = []
     for hit in hits[:limit]:
         page_id = str((hit or {}).get("runbook_id") or "").strip()
         if not page_id:
             continue
-        page = _tool_json(await _call(content_tool, {"page_id": page_id}))
+        page = await _read(content_tool, {"page_id": page_id})
         if not isinstance(page, dict) or page.get("error") or not page.get("content"):
+            error = page.get("error") if isinstance(page, dict) else None
+            unread.append(f"{hit.get('title') or page_id}: {error or 'no content returned'}")
             continue
         title = str(page.get("title") or hit.get("title") or page_id)
         markdown = str(page["content"])
@@ -403,4 +431,6 @@ async def retrieve_runbooks(
             ),
             markdown,
         ))
+    if unread and not applicable_runbooks([rb for rb, _ in runbooks], alert_name):
+        raise RunbookSourceUnavailable("could not read " + "; ".join(unread))
     return runbooks
