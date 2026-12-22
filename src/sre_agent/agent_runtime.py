@@ -758,6 +758,7 @@ async def invoke_agent(request: InvocationRequest):
                             )
 
                     elif node_name in [
+                        "evidence_team",
                         "kubernetes_agent",
                         "logs_agent",
                         "metrics_agent",
@@ -2023,7 +2024,7 @@ async def _run_graph_impl(
                     timestamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
                     log_line = f"[{timestamp}] 🤖 AGENT_{node_name.upper()}: Step execution started."
                 
-                    if node_name == "investigation_swarm":
+                    if node_name in ("investigation_swarm", "evidence_team"):
                         log_line = f"[{timestamp}] 🔍 INVESTIGATION: Querying K8s, Metrics, and Logs in parallel..."
                     elif node_name == "reflector":
                         log_line = f"[{timestamp}] 🧠 REFLECTOR: Correlating findings and forming hypothesis..."

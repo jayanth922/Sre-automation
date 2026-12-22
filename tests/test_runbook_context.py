@@ -524,8 +524,9 @@ def test_prior_findings_are_forwarded_so_the_next_specialist_does_not_re_derive_
             "metrics_agent": "p99 is 2.4s, queue depth 1400 and climbing.",
         },
     )
-    assert "Runbooks Specialist already reported" in brief
-    assert "Prometheus Specialist already reported" in brief
+    assert "Runbooks:" in brief
+    assert "Specialist" not in brief.split("Already established", 1)[1]
+    assert "Metrics (Prometheus):" in brief
     assert "queue depth 1400" in brief
     assert "do not re-derive" in brief
 
@@ -626,7 +627,7 @@ def test_no_prior_findings_adds_no_section():
         alert_context={"alert_name": "A", "annotations": {}},
         prior_findings={},
     )
-    assert "already reported" not in brief
+    assert "Already established" not in brief
 
 
 def test_empty_findings_are_not_forwarded_as_blank_blocks():
@@ -636,7 +637,7 @@ def test_empty_findings_are_not_forwarded_as_blank_blocks():
         alert_context={"alert_name": "A", "annotations": {}},
         prior_findings={"metrics_agent": "", "github_agent": None},
     )
-    assert "already reported" not in brief
+    assert "Already established" not in brief
 
 
 # --- the production path ------------------------------------------------------

@@ -3218,3 +3218,48 @@ never a full budget. The page says how much history Prometheus holds.
 
 **Rejected.** Creating SLO rows automatically: they would be commitments nobody
 made, and would drift from the target in settings.
+
+## Metrics, logs and GitHub look at the same time (2026-12-22)
+
+**Decision.** After the Kubernetes pre-check the supervisor starts the metrics,
+logs and GitHub specialists together (graph node `evidence_team`), then runbooks
+with all their findings. Second looks run together too. A person's request for
+runbooks first is respected. Each lane gets its own copy of the state and only
+what it changed is merged back.
+
+**Reason.** They read independent sources; queueing them only added waiting.
+
+**Consequences.** These three no longer see each other's findings, only the
+cluster facts; the supervisor weighs them. A crash mid-team reruns every lane in
+it, because the checkpoint is per node. Three simultaneous worst-case spend
+reservations can reach a cap slightly earlier.
+
+**Rejected.** Starting Kubernetes and runbooks in the same group: the plan is
+made from the cluster facts, and a runbook is matched against findings.
+
+## A specialist speaks only for its own tools (2026-12-22)
+
+**Decision.** Specialists report to the supervisor, never name, address or
+recommend another specialist, and say "I do not have the capability" when their
+tools cannot answer. Earlier evidence reaches them labelled by source, not by
+who found it. The supervisor alone assigns work and finds alternatives.
+
+**Reason.** The shared prompt told them to suggest which other agent to ask, so
+reports argued about routing instead of evidence.
+
+## Tool output is stripped of noise before it is cut to size (2026-12-22)
+
+**Decision.** `tool_output.strip_tool_output` runs on every tool result as it is
+fitted into a model turn: repeated log lines become one row with a count and
+time range, successful GET/HEAD requests become tallies per client, labels
+shared by every row are stated once, equal metric readings collapse, and object
+bookkeeping goes. Scope and truncation notes, measurements, null limits and
+unrecognised text are kept as they are.
+
+**Reason.** The size cap cut by length, so routine lines could push out the one
+that mattered. On recorded results it removes 31% overall and 72% of error logs.
+
+**Consequences.** The evidence artifact still holds the original. The fit report
+counts what was stripped. A new tool shape passes through until it is added.
+
+**Rejected.** Summarising with a model: it costs a call and can invent.

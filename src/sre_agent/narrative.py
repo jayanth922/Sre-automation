@@ -53,6 +53,33 @@ SPECIALIST_LABELS: Dict[str, str] = {
 # takes for a narration to write "Kubernetes Agent found ...", introducing to
 # the on-call a colleague who will never answer them, and contradicting the
 # roster the same thread already showed.
+# They read independent sources, so none has to wait for another. Runbooks is
+# not one: which procedure applies depends on what these find.
+EVIDENCE_LANES = ("metrics_agent", "logs_agent", "github_agent")
+
+
+def next_specialists(queue: Sequence[str], invoked: Sequence[str]) -> List[str]:
+    """Who starts now: every evidence lane still waiting, or the one next up."""
+    waiting = [name for name in queue if name not in invoked]
+    if not waiting or waiting[0] not in EVIDENCE_LANES:
+        return waiting[:1]
+    return [name for name in waiting if name in EVIDENCE_LANES]
+
+
+def join_names(names: Sequence[str]) -> str:
+    """Read as a list: "A", "A and B", or "A, B and C"."""
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+PRIOR_EVIDENCE_SOURCES: Dict[str, str] = {
+    "metrics_agent": "Metrics (Prometheus)",
+    "logs_agent": "Logs (Loki)",
+    "github_agent": "Code changes (GitHub)",
+    "runbooks_agent": "Runbooks",
+}
+
 INTERNAL_EVIDENCE_LABELS: Dict[str, str] = {
     "kubernetes_agent": "Cluster state (deployment config, pods and events, read before routing)",
 }
@@ -211,7 +238,10 @@ def _condensed_finding(finding: Any, limit: int) -> str:
 
 
 def _format_prior_findings(prior_findings: Optional[Dict[str, Any]]) -> str:
-    """Render what earlier specialists already established, newest last.
+    """Render what is already established, newest last, headed by its source.
+
+    By source and not by who reported it: a specialist works from evidence,
+    and has no business with the other specialists.
 
     Without this each specialist started from the alert alone, so the Loki
     Specialist could not know that the Runbooks Specialist had already named
@@ -235,16 +265,16 @@ def _format_prior_findings(prior_findings: Optional[Dict[str, Any]]) -> str:
         body = _condensed_finding(finding, per_finding)
         if not body:
             continue
-        role = SPECIALIST_LABELS.get(
+        source = PRIOR_EVIDENCE_SOURCES.get(
             agent_key,
             INTERNAL_EVIDENCE_LABELS.get(agent_key, agent_key.replace("_", " ").title()),
         )
-        block = f"{role} already reported:\n{body}"
+        block = f"{source}:\n{body}"
         if used + len(block) > total_budget:
             remaining = total_budget - used
             if remaining < 200:
                 break
-            block = f"{role} already reported:\n{_condensed_finding(finding, remaining)}"
+            block = f"{source}:\n{_condensed_finding(finding, remaining)}"
         blocks.append(block)
         used += len(block)
         if used >= total_budget:
@@ -459,9 +489,8 @@ def build_specialist_task_brief(
     prior_block = _format_prior_findings(prior_findings)
     if prior_block:
         lines.append(
-            "Already established by other specialists on this incident — do "
-            "not re-derive any of it; start from it and fill the gaps in your "
-            "own domain:"
+            "Already established for this incident — do not re-derive any of "
+            "it; start from it and add what your own tools can show:"
         )
         lines.append(prior_block)
         lines.append("")
@@ -977,7 +1006,13 @@ async def narrate_supervisor_plan(
         return fallback
 
     queue_labels = [SPECIALIST_LABELS.get(a, a) for a in visible_queue]
-    queue_text = ", ".join(queue_labels) if queue_labels else "(no specialists yet)"
+    first = next_specialists(visible_queue, [])
+    queue_text = "(no specialists yet)"
+    if queue_labels:
+        queue_text = "starting now: " + _names(first)
+        later = [name for name in visible_queue if name not in first]
+        if later:
+            queue_text += "; afterwards: " + _names(later)
     alert_block = _format_alert_block(alert_context)
     reasoning_block = wrap_untrusted(
         "planner_reasoning", reasoning or "standard triage"
@@ -987,14 +1022,16 @@ async def narrate_supervisor_plan(
         f"{_BASE_SUPERVISOR_TONE}\n\n"
         "Write the very first message of the investigation. In 2-4 short sentences:\n"
         "- Acknowledge the alert in plain language.\n"
-        "- Say which specialists you're pulling in and in what order, and why.\n"
-        "- End with who you're handing off to first.\n"
+        "- Say which specialists you're pulling in and why. The first group "
+        "starts at the same time; anyone listed after it follows with those "
+        "findings in hand.\n"
+        "- End with who starts now.\n"
         "Do NOT use a bulleted plan or 'objective:' / 'next action:' lines."
     )
     user = (
         f"Incident objective: {objective}\n\n"
         f"Alert payload:\n{alert_block}\n\n"
-        f"Specialists I'll engage in order: {queue_text}\n"
+        f"Specialists I'll engage: {queue_text}\n"
         f"Internal reasoning evidence (do NOT quote verbatim): {reasoning_block}\n"
     )
     out = await _invoke_llm(llm, system, user)
@@ -1007,11 +1044,17 @@ def _fallback_plan(objective: str, visible_queue: Sequence[str]) -> str:
         return f"Got the page on {objective}. Pulling the team in now to triage."
     if len(queue_labels) == 1:
         return f"Got the page on {objective}. I'll have {queue_labels[0]} take a first look and report back."
-    others = ", then ".join(queue_labels[1:])
-    return (
-        f"Got the page on {objective}. Plan is to start with {queue_labels[0]} "
-        f"and then go to {others}. Bringing in {queue_labels[0]} first."
-    )
+    first = next_specialists(visible_queue, [])
+    later = [name for name in visible_queue if name not in first]
+    together = " at the same time" if len(first) > 1 else ""
+    text = f"Got the page on {objective}. Starting {_names(first)}{together}."
+    if later:
+        text += f" {_names(later)} will follow with what they find."
+    return text
+
+
+def _names(agents: Sequence[str]) -> str:
+    return join_names([SPECIALIST_LABELS.get(name, name) for name in agents])
 
 
 async def narrate_supervisor_handoff(
@@ -1023,13 +1066,33 @@ async def narrate_supervisor_handoff(
     prior_findings: Dict[str, Any],
     reasoning: str = "",
     tool_failures: Optional[Dict[str, List[Dict[str, str]]]] = None,
+    team: Sequence[str] = (),
 ) -> str:
-    fallback = _fallback_handoff(next_agent, objective)
+    """The supervisor asking ``next_agent``, or all of ``team``, to look."""
+    if len(team) > 1:
+        fallback = _fallback_team_handoff(team, objective)
+        label = _names(team)
+        scope = "; ".join(
+            f"{SPECIALIST_LABELS.get(name, name)}: {SPECIALIST_SCOPE.get(name, 'its area')}"
+            for name in team
+        )
+        ask = (
+            f"Write a single short Slack-style message addressed to {label}, who "
+            "start at the same time and do not wait for each other. One sentence "
+            "for each, saying what you want that one to find out within its own "
+            "scope and why. "
+        )
+    else:
+        fallback = _fallback_handoff(next_agent, objective)
+        label = SPECIALIST_LABELS.get(next_agent, next_agent.replace("_", " ").title())
+        scope = SPECIALIST_SCOPE.get(next_agent, "your area")
+        ask = (
+            f"Write a single short Slack-style handoff message addressed to {label}. "
+            "1-3 sentences max. Tell them what you want them to look at and why. "
+        )
     if not llm:
         return fallback
 
-    label = SPECIALIST_LABELS.get(next_agent, next_agent.replace("_", " ").title())
-    scope = SPECIALIST_SCOPE.get(next_agent, "your area")
     alert_block = _format_alert_block(alert_context)
     findings_block = _format_findings_block(prior_findings, tool_failures)
     reasoning_block = wrap_untrusted(
@@ -1038,9 +1101,8 @@ async def narrate_supervisor_handoff(
 
     system = (
         f"{_BASE_SUPERVISOR_TONE}\n\n"
-        f"Write a single short Slack-style handoff message addressed to {label}. "
-        "1-3 sentences max. Tell them what you want them to look at and why, "
-        "referencing anything useful that earlier specialists already reported. "
+        f"{ask}"
+        "Reference anything useful in the evidence gathered so far. "
         "Be specific to the alert (service name, time window, signals). "
         "Do NOT use bullet templates or labelled fields."
     )
@@ -1060,6 +1122,14 @@ def _fallback_handoff(next_agent: str, objective: str) -> str:
     label = SPECIALIST_LABELS.get(next_agent, next_agent.replace("_", " ").title())
     scope = SPECIALIST_SCOPE.get(next_agent, "your area")
     return f"{label}, can you take this one? Look at {scope} around the {objective} window and let us know what you see."
+
+
+def _fallback_team_handoff(team: Sequence[str], objective: str) -> str:
+    asks = " ".join(
+        f"{SPECIALIST_LABELS.get(name, name)}: look at {SPECIALIST_SCOPE.get(name, 'your area')}."
+        for name in team
+    )
+    return f"Please start together on {objective}. {asks}"
 
 
 async def narrate_specialist_finding(
@@ -1094,12 +1164,16 @@ async def narrate_specialist_finding(
     system = (
         f"{UNTRUSTED_EVIDENCE_POLICY}\n\n"
         f"You are the {label} on an SRE group chat. You just finished checking "
-        f"{scope}. Report back to the team in 2-4 short sentences, first person, "
+        f"{scope}. Report to the supervisor in 2-4 short sentences, first person, "
         "Slack tone. Lead with the headline (what you saw or didn't see), then "
         "one sentence of supporting evidence (numbers, query names, log excerpts) "
-        "if you have any, then optionally one sentence on what should happen next. "
+        "if you have any. If part of the task needs something your tools cannot do, "
+        "say that you do not have the capability and what stays unanswered. "
         "If your tools returned nothing, say so honestly — never invent data.\n\n"
         "HARD RULES:\n"
+        "- Speak only about your own checks. Never mention, address or recommend "
+        "another specialist, and do not say what should happen next: the "
+        "supervisor decides that.\n"
         "- The alert payload itself contains numeric values (above). That ALREADY "
         "proves the monitoring pipeline produced data. NEVER conclude or imply "
         "that 'monitoring is broken', 'metrics aren't being scraped', or "
@@ -1122,7 +1196,7 @@ async def narrate_specialist_finding(
         f"Actionable label hints in the alert: {label_hints_block}\n\n"
         "My raw investigation output (markdown, may include tables and tool results):\n"
         f"{response_block}\n\n"
-        "Now write the chat message I should post to the team."
+        "Now write the message I should post to the supervisor."
     )
     out = await _invoke_llm(llm, system, user)
     return out or fallback

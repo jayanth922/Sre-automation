@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import asyncio
+import copy
 import logging
 import os
 import secrets
@@ -1429,6 +1430,7 @@ def _route_supervisor(state: AgentState) -> str:
         "logs_agent": "logs_agent",
         "github_agent": "github_agent",
         "runbooks_agent": "runbooks_agent",
+        "evidence_team": "evidence_team",
         "aggregate": "aggregate",
         "FINISH": "aggregate",
     }
@@ -1685,6 +1687,111 @@ def _route_reflector(state: AgentState) -> str:
     )
 
 
+def _keep_changes(
+    merged: Dict[str, Any], before: Dict[str, Any], after: Dict[str, Any]
+) -> Dict[str, Any]:
+    """``merged`` plus what one lane changed between ``before`` and ``after``.
+
+    A lane returns whole maps: the ones it was handed, with its own entry
+    added. Lanes that ran together were all handed the same starting copy, so
+    taking a returned map as it is would put every other lane back to where it
+    started. Per-lane maps are therefore merged entry by entry.
+    """
+    out = dict(merged)
+    for key, value in after.items():
+        old = before.get(key)
+        if value == old:
+            continue
+        if isinstance(value, dict) and isinstance(out.get(key) or {}, dict):
+            was = old if isinstance(old, dict) else {}
+            entries = dict(out.get(key) or {})
+            entries.update(
+                {
+                    name: entry
+                    for name, entry in value.items()
+                    if name not in was or was[name] != entry
+                }
+            )
+            out[key] = entries
+        else:
+            out[key] = value
+    return out
+
+
+def _copy_traces(state: AgentState) -> Dict[str, List[Any]]:
+    # A specialist appends to the lists it is handed.
+    return {
+        name: list(items)
+        for name, items in (state.get("thought_traces", {}) or {}).items()
+    }
+
+
+def _make_evidence_team_node(agent_instances: Dict[str, Any]):
+    """Run the evidence lanes the supervisor named at the same time.
+
+    Each works from the same starting state and none sees another's findings;
+    weighing them against each other is the supervisor's job, and its next turn
+    has all of them. A lane that fails is recorded as failed and the others
+    still report.
+    """
+
+    async def evidence_team_node(state: AgentState) -> Dict[str, Any]:
+        base_metadata = state.get("metadata", {}) or {}
+        team = [
+            name
+            for name in dict.fromkeys(base_metadata.get("next_agents") or [])
+            if name in agent_instances
+        ]
+        base = {
+            "agent_results": dict(state.get("agent_results", {}) or {}),
+            "agent_tool_failures": dict(state.get("agent_tool_failures", {}) or {}),
+            "thought_traces": _copy_traces(state),
+        }
+        invoked = list(state.get("agents_invoked", []) or [])
+
+        lane_states = [
+            {
+                **state,
+                "metadata": copy.deepcopy(base_metadata),
+                "agents_invoked": list(invoked),
+                "thought_traces": _copy_traces(state),
+            }
+            for _ in team
+        ]
+        results = await asyncio.gather(
+            *(
+                agent_instances[name](lane_state)
+                for name, lane_state in zip(team, lane_states)
+            ),
+            return_exceptions=True,
+        )
+
+        merged = dict(base)
+        metadata = dict(base_metadata)
+        # In the order asked, not the order finished, so a replay matches.
+        for name, lane_state, result in zip(team, lane_states, results):
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
+                logger.error("❌ %s failed: %s", name, result)
+                result = {
+                    "agent_results": {name: f"Error: {result}"},
+                    "agent_tool_failures": {
+                        name: [{"tool": "agent_execution", "error": str(result)}]
+                    },
+                }
+            result = result or {}
+            update = {key: result[key] for key in base if result.get(key)}
+            update.setdefault("thought_traces", lane_state["thought_traces"])
+            merged = _keep_changes(merged, base, update)
+            metadata = _keep_changes(
+                metadata, base_metadata, result.get("metadata") or {}
+            )
+        return {**merged, "agents_invoked": invoked + team, "metadata": metadata}
+
+    return evidence_team_node
+
+
 def _make_investigation_swarm_node(
     kubernetes_agent: Any,
     metrics_agent: Any,
@@ -1788,13 +1895,16 @@ def _make_investigation_swarm_node(
             name: list(items)
             for name, items in (state.get("thought_traces", {}) or {}).items()
         }
-        # Each specialist returns these merged into the state it was handed, so
-        # threading them through the loop keeps what this round measured, what
-        # failed in it and where its evidence is stored.
+        # Every lane starts from these copies and they run together, so what
+        # each returns is merged back entry by entry (see `_keep_changes`).
+        base_metadata = metadata
+        base_failures = dict(state.get("agent_tool_failures", {}) or {})
+        base_traces = _copy_traces(state)
+        earlier_results = dict(agent_results)
         agent_tool_failures = dict(state.get("agent_tool_failures", {}) or {})
         agents_invoked = list(state.get("agents_invoked", []) or [])
 
-        for agent_name in selected:
+        async def look_again(agent_name: str) -> tuple:
             logger.info("🤖 %s: Starting deeper investigation", agent_name)
             domain = (
                 "all available"
@@ -1805,7 +1915,7 @@ def _make_investigation_swarm_node(
                 f"Re-checking {domain} evidence to "
                 "resolve the reflector's remaining unknowns."
             )
-            traces = {name: list(items) for name, items in all_traces.items()}
+            traces = _copy_traces(state)
             traces.setdefault(agent_name, []).append(thought)
             agent_state = {
                 **state,
@@ -1813,22 +1923,24 @@ def _make_investigation_swarm_node(
                     f"As the {agent_name}, investigate: {investigation_query}"
                 ),
                 "thought_traces": traces,
-                # A specialist returns the whole map it was handed plus its
-                # own entry. Left at the round's starting copy, each one put
-                # every other lane back to its first-round report, so only
-                # the last lane's second round ever survived -- paid for and
-                # thrown away in both 2026-12 rehearsals.
-                "agent_results": agent_results,
+                "agent_results": dict(earlier_results),
                 # Its own first report, or it spends this round's few turns
                 # measuring the same things again.
-                "earlier_round_report": agent_results.get(agent_name),
-                "agent_tool_failures": agent_tool_failures,
-                "agents_invoked": agents_invoked,
-                "metadata": metadata,
+                "earlier_round_report": earlier_results.get(agent_name),
+                "agent_tool_failures": dict(base_failures),
+                "agents_invoked": list(agents_invoked),
+                "metadata": copy.deepcopy(base_metadata),
             }
             try:
-                result = await agent_instances[agent_name](agent_state)
+                return traces, await agent_instances[agent_name](agent_state)
             except Exception as exc:
+                return traces, exc
+
+        reports = await asyncio.gather(*(look_again(name) for name in selected))
+        # In the order asked, not the order finished, so a replay matches.
+        for agent_name, (traces, result) in zip(selected, reports):
+            if isinstance(result, Exception):
+                exc = result
                 logger.error("❌ %s deeper investigation failed: %s", agent_name, exc)
                 agent_results[agent_name] = retain_earlier_round(
                     agent_results.get(agent_name), f"Error: {exc}", complete=False
@@ -1836,7 +1948,7 @@ def _make_investigation_swarm_node(
                 agent_tool_failures[agent_name] = [
                     {"tool": "agent_execution", "error": str(exc)}
                 ]
-                all_traces.update(traces)
+                all_traces = _keep_changes(all_traces, base_traces, traces)
                 continue
             if isinstance(result, dict):
                 latest = (result.get("agent_results") or {}).get(agent_name)
@@ -1852,10 +1964,19 @@ def _make_investigation_swarm_node(
                         or budget.get("all_tools_failed")
                     ),
                 )
-                all_traces.update(result.get("thought_traces", traces))
-                agent_tool_failures.update(result.get("agent_tool_failures") or {})
-                agents_invoked = list(result.get("agents_invoked") or agents_invoked)
-                metadata = {**metadata, **(result.get("metadata") or {})}
+                all_traces = _keep_changes(
+                    all_traces, base_traces, result.get("thought_traces") or traces
+                )
+                agent_tool_failures = _keep_changes(
+                    agent_tool_failures,
+                    base_failures,
+                    result.get("agent_tool_failures") or {},
+                )
+                if result.get("agents_invoked"):
+                    agents_invoked.append(agent_name)
+                metadata = _keep_changes(
+                    metadata, base_metadata, result.get("metadata") or {}
+                )
 
         return {
             "agent_results": agent_results,
@@ -3222,6 +3343,18 @@ def build_multi_agent_graph(
         workflow.add_node("metrics_agent", _observed("metrics_agent", metrics_agent))
         workflow.add_node("github_agent", _observed("github_agent", github_agent))
         workflow.add_node("runbooks_agent", _observed("runbooks_agent", runbooks_agent))
+        # The same lanes, started together. Each keeps its own node above for
+        # when it is asked alone.
+        workflow.add_node(
+            "evidence_team",
+            _make_evidence_team_node(
+                {
+                    "metrics_agent": _observed("metrics_agent", metrics_agent),
+                    "logs_agent": _observed("logs_agent", logs_agent),
+                    "github_agent": _observed("github_agent", github_agent),
+                }
+            ),
+        )
     else:
         workflow.add_node("single_agent", _observed("single_agent", single_agent))
 
@@ -3248,6 +3381,7 @@ def build_multi_agent_graph(
             "logs_agent": "logs_agent",
             "github_agent": "github_agent",
             "runbooks_agent": "runbooks_agent",
+            "evidence_team": "evidence_team",
             "aggregate": "aggregate",
         }
         if _act_phase_enabled():
@@ -3264,6 +3398,7 @@ def build_multi_agent_graph(
         workflow.add_edge("metrics_agent", "supervisor")
         workflow.add_edge("github_agent", "supervisor")
         workflow.add_edge("runbooks_agent", "supervisor")
+        workflow.add_edge("evidence_team", "supervisor")
     else:
         # The single_agent arm removes routing and isolation, so it also
         # removes the infra pre-scan: that is a second agent, and leaving it in
