@@ -21,17 +21,17 @@ export function useFreshness(updatedAtMs: number): string {
 }
 
 const TONE: Record<string, string> = {
-  ok: "#3f6b46",
-  warn: "#946611",
-  crit: "#8c2f2c",
-  sel: "#294a78",
-  neutral: "#9d9a8e",
+  ok: "var(--ok)",
+  warn: "var(--warn)",
+  crit: "var(--crit)",
+  sel: "var(--agent)",
+  neutral: "var(--ink3)",
 }
 
 export function Sparkline({ series, tone = "neutral", width = 96, height = 22 }: { series: number[]; tone?: string; width?: number; height?: number }) {
   return (
     <svg className="sx-sp" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ width, height }}>
-      <polyline fill="none" stroke={TONE[tone] ?? TONE.neutral} strokeWidth="1.4" points={sparkPoints(series, width, height)} />
+      <polyline fill="none" stroke={TONE[tone] ?? TONE.neutral} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={sparkPoints(series, width, height)} />
     </svg>
   )
 }
@@ -57,7 +57,7 @@ export function Empty({ children }: { children: ReactNode }) {
 
 export function ErrorNote({ children }: { children: ReactNode }) {
   return (
-    <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)" }}>
+    <div className="sx-empty err" role="alert">
       {children}
     </div>
   )

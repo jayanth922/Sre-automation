@@ -1,10 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useState, type CSSProperties } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { SignOut } from "@/components/console/SignOut"
-import { Spinner } from "@/components/console/ui"
+import { ErrorNote, Spinner } from "@/components/console/ui"
 import { clusterStatusTone, type Cluster } from "@/lib/console"
 
 /** The receiver block for alertmanager.yml. The webhook authenticates the
@@ -74,7 +74,7 @@ export default function HomeGate() {
       setCreatedId(data.id)
     } catch (e) {
       const ax = e as { response?: { data?: { detail?: string } } }
-      setErr(ax.response?.data?.detail ?? "Could not create cluster.")
+      setErr(ax.response?.data?.detail ?? "The cluster could not be connected. Try again.")
     } finally {
       setCreating(false)
     }
@@ -91,135 +91,120 @@ export default function HomeGate() {
   const redirecting = pick === false && clusters?.length === 1 && !loadErr
   if (clusters === null || pick === null || redirecting) {
     return (
-      <div style={{ minHeight: "100vh", background: "var(--paper)", display: "flex", alignItems: "center", justifyContent: "center" }} className="sx-app-font">
-        <Spinner />
+      <div className="sx-solo">
+        <div className="in"><Spinner /></div>
       </div>
     )
   }
 
-  const shellStyle: CSSProperties = {
-    minHeight: "100vh",
-    background: "var(--paper)",
-    color: "var(--ink)",
-    fontFamily: "var(--font-sans), 'Hanken Grotesk', sans-serif",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    padding: "72px 24px",
-  }
+  const shell = (title: string, body: ReactNode) => (
+    <div className="sx-solo">
+      <main className="in">
+        <div className="sx-row" style={{ justifyContent: "space-between", marginBottom: 40 }}>
+          <div className="sx-wordmark">Sentinel</div>
+          <div className="sx-row" style={{ gap: 14 }}>
+            <span className="sx-help" style={{ margin: 0 }}>{user?.email}</span>
+            <SignOut className="sx-link">Sign out</SignOut>
+          </div>
+        </div>
+        <h1 style={{ fontSize: 27, fontWeight: 650, letterSpacing: "-.02em", margin: 0 }}>{title}</h1>
+        {body}
+      </main>
+    </div>
+  )
 
   // Could not list clusters: say so, rather than rendering "none".
   if (loadErr) {
-    return (
-      <div style={shellStyle}>
-        <div style={{ width: "100%", maxWidth: 520 }}>
-          <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-            <span className="tick" /> Sentinel
-          </div>
-          <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Couldn&apos;t reach the platform</h1>
-          <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24, lineHeight: 1.6 }}>
-            Your clusters could not be listed, so none are shown. That is not the same as having none — nothing has been lost.
-          </p>
-          <button
-            className="sx-btn primary"
-            style={{ maxWidth: 160 }}
-            onClick={() => {
-              setClusters(null)
-              setLoadErr(false)
-              load()
-            }}
-          >
-            Try again
-          </button>
-          <SignOut className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</SignOut>
+    return shell(
+      "Your clusters could not be loaded",
+      <>
+        <p className="sx-lede">The API did not answer, so this page cannot tell which clusters you have. Nothing has been lost.</p>
+        <div className="sx-btnrow">
+          <button className="sx-btn primary" onClick={load}>Try again</button>
         </div>
-      </div>
+      </>,
     )
   }
 
   // Cluster picker (2+ clusters, or 1 when asked for)
   if (!adding && (clusters.length > 1 || (pick && clusters.length === 1))) {
-    return (
-      <div style={shellStyle}>
-        <div style={{ width: "100%", maxWidth: 560 }}>
-          <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-            <span className="tick" /> Sentinel
-          </div>
-          <div className="sx-sc" style={{ marginBottom: 22 }}>Select a cluster</div>
+    return shell(
+      "Choose a cluster",
+      <>
+        <div className="sx-list" style={{ marginTop: 22 }}>
           {clusters.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => router.push(`/clusters/${c.id}`)}
-              style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left", background: "var(--panel)", border: "1px solid var(--rule2)", borderRadius: 2, padding: "14px 16px", marginBottom: 10, cursor: "pointer", color: "var(--ink)" }}
-            >
-              <span className="sx-sq" style={{ background: clusterStatusTone(c.status) }} />
-              <span style={{ flex: 1, fontWeight: 500 }}>{c.name}</span>
-              <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>{c.status}</span>
+            <button key={c.id} className="sx-pick" onClick={() => router.push(`/clusters/${c.id}`)}>
+              <span style={{ minWidth: 0 }}>
+                <b>{c.name}</b>
+                {c.namespace && <span className="sx-help" style={{ display: "block" }}>Namespace {c.namespace}</span>}
+              </span>
+              <span className="sx-row" style={{ gap: 8, flexWrap: "nowrap" }}>
+                <span className="sx-sq" style={{ background: clusterStatusTone(c.status) }} />
+                {c.status.charAt(0).toUpperCase() + c.status.slice(1).toLowerCase()}
+              </span>
             </button>
           ))}
-          <button className="sx-btn" style={{ marginTop: 6 }} onClick={() => setAdding(true)}>
-            + Connect another cluster
-          </button>
-          <SignOut className="sx-back" style={{ marginTop: 16 }}>Sign out ({user?.email})</SignOut>
         </div>
-      </div>
+        <div className="sx-btnrow">
+          <button className="sx-btn" onClick={() => setAdding(true)}>Connect another cluster</button>
+        </div>
+      </>,
     )
   }
 
-  // No clusters → connect onboarding
-  return (
-    <div style={shellStyle}>
-      <div style={{ width: "100%", maxWidth: 520 }}>
-        <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-          <span className="tick" /> Sentinel
-        </div>
-        {adding && !token && (
-          <button onClick={() => setAdding(false)} className="sx-back" style={{ marginTop: 10 }}>← Back to clusters</button>
-        )}
-        <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Connect a cluster</h1>
-        <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24, lineHeight: 1.6 }}>
-          Give it a name to get a cluster token — Prometheus, Loki, GitHub, Slack, Notion and everything else are configured afterward, from the cluster&apos;s Settings page.
+  // The token is shown once, with the exact block that uses it.
+  if (token) {
+    return shell(
+      "Point Alertmanager at Sentinel",
+      <>
+        <p className="sx-lede">
+          Add this receiver to alertmanager.yml and route your alerts to it. Also route an alert that always fires, such as
+          Watchdog: each delivery tells Sentinel the cluster is alive, and without one a quiet cluster reads as offline.
         </p>
+        <pre className="sx-logbox" style={{ marginTop: 18, whiteSpace: "pre", overflowX: "auto" }}>
+          {alertmanagerReceiver(`${origin}/api/v1/alerts/webhook`, token)}
+        </pre>
+        <div className="sx-note warn">
+          <b>Copy this now.</b> The token is not shown again. On its own it is{" "}
+          <span className="sx-mono" style={{ overflowWrap: "anywhere" }}>{token}</span>
+        </div>
+        <div className="sx-btnrow">
+          <button className="sx-btn primary" onClick={() => createdId && router.push(`/clusters/${createdId}/settings`)}>
+            Set up its connections
+          </button>
+        </div>
+      </>,
+    )
+  }
 
-        {!token ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div>
-              <label className="sx-label">Cluster name</label>
-              <input className="sx-input" placeholder="prod-us-east" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            </div>
-            {err && <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 14 }}>{err}</div>}
-            <button className="sx-btn primary" style={{ maxWidth: 180 }} onClick={create} disabled={creating || !form.name.trim()}>
-              {creating ? "Connecting…" : "Connect cluster"}
-            </button>
-          </div>
-        ) : (
-          <div>
-            <div className="sx-card" style={{ borderColor: "var(--ok)", background: "var(--ok-t)" }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>Cluster connected</div>
-              <p style={{ fontSize: 12.5, color: "#2f5238", margin: "0 0 10px", lineHeight: 1.6 }}>
-                Save this cluster token — it authenticates your Alertmanager webhook and won’t be shown again. Head to Settings next to wire up Prometheus, Loki, and the rest.
-              </p>
-              <div className="sx-mono" style={{ background: "var(--paper)", border: "1px solid var(--rule2)", padding: "10px 12px", borderRadius: 2, fontSize: 12, wordBreak: "break-all" }}>
-                {token}
-              </div>
-            </div>
-            <div className="sx-card" style={{ marginTop: 14 }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>Point Alertmanager here</div>
-              <p style={{ fontSize: 12.5, color: "var(--ink2)", margin: "0 0 10px", lineHeight: 1.6 }}>
-                Alerts reach Sentinel through this webhook, and each delivery is also the cluster&apos;s heartbeat. Add this receiver and route your alerts to it. Route an always-firing Watchdog alert here too: without one, a quiet cluster reads as offline.
-              </p>
-              <pre className="sx-mono" style={{ background: "var(--paper)", border: "1px solid var(--rule2)", padding: "10px 12px", borderRadius: 2, fontSize: 11.5, margin: 0, overflowX: "auto", whiteSpace: "pre" }}>
-                {alertmanagerReceiver(`${origin}/api/v1/alerts/webhook`, token)}
-              </pre>
-            </div>
-            <button className="sx-btn primary" style={{ maxWidth: 180, marginTop: 16 }} onClick={() => createdId && router.push(`/clusters/${createdId}/settings`)}>
-              Open settings →
-            </button>
-          </div>
-        )}
-
-        <SignOut className="sx-back" style={{ marginTop: 28 }}>Sign out ({user?.email})</SignOut>
-      </div>
-    </div>
+  // No clusters, or adding one
+  return shell(
+    "Connect a cluster",
+    <>
+      <p className="sx-lede">
+        Name it to get the token its alerts are sent with. You add Prometheus, Loki, GitHub, Slack and Notion next, in
+        Settings.
+      </p>
+      <form
+        className="sx-form sx-field"
+        style={{ marginTop: 22 }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          void create()
+        }}
+      >
+        <div>
+          <label className="sx-label" htmlFor="cluster-name">Cluster name</label>
+          <input id="cluster-name" className="sx-input" placeholder="prod-us-east" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </div>
+        {err && <ErrorNote>{err}</ErrorNote>}
+        <div className="sx-row">
+          <button type="submit" className="sx-btn primary" disabled={creating || !form.name.trim()}>
+            {creating ? "Connecting" : "Connect cluster"}
+          </button>
+          {adding && <button type="button" className="sx-btn" onClick={() => setAdding(false)}>Back to clusters</button>}
+        </div>
+      </form>
+    </>,
   )
 }

@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote } from "@/components/console/ui"
-import { timeAgo, type Org } from "@/lib/console"
+import { fmtDateTimeUTC, timeAgo, type Org } from "@/lib/console"
 
 interface Member {
   id: string
@@ -184,7 +184,7 @@ export default function TeamPage() {
       setCopied(true)
     } catch {
       // Clipboard access needs a secure context. The field is selectable.
-      setInviteErr("Could not reach the clipboard — select the link and copy it by hand.")
+      setInviteErr("The browser blocked copying. Select the link and copy it yourself.")
     }
   }
 
@@ -194,7 +194,7 @@ export default function TeamPage() {
       setMembers(r.data)
       setErr(null)
     } catch {
-      setErr("Could not load your team.")
+      setErr("The team could not be loaded. Reload the page to try again.")
     }
   }, [])
 
@@ -214,6 +214,11 @@ export default function TeamPage() {
     loadOrg()
   }, [load, loadOrg])
 
+  // The rail links to #account, which sits below a list that loads later.
+  useEffect(() => {
+    if (members !== null && window.location.hash === "#account") document.getElementById("account")?.scrollIntoView()
+  }, [members])
+
   const mutate = async (m: Member, action: () => Promise<unknown>) => {
     setBusy(m.id)
     setErr(null)
@@ -222,7 +227,7 @@ export default function TeamPage() {
       await load()
     } catch (e) {
       const ax = e as { response?: { data?: { detail?: string } } }
-      setErr(ax.response?.data?.detail ?? "Could not apply the change.")
+      setErr(ax.response?.data?.detail ?? "That change could not be made. Nothing was altered.")
     } finally {
       setBusy(null)
     }
@@ -234,380 +239,84 @@ export default function TeamPage() {
   const setActive = (m: Member, is_active: boolean) =>
     mutate(m, () => api.patch(`/organization/members/${m.id}/status`, { is_active }))
 
+  const saveLangfuse = async () => {
+    setLangfuseSaving(true)
+    setLangfuseErr(null)
+    try {
+      const { data } = await api.post<Org>("/organization/langfuse", {
+        public_key: langfusePublicKey.trim(),
+        secret_key: langfuseSecretKey.trim(),
+        host: langfuseHost.trim() || null,
+      })
+      setOrg(data)
+      setLangfusePublicKey("")
+      setLangfuseSecretKey("")
+      setLangfuseHost("")
+    } catch (e) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      setLangfuseErr(detail || "Could not save these Langfuse keys.")
+    } finally {
+      setLangfuseSaving(false)
+    }
+  }
+
   return (
     <ConsolePage title="Team">
-      <div style={{ maxWidth: 820 }}>
-        <div id="account" />
-        <SectionTitle title="Your account" meta={user?.email ?? undefined} />
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            changePassword()
-          }}
-          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}
-        >
-          {/* Lets a password manager tie the new password to this account. */}
-          <input type="email" name="username" autoComplete="username" value={user?.email ?? ""} readOnly hidden />
-          <input
-            className="sx-input"
-            type="password"
-            autoComplete="current-password"
-            placeholder="Current password"
-            value={pwCurrent}
-            onChange={(e) => setPwCurrent(e.target.value)}
-            disabled={pwSaving}
-            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
-            aria-label="Current password"
-          />
-          <input
-            className="sx-input"
-            type="password"
-            autoComplete="new-password"
-            placeholder="New password (8+ characters)"
-            value={pwNew}
-            onChange={(e) => setPwNew(e.target.value)}
-            disabled={pwSaving}
-            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
-            aria-label="New password"
-          />
-          <input
-            className="sx-input"
-            type="password"
-            autoComplete="new-password"
-            placeholder="New password again"
-            value={pwConfirm}
-            onChange={(e) => setPwConfirm(e.target.value)}
-            disabled={pwSaving}
-            style={{ flex: 1, minWidth: 160, maxWidth: 220 }}
-            aria-label="Confirm the new password"
-          />
-          <button
-            type="submit"
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-            disabled={pwSaving || !pwCurrent || !pwNew || pwConfirm !== pwNew || pwNew.length < 8}
-          >
-            {pwSaving ? "Changing…" : "Change password"}
-          </button>
-        </form>
-        <div className="sx-mono" style={{ fontSize: 11, color: pwDone ? "var(--ok)" : "var(--ink3)", marginBottom: 18 }}>
-          {pwProblem ??
-            pwDone ??
-            "Changing it signs out your other sessions at once."}
-        </div>
-        {pwErr && <ErrorNote>{pwErr}</ErrorNote>}
-
-        {orgErr && <ErrorNote>{orgErr}</ErrorNote>}
-        <SectionTitle title="Slack" meta="incident notifications for your organization" />
-        <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 10, marginBottom: 18 }}>
-          {org?.slack_team_id ? (
-            <span className="sx-badge ok">connected · {org.slack_team_id}</span>
-          ) : org ? (
-            "Not connected."
-          ) : (
-            !orgErr && "Loading…"
-          )}{" "}
-          The bot token is managed in <Link href={`/clusters/${id}/settings?tab=integrations`}>Settings → Integrations</Link>.
-        </div>
-
-        <SectionTitle title="Langfuse" meta="LLM tracing for your organization's agent runs" />
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}>
-          <input
-            className="sx-input"
-            type="text"
-            placeholder="pk-lf-... public key"
-            value={langfusePublicKey}
-            onChange={(e) => setLangfusePublicKey(e.target.value)}
-            disabled={!isAdmin || langfuseSaving}
-            style={{ flex: 1, minWidth: 180, maxWidth: 260 }}
-          />
-          <input
-            className="sx-input"
-            type="password"
-            autoComplete="new-password"
-            placeholder="sk-lf-... secret key"
-            value={langfuseSecretKey}
-            onChange={(e) => setLangfuseSecretKey(e.target.value)}
-            disabled={!isAdmin || langfuseSaving}
-            style={{ flex: 1, minWidth: 180, maxWidth: 260 }}
-          />
-          <input
-            className="sx-input"
-            type="text"
-            placeholder="host (optional, defaults to cloud.langfuse.com)"
-            value={langfuseHost}
-            onChange={(e) => setLangfuseHost(e.target.value)}
-            disabled={!isAdmin || langfuseSaving}
-            style={{ flex: 1, minWidth: 200, maxWidth: 300 }}
-          />
-          <button
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-            disabled={!isAdmin || langfuseSaving || !langfusePublicKey.trim() || !langfuseSecretKey.trim()}
-            onClick={async () => {
-              setLangfuseSaving(true)
-              setLangfuseErr(null)
-              try {
-                const { data } = await api.post<Org>("/organization/langfuse", {
-                  public_key: langfusePublicKey.trim(),
-                  secret_key: langfuseSecretKey.trim(),
-                  host: langfuseHost.trim() || null,
-                })
-                setOrg(data)
-                setLangfusePublicKey("")
-                setLangfuseSecretKey("")
-                setLangfuseHost("")
-              } catch (e) {
-                const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-                setLangfuseErr(detail || "Could not save these Langfuse keys.")
-              } finally {
-                setLangfuseSaving(false)
-              }
-            }}
-          >
-            {langfuseSaving ? "Saving…" : org?.langfuse_public_key ? "Update keys" : "Connect"}
-          </button>
-          {org?.langfuse_public_key ? (
-            <span className="sx-badge ok">connected · {org.langfuse_public_key}</span>
-          ) : (
-            !isAdmin && <span className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>only admins can connect Langfuse</span>
-          )}
-        </div>
-        <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 18 }}>
-          Paste your Langfuse project&apos;s public and secret keys (Settings → API Keys in Langfuse).
-          Each organization traces to its own project — until this is set, this organization&apos;s
-          agent runs simply go untraced.
-        </div>
-        {langfuseErr && <ErrorNote>{langfuseErr}</ErrorNote>}
-
-        <SectionTitle
-          title="Invitations"
-          meta={isAdmin ? "the only way to add someone to this organization" : "admins invite new teammates"}
-        />
-
-        {isAdmin ? (
-          <>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10, marginBottom: 8 }}>
-              <input
-                className="sx-input"
-                type="email"
-                placeholder="teammate@example.com"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                disabled={inviteSaving}
-                style={{ flex: 1, minWidth: 200, maxWidth: 300 }}
-                aria-label="Email address to invite"
-              />
-              <select
-                className="sx-input"
-                style={{ width: 118, padding: "5px 8px", fontSize: 12 }}
-                value={inviteRole}
-                disabled={inviteSaving}
-                onChange={(e) => setInviteRole(e.target.value as "admin" | "member")}
-                aria-label="Role for the invited teammate"
-              >
-                <option value="member">Member</option>
-                <option value="admin">Admin</option>
-              </select>
-              <select
-                className="sx-input"
-                style={{ width: 138, padding: "5px 8px", fontSize: 12 }}
-                value={inviteHours}
-                disabled={inviteSaving}
-                onChange={(e) => setInviteHours(e.target.value)}
-                aria-label="How long the invitation stays valid"
-              >
-                <option value="24">Valid 24 hours</option>
-                <option value="72">Valid 3 days</option>
-                <option value="168">Valid 7 days</option>
-                <option value="720">Valid 30 days</option>
-              </select>
-              <button
-                className="sx-btn"
-                style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-                disabled={inviteSaving || !inviteEmail.trim() || !orgId}
-                onClick={createInvitation}
-              >
-                {inviteSaving ? "Creating…" : "Create invitation"}
-              </button>
-            </div>
-            <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: invite ? 10 : 18 }}>
-              Nothing is emailed — you get a single-use link to pass on yourself. Inviting the same
-              address again revokes the earlier link. The link is shown only once; the list below
-              shows who still holds one, and Revoke stops it working.
-            </div>
-            {inviteErr && <ErrorNote>{inviteErr}</ErrorNote>}
-            {invite && (
-              <div className="sx-empty" style={{ textAlign: "left", padding: 14, marginBottom: 18 }}>
-                <div style={{ fontWeight: 500, marginBottom: 6 }}>
-                  Invitation for {invite.email} · {invite.role === "admin" ? "Admin" : "Member"}
-                </div>
-                <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 8 }}>
-                  Shown once — it cannot be retrieved later. Expires{" "}
-                  {new Date(invite.expires_at).toLocaleString()}.
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <input
-                    className="sx-input sx-mono"
-                    readOnly
-                    value={inviteLink}
-                    onFocus={(e) => e.currentTarget.select()}
-                    style={{ flex: 1, minWidth: 240, fontSize: 11 }}
-                    aria-label="Invitation link"
-                  />
-                  <button
-                    className="sx-btn"
-                    style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-                    onClick={copyInvite}
-                  >
-                    {copied ? "Copied" : "Copy link"}
-                  </button>
-                  <button
-                    className="sx-btn"
-                    style={{ flex: "none", padding: "6px 12px", fontSize: 12 }}
-                    onClick={() => {
-                      setInvite(null)
-                      setCopied(false)
-                    }}
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-            {pendingErr && <ErrorNote>{pendingErr}</ErrorNote>}
-            {pending === null ? (
-              !pendingErr && (
-                <div style={{ padding: 16, display: "flex", justifyContent: "center" }}>
-                  <Spinner />
-                </div>
-              )
-            ) : pending.length === 0 ? (
-              <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 18 }}>
-                No pending invitations.
-              </div>
-            ) : (
-              <table className="sx-tbl" style={{ marginBottom: 22 }}>
-                <thead>
-                  <tr>
-                    <th className="l">Pending invitation</th>
-                    <th className="l">Role</th>
-                    <th className="l">Invited by</th>
-                    <th className="l">Expires</th>
-                    <th className="l">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pending.map((inv) => (
-                    <tr key={inv.id}>
-                      <td className="l" style={{ fontWeight: 500 }}>{inv.email}</td>
-                      <td className="l">
-                        <span className={`sx-badge ${inv.role === "admin" ? "sel" : "neutral"}`}>
-                          {inv.role === "admin" ? "Admin" : "Member"}
-                        </span>
-                      </td>
-                      <td className="l sx-mono" style={{ fontSize: 11 }}>
-                        {inv.invited_by_email ?? "—"} · {timeAgo(inv.created_at)}
-                      </td>
-                      <td className="l sx-mono" style={{ fontSize: 11 }}>{new Date(inv.expires_at).toLocaleString()}</td>
-                      <td className="l">
-                        <button
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "6px 10px", fontSize: 11.5 }}
-                          disabled={revoking === inv.id}
-                          onClick={() => revokeInvitation(inv)}
-                          title="The link stops working at once"
-                        >
-                          {revoking === inv.id ? "Revoking…" : "Revoke"}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </>
-        ) : (
-          <p style={{ color: "var(--ink2)", fontSize: 12.5, margin: "10px 0 18px", lineHeight: 1.6 }}>
-            Only admins can invite new teammates.
-          </p>
-        )}
-
-        <SectionTitle
-          title="Members"
-          meta={isAdmin ? "assign roles and manage access" : "everyone in your organization"}
-        />
-
-        {err && <ErrorNote>{err}</ErrorNote>}
-
-        {members === null ? (
-          <div style={{ padding: 40, display: "flex", justifyContent: "center" }}>
-            <Spinner />
-          </div>
-        ) : members.length === 0 ? (
-          <Empty>No members yet.</Empty>
-        ) : (
+      <SectionTitle title="Members" meta={members ? `${members.length} in ${org?.name ?? "your organization"}` : undefined} />
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {members === null ? (
+        !err && <Spinner />
+      ) : members.length === 0 ? (
+        <Empty>Nobody has joined yet.</Empty>
+      ) : (
+        <div className="sx-tblwrap">
           <table className="sx-tbl">
             <thead>
               <tr>
                 <th className="l">Member</th>
                 <th className="l">Role</th>
-                <th className="l">Status</th>
-                <th>Joined</th>
-                {isAdmin && <th className="l">Actions</th>}
+                <th className="l">Access</th>
+                <th className="l">Joined</th>
+                {isAdmin && <th><span className="sx-vh">Actions</span></th>}
               </tr>
             </thead>
             <tbody>
               {members.map((m) => {
                 const isMe = m.id === meId
                 const rowBusy = busy === m.id
+                const who = m.full_name?.trim() || m.email
                 return (
                   <tr key={m.id}>
                     <td className="l">
-                      <div style={{ fontWeight: 500 }}>
-                        {m.full_name?.trim() || m.email}
-                        {isMe && <span style={{ color: "var(--ink3)", fontWeight: 400 }}> · you</span>}
-                      </div>
-                      {m.full_name?.trim() && (
-                        <div className="sx-mono" style={{ fontSize: 11, color: "var(--ink3)" }}>{m.email}</div>
-                      )}
+                      <b style={{ fontWeight: 600 }}>{who}</b>{isMe && " (you)"}
+                      {m.full_name?.trim() && <div className="sx-help" style={{ margin: 0 }}>{m.email}</div>}
                     </td>
                     <td className="l">
-                      <span className={`sx-badge ${m.role === "admin" ? "sel" : "neutral"}`}>
-                        {m.role === "admin" ? "Admin" : "Member"}
-                      </span>
+                      {isAdmin && !isMe ? (
+                        <select
+                          className="sx-input"
+                          style={{ width: 130 }}
+                          value={m.role}
+                          disabled={rowBusy}
+                          onChange={(e) => setRole(m, e.target.value as "admin" | "member")}
+                          aria-label={`Role for ${who}`}
+                        >
+                          <option value="admin">Admin</option>
+                          <option value="member">Member</option>
+                        </select>
+                      ) : m.role === "admin" ? "Admin" : "Member"}
                     </td>
                     <td className="l">
-                      <span className={`sx-badge ${m.is_active ? "ok" : "crit"}`}>
-                        {m.is_active ? "Active" : "Deactivated"}
-                      </span>
+                      <span className={`sx-badge ${m.is_active ? "ok" : "neutral"}`}>{m.is_active ? "Active" : "Deactivated"}</span>
                     </td>
-                    <td>{timeAgo(m.created_at)}</td>
+                    <td className="l">{timeAgo(m.created_at)}</td>
                     {isAdmin && (
-                      <td className="l">
-                        <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-start" }}>
-                          <select
-                            className="sx-input"
-                            style={{ width: 118, padding: "5px 8px", fontSize: 12 }}
-                            value={m.role}
-                            disabled={rowBusy || isMe}
-                            onChange={(e) => setRole(m, e.target.value as "admin" | "member")}
-                            title={isMe ? "You can't change your own role" : "Change role"}
-                            aria-label={`Change role for ${m.full_name?.trim() || m.email}`}
-                          >
-                            <option value="admin">Admin</option>
-                            <option value="member">Member</option>
-                          </select>
-                          <button
-                            className="sx-btn"
-                            style={{ flex: "none", padding: "6px 10px", fontSize: 11.5 }}
-                            disabled={rowBusy || isMe}
-                            onClick={() => setActive(m, !m.is_active)}
-                            title={isMe ? "You can't deactivate yourself" : m.is_active ? "Revoke access" : "Restore access"}
-                          >
+                      <td>
+                        {!isMe && (
+                          <button className={`sx-btn small ${m.is_active ? "danger" : ""}`} disabled={rowBusy} onClick={() => setActive(m, !m.is_active)}>
                             {m.is_active ? "Deactivate" : "Reactivate"}
                           </button>
-                        </div>
+                        )}
                       </td>
                     )}
                   </tr>
@@ -615,22 +324,219 @@ export default function TeamPage() {
               })}
             </tbody>
           </table>
-        )}
+        </div>
+      )}
+      <p className="sx-help">
+        {isAdmin
+          ? "You cannot change your own role, and the last active admin cannot be demoted or deactivated, so the organization always has one."
+          : "Only admins can invite people, change roles or remove access. Ask one if you need a change."}
+      </p>
 
-        <p style={{ color: "var(--ink2)", fontSize: 12.5, marginTop: 22, lineHeight: 1.6, maxWidth: 620 }}>
-          {isAdmin ? (
-            <>
-              Open registration closed when this installation was claimed, so an invitation is the
-              only way in — someone registering with your organization&apos;s name would create a
-              second, separate organization instead of joining yours. Roles can be changed here
-              afterwards. The last active admin can&apos;t be demoted or deactivated, so your
-              organization can never lock itself out.
-            </>
-          ) : (
-            <>Only admins can assign roles or manage access. Ask an admin if you need a role change.</>
+      {isAdmin && (
+        <>
+          <SectionTitle title="Invite someone" />
+          <p className="sx-lede">
+            You get a single-use link to send them yourself; Sentinel does not email it. An invitation is the only way into
+            this organization.
+          </p>
+          <form
+            className="sx-row"
+            style={{ marginTop: 16, alignItems: "flex-end" }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void createInvitation()
+            }}
+          >
+            <div style={{ flex: "1 1 240px", maxWidth: 340 }}>
+              <label className="sx-label" htmlFor="invite-email">Email</label>
+              <input id="invite-email" className="sx-input" type="email" placeholder="teammate@example.com" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} disabled={inviteSaving} />
+            </div>
+            <div>
+              <label className="sx-label" htmlFor="invite-role">Role</label>
+              <select id="invite-role" className="sx-input" value={inviteRole} disabled={inviteSaving} onChange={(e) => setInviteRole(e.target.value as "admin" | "member")}>
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div>
+              <label className="sx-label" htmlFor="invite-hours">Link works for</label>
+              <select id="invite-hours" className="sx-input" value={inviteHours} disabled={inviteSaving} onChange={(e) => setInviteHours(e.target.value)}>
+                <option value="24">24 hours</option>
+                <option value="72">3 days</option>
+                <option value="168">7 days</option>
+                <option value="720">30 days</option>
+              </select>
+            </div>
+            <button type="submit" className="sx-btn primary" disabled={inviteSaving || !inviteEmail.trim() || !orgId}>
+              {inviteSaving ? "Creating the link" : "Create invite link"}
+            </button>
+          </form>
+          {inviteErr && <ErrorNote>{inviteErr}</ErrorNote>}
+          {invite && (
+            <div className="sx-note ok">
+              <b>Send this link to {invite.email}.</b> It is shown only once and stops working on {fmtDateTimeUTC(invite.expires_at)} UTC.
+              <div className="sx-row" style={{ marginTop: 10, flexWrap: "nowrap" }}>
+                <input className="sx-input sx-mono" readOnly value={inviteLink} onFocus={(e) => e.currentTarget.select()} aria-label="Invitation link" />
+                <button className="sx-btn primary" onClick={copyInvite}>{copied ? "Copied" : "Copy link"}</button>
+                <button
+                  className="sx-btn"
+                  onClick={() => {
+                    setInvite(null)
+                    setCopied(false)
+                  }}
+                >
+                  Done
+                </button>
+              </div>
+            </div>
           )}
-        </p>
+          {pendingErr && <ErrorNote>{pendingErr}</ErrorNote>}
+          {pending === null ? (
+            !pendingErr && <Spinner />
+          ) : pending.length === 0 ? (
+            <p className="sx-help" style={{ marginTop: 14 }}>No invitations are waiting to be used. Inviting an address again replaces its earlier link.</p>
+          ) : (
+            <div className="sx-tblwrap">
+              <table className="sx-tbl">
+                <thead>
+                  <tr>
+                    <th className="l">Waiting to join</th>
+                    <th className="l">Role</th>
+                    <th className="l">Invited by</th>
+                    <th className="l">Link ends</th>
+                    <th><span className="sx-vh">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pending.map((inv) => (
+                    <tr key={inv.id}>
+                      <td className="l" style={{ fontWeight: 600 }}>{inv.email}</td>
+                      <td className="l">{inv.role === "admin" ? "Admin" : "Member"}</td>
+                      <td className="l">{inv.invited_by_email ?? "—"}</td>
+                      <td className="l">{fmtDateTimeUTC(inv.expires_at)} UTC</td>
+                      <td>
+                        <button className="sx-btn small danger" disabled={revoking === inv.id} onClick={() => revokeInvitation(inv)}>
+                          {revoking === inv.id ? "Revoking" : "Revoke"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      <SectionTitle title="Connected for the whole organization" />
+      {orgErr && <ErrorNote>{orgErr}</ErrorNote>}
+      <div className="sx-list">
+        <div className="sx-rec">
+          <div style={{ minWidth: 0 }}>
+            <b>Slack</b>
+            <div className="m">
+              Incident messages and approvals. The bot token is set in{" "}
+              <Link className="sx-link" href={`/clusters/${id}/settings?tab=integrations`}>Settings, on the Integrations tab</Link>.
+            </div>
+          </div>
+          <div className="when">
+            <span className={`sx-badge ${org?.slack_team_id ? "ok" : "neutral"}`}>
+              {org?.slack_team_id ? "Connected" : org ? "Not connected" : orgErr ? "Unknown" : "Loading"}
+            </span>
+            {org?.slack_team_id && <span>Workspace {org.slack_team_id}</span>}
+          </div>
+        </div>
+        <div className="sx-rec">
+          <div style={{ minWidth: 0 }}>
+            <b>Langfuse</b>
+            <div className="m">Keeps a trace of every model call the agent makes. Until it is connected, runs are not traced.</div>
+            {isAdmin ? (
+              <details className="sx-raw" style={{ marginTop: 8 }}>
+                <summary>{org?.langfuse_public_key ? "Change the keys" : "Connect Langfuse"}</summary>
+                <form
+                  className="sx-form sx-field"
+                  style={{ marginTop: 14, gap: 14 }}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void saveLangfuse()
+                  }}
+                >
+                  <div>
+                    <label className="sx-label" htmlFor="lf-public">Public key</label>
+                    <input id="lf-public" className="sx-input" placeholder="pk-lf-…" value={langfusePublicKey} onChange={(e) => setLangfusePublicKey(e.target.value)} disabled={langfuseSaving} />
+                  </div>
+                  <div>
+                    <label className="sx-label" htmlFor="lf-secret">Secret key</label>
+                    <input id="lf-secret" className="sx-input" type="password" autoComplete="new-password" placeholder="sk-lf-…" value={langfuseSecretKey} onChange={(e) => setLangfuseSecretKey(e.target.value)} disabled={langfuseSaving} />
+                  </div>
+                  <div>
+                    <label className="sx-label" htmlFor="lf-host">Host (optional)</label>
+                    <input id="lf-host" className="sx-input" placeholder="cloud.langfuse.com" value={langfuseHost} onChange={(e) => setLangfuseHost(e.target.value)} disabled={langfuseSaving} />
+                  </div>
+                  {langfuseErr && <ErrorNote>{langfuseErr}</ErrorNote>}
+                  <div>
+                    <button type="submit" className="sx-btn primary" disabled={langfuseSaving || !langfusePublicKey.trim() || !langfuseSecretKey.trim()}>
+                      {langfuseSaving ? "Saving" : "Save keys"}
+                    </button>
+                  </div>
+                </form>
+              </details>
+            ) : (
+              <div className="m">Only admins can connect it.</div>
+            )}
+          </div>
+          <div className="when">
+            <span className={`sx-badge ${org?.langfuse_public_key ? "ok" : "neutral"}`}>
+              {org?.langfuse_public_key ? "Connected" : org ? "Not connected" : orgErr ? "Unknown" : "Loading"}
+            </span>
+          </div>
+        </div>
       </div>
+
+      <div id="account" style={{ scrollMarginTop: 16 }} />
+      <SectionTitle title="Your password" meta={user?.email ?? undefined} />
+      <form
+        className="sx-form sx-field"
+        style={{ marginTop: 14, gap: 14, maxWidth: 380 }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          changePassword()
+        }}
+      >
+        {/* Lets a password manager tie the new password to this account. */}
+        <input type="email" name="username" autoComplete="username" value={user?.email ?? ""} readOnly hidden />
+        <div>
+          <label className="sx-label" htmlFor="pw-current">Current password</label>
+          <input id="pw-current" className="sx-input" type="password" autoComplete="current-password" value={pwCurrent} onChange={(e) => setPwCurrent(e.target.value)} disabled={pwSaving} />
+        </div>
+        <div>
+          <label className="sx-label" htmlFor="pw-new">New password</label>
+          <input id="pw-new" className="sx-input" type="password" autoComplete="new-password" value={pwNew} onChange={(e) => setPwNew(e.target.value)} disabled={pwSaving} />
+          <p className="sx-help">At least 8 characters.</p>
+        </div>
+        <div>
+          <label className="sx-label" htmlFor="pw-confirm">New password again</label>
+          <input
+            id="pw-confirm"
+            className="sx-input"
+            type="password"
+            autoComplete="new-password"
+            value={pwConfirm}
+            onChange={(e) => setPwConfirm(e.target.value)}
+            disabled={pwSaving}
+            aria-label="Confirm the new password"
+          />
+        </div>
+        {pwProblem && <div className="sx-help warn" role="status">{pwProblem}</div>}
+        {pwDone && <div className="sx-note ok" role="status" style={{ margin: 0 }}>{pwDone}</div>}
+        {pwErr && <ErrorNote>{pwErr}</ErrorNote>}
+        <div>
+          <button type="submit" className="sx-btn primary" disabled={pwSaving || !pwCurrent || !pwNew || pwConfirm !== pwNew || pwNew.length < 8}>
+            {pwSaving ? "Changing" : "Change password"}
+          </button>
+          <p className="sx-help">Your other sessions are signed out at once.</p>
+        </div>
+      </form>
     </ConsolePage>
   )
 }

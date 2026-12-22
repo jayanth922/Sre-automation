@@ -6,7 +6,8 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { apiErrorDetail, type Analytics, type Recommendations } from "@/lib/console"
+import { Markdown } from "@/components/console/Markdown"
+import { apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, type Analytics, type Recommendations } from "@/lib/console"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
@@ -29,7 +30,7 @@ export default function AnalyticsPage() {
       setErr(null)
       setUpdatedAt(Date.now())
     } catch (e) {
-      setErr(apiErrorDetail(e, "the API may be unreachable."))
+      setErr(apiErrorDetail(e, "The API may be unreachable."))
     } finally {
       setLoading(false)
     }
@@ -42,7 +43,7 @@ export default function AnalyticsPage() {
       const { data } = await api.get<Recommendations>(`/clusters/${id}/recommendations`)
       setRecs(data)
     } catch (e) {
-      setRecsErr(apiErrorDetail(e, "the API may be unreachable. Try again."))
+      setRecsErr(apiErrorDetail(e, "The API may be unreachable. Try again."))
     } finally {
       setRecsLoading(false)
     }
@@ -55,7 +56,7 @@ export default function AnalyticsPage() {
       const { data } = await api.post<Recommendations>(`/clusters/${id}/recommendations`)
       setRecs(data)
     } catch (e) {
-      setRecsErr(apiErrorDetail(e, "the API may be unreachable. Try again."))
+      setRecsErr(apiErrorDetail(e, "The API may be unreachable. Try again."))
     } finally {
       setGenerating(false)
     }
@@ -76,114 +77,107 @@ export default function AnalyticsPage() {
   const freshness = useFreshness(updatedAt)
 
   const maxWeek = a ? Math.max(1, ...a.weekly_incidents.map((w) => w.count)) : 1
-  const maxSev = a ? Math.max(1, ...a.severity_distribution.map((s) => s.count)) : 1
-
-  const stat = (label: string, value: string, unit?: string) => (
-    <div className="sx-sig">
-      <div className="k">{label}</div>
-      <div className="v">
-        {value}
-        {unit && <span className="u">{unit}</span>}
-      </div>
-    </div>
-  )
+  const weekLabel = (iso: string) => {
+    const d = new Date(`${iso}T00:00:00Z`)
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })
+  }
+  const open = a ? a.stats.total_incidents - a.stats.resolved : 0
 
   return (
-    <ConsolePage title="Analytics" live={connected} updated={freshness}>
+    <ConsolePage title="Trends and advice" live={connected} updated={freshness}>
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load analytics: {err}</ErrorNote>
+        <ErrorNote>The incident history could not be loaded. {err}</ErrorNote>
       ) : !a || a.stats.total_incidents === 0 ? (
-        <Empty>No incident history yet — analytics appear once incidents accrue.</Empty>
+        <Empty>There is no history yet. Trends appear here after the first incident.</Empty>
       ) : (
         <>
-          <div className="sx-signals" style={{ gridTemplateColumns: "repeat(4,1fr)" }}>
-            {stat("Total incidents", String(a.stats.total_incidents))}
-            {stat("Resolved", String(a.stats.resolved))}
-            {stat("Resolution rate", String(a.stats.resolution_rate_pct), "%")}
-            {stat("MTTR", String(a.stats.mttr_minutes), "min")}
+          <p className="sx-lede" style={{ fontSize: 18, color: "var(--ink)", fontWeight: 600, maxWidth: "44em" }}>
+            {a.stats.resolved} of {a.stats.total_incidents} incidents are resolved
+            {a.stats.resolved > 0 ? `, in ${a.stats.mttr_minutes} minutes on average` : ""}.{" "}
+            {open > 0 ? `${open} ${open === 1 ? "is" : "are"} still open.` : ""}
+          </p>
+
+          <SectionTitle title="Incidents each week" meta="weeks start on Monday, UTC" />
+          <div className="sx-cols" role="list" style={{ marginTop: 30 }}>
+            {a.weekly_incidents.map((w) => (
+              <div key={w.week} className="col" role="listitem" tabIndex={0} aria-label={`Week of ${weekLabel(w.week)}: ${w.count}`}>
+                {w.count > 0 && <span className="n">{w.count}</span>}
+                <span className="bar" style={{ height: `${(w.count / maxWeek) * 82}%` }} />
+                <span className="tip">Week of {weekLabel(w.week)}: {w.count} incident{w.count === 1 ? "" : "s"}</span>
+              </div>
+            ))}
+          </div>
+          <div className="sx-colx" aria-hidden>
+            {a.weekly_incidents.map((w, i) => (
+              <span key={w.week}>{(a.weekly_incidents.length - 1 - i) % 3 === 0 ? weekLabel(w.week) : ""}</span>
+            ))}
           </div>
 
           <div className="sx-two">
             <div>
-              <SectionTitle title="Incidents by week" meta="weeks start Monday, UTC" />
-              <div className="sx-bud">
-                {a.weekly_incidents.map((w) => (
-                  <div className="row" key={w.week}>
-                    <div className="rt">
-                      <span>{w.week}</span>
-                      <span className="p">{w.count}</span>
-                    </div>
-                    <div className="sx-track">
-                      <span style={{ width: `${(w.count / maxWeek) * 100}%`, background: "var(--sel)" }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <SectionTitle title="Severity distribution" />
-              <div className="sx-bud">
-                {a.severity_distribution.map((s) => (
-                  <div className="row" key={s.severity}>
-                    <div className="rt">
-                      <span>{s.severity}</span>
-                      <span className="p">{s.count}</span>
-                    </div>
-                    <div className="sx-track">
-                      <span style={{ width: `${(s.count / maxSev) * 100}%`, background: "var(--warn)" }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <SectionTitle title="Top recurring alerts" />
+              <SectionTitle title="Alerts that keep coming back" />
               {a.top_alerts.length === 0 ? (
-                <Empty>None.</Empty>
+                <Empty>No alert has repeated.</Empty>
               ) : (
-                <table className="sx-tbl">
-                  <thead>
-                    <tr>
-                      <th className="l">Alert</th>
-                      <th>Count</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {a.top_alerts.map((t) => (
-                      <tr key={t.title}>
-                        <td className="l">{t.title}</td>
-                        <td>{t.count}</td>
+                <div className="sx-tblwrap">
+                  <table className="sx-tbl">
+                    <thead>
+                      <tr>
+                        <th className="l">Alert</th>
+                        <th className="l">Service</th>
+                        <th>Times</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-
-              <SectionTitle title="Recommendations" meta="AI · reliability advice" />
-              {recsLoading || generating ? (
-                <Spinner />
-              ) : recs?.recommendations ? (
-                <div className="sx-card" style={{ whiteSpace: "pre-wrap", fontSize: 12.5, lineHeight: 1.7, color: "var(--ink)" }}>
-                  {recs.recommendations}
+                    </thead>
+                    <tbody>
+                      {a.top_alerts.map((t) => (
+                        <tr key={t.title}>
+                          <td className="l" style={{ fontWeight: 600 }}>{incidentName(t.title)}</td>
+                          <td className="l">{incidentService(t.title) ?? <span style={{ color: "var(--ink3)" }}>Not named</span>}</td>
+                          <td>{t.count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ) : (
-                <>
-                  {recsErr ? (
-                    <ErrorNote>Couldn’t get recommendations: {recsErr}</ErrorNote>
-                  ) : (
-                    <Empty>
-                      {recs?.unavailable ?? "Written by a model from the last 30 days of incidents. Each request uses model spend."}
-                    </Empty>
-                  )}
-                  <button type="button" className="sx-btn primary" onClick={generate}>
-                    Generate recommendations
-                  </button>
-                </>
               )}
+            </div>
+            <div>
+              <SectionTitle title="How severe they were" />
+              <div style={{ marginTop: 8 }}>
+                {a.severity_distribution.map((s) => (
+                  <div className="sx-kv" key={s.severity}>
+                    <span>{s.severity.charAt(0).toUpperCase() + s.severity.slice(1)}</span>
+                    <b style={{ fontWeight: 600 }}>{s.count}</b>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
+
+          <SectionTitle title="Advice from the agent" meta="written from the last 30 days of incidents" />
+          {recsLoading || generating ? (
+            <Spinner />
+          ) : (
+            <>
+              {recsErr && <ErrorNote>The advice could not be loaded. {recsErr}</ErrorNote>}
+              {recs?.recommendations ? (
+                <div className="sx-card" style={{ marginTop: 12 }}>
+                  <Markdown text={recs.recommendations} />
+                  {recs.generated_at && <p className="sx-help" style={{ marginTop: 16 }}>Written {fmtDateTimeUTC(recs.generated_at)} UTC</p>}
+                </div>
+              ) : (
+                <div className="sx-empty">
+                  {recs?.unavailable ?? "The agent can look for patterns across these incidents and suggest what to fix for good."}
+                  <div className="sx-btnrow" style={{ alignItems: "center" }}>
+                    <button type="button" className="sx-btn primary" onClick={generate}>Write advice</button>
+                    <span className="sx-help" style={{ margin: 0 }}>Uses paid model calls</span>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </>
       )}
     </ConsolePage>

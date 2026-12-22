@@ -135,11 +135,11 @@ export function budgetView(status: SLOStatus | null): BudgetView {
   return { ...base, remaining, tone, breaching: status.is_breaching === true, note: null }
 }
 
-/** "burn 1h 0.4× · 6h 0.2×", or null when neither window was measured. */
+/** "Burn rate 0.4× over 1h, 0.2× over 6h", or null when neither window was measured. */
 export function burnText(v: BudgetView): string | null {
   if (v.burn1h === null && v.burn6h === null) return null
   const x = (n: number | null) => (n === null ? "—" : `${n < 10 ? n.toFixed(1) : Math.round(n)}×`)
-  return `burn 1h ${x(v.burn1h)} · 6h ${x(v.burn6h)}`
+  return `Burn rate ${x(v.burn1h)} over 1h, ${x(v.burn6h)} over 6h`
 }
 
 export interface MetricsSnapshot {
@@ -245,12 +245,12 @@ export function sev(s: Severity) {
 const INCIDENT_STATUS_BADGE: Record<IncidentStatusT, { label: string; cls: string }> = {
   "open": { label: "Open", cls: "crit" },
   "investigating": { label: "Investigating", cls: "sel" },
-  "investigated": { label: "Investigated — no change", cls: "warn" },
+  "investigated": { label: "Investigated, nothing changed", cls: "warn" },
   "awaiting_approval": { label: "Awaiting approval", cls: "warn" },
-  "remediation_in_progress": { label: "Remediation running", cls: "sel" },
-  "remediation_failed": { label: "Remediation failed", cls: "crit" },
-  "verification_unknown": { label: "Verification unknown", cls: "warn" },
-  "pending_acknowledgment": { label: "Fix verified — awaiting ack", cls: "warn" },
+  "remediation_in_progress": { label: "Fix running", cls: "sel" },
+  "remediation_failed": { label: "Fix failed", cls: "crit" },
+  "verification_unknown": { label: "Fix not confirmed", cls: "warn" },
+  "pending_acknowledgment": { label: "Fix verified, needs acknowledgment", cls: "warn" },
   "resolved": { label: "Resolved", cls: "ok" },
 }
 
@@ -261,15 +261,16 @@ export function statusBadge(s: IncidentStatusT, summary?: string | null): { labe
   // The spend rails refused a model call (a cap, the halt switch or missing
   // metering) and ended the run; the summary names which.
   if (s === "open" && summary?.startsWith("Investigation stopped by the spend rails")) {
-    return { label: "Stopped — spend cap", cls: "warn" }
+    return { label: "Stopped by the spend cap", cls: "warn" }
   }
   return INCIDENT_STATUS_BADGE[s]
 }
 
 export function clusterStatusTone(s: Cluster["status"]): string {
   if (s === "online") return "var(--ok)"
-  if (s === "maintenance") return "var(--warn)"
-  return "var(--crit)"
+  // Not red: a cluster whose alerts are all quiet also goes "offline", because
+  // the status is only the age of the last signal.
+  return "var(--warn)"
 }
 
 /** What the cluster's status square means, in words. The status is the age
@@ -277,10 +278,10 @@ export function clusterStatusTone(s: Cluster["status"]): string {
  *  mode is an Alertmanager webhook delivery, so a quiet cluster with no alert
  *  firing drifts to "offline" while every service is healthy. */
 export function clusterSignal(c: Cluster): string {
-  if (c.status === "maintenance") return "maintenance · break glass on"
-  if (!c.last_heartbeat) return "no signal yet · Alertmanager has never called"
+  if (c.status === "maintenance") return "In maintenance, break glass is on"
+  if (!c.last_heartbeat) return "No signal yet. Alertmanager has never called."
   const via = c.heartbeat_source ? ` from ${c.heartbeat_source}` : ""
-  return `${c.status} · last signal${via} ${timeAgo(c.last_heartbeat)}`
+  return `${cap(c.status)}, last signal${via} ${timeAgo(c.last_heartbeat)}`
 }
 
 export function cap(s: string): string {
@@ -350,6 +351,29 @@ export function incidentService(title: string): string | null {
   return /^\[([^\]]+)\]/.exec(title)?.[1].trim().toLowerCase() ?? null
 }
 
+/**
+ * An incident's title for reading: the alert name in words, with the service
+ * apart from it. "[checkout-service] CheckoutHighErrorRate" becomes "Checkout
+ * high error rate". A title someone typed is left exactly as it is.
+ */
+export function incidentName(title: string): string {
+  const bare = title.replace(/^\[[^\]]+\]\s*/, "").trim()
+  if (!/^[A-Z][A-Za-z0-9]+$/.test(bare)) return bare || title
+  const words = bare.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").split(" ")
+  return words.map((w, i) => (i === 0 || /^[A-Z0-9]{2,}$/.test(w) ? w : w.toLowerCase())).join(" ")
+}
+
+/** A length of time in words: "11m 11s", "2h 4m", "45s". */
+export function fmtSpan(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
+  return `${Math.floor(h / 24)}d ${h % 24}h`
+}
+
 const SPECIALIST_TAGS: Record<string, { cls: string; label: string }> = {
   metrics_agent: { cls: "metric", label: "metric" },
   logs_agent: { cls: "logs", label: "logs" },
@@ -417,4 +441,18 @@ export function sparkPoints(series: number[], w = 96, h = 22): string {
   return series
     .map((v, i) => `${(i * step).toFixed(1)},${(h - ((v - min) / span) * (h - 4) - 2).toFixed(1)}`)
     .join(" ")
+}
+
+/** What an agent run was for, read from the alert that started it. */
+export function runSubject(job: { payload?: string | null; job_type: string }): { name: string; service: string | null } {
+  try {
+    const p = JSON.parse(job.payload ?? "") as { alert_name?: unknown; alert_labels?: { service?: unknown } }
+    if (typeof p.alert_name === "string" && p.alert_name) {
+      const service = p.alert_labels?.service
+      return { name: incidentName(p.alert_name), service: typeof service === "string" ? service : null }
+    }
+  } catch {
+    // No readable payload: the kind of job is all that is known.
+  }
+  return { name: cap(job.job_type.replace(/_/g, " ")), service: null }
 }

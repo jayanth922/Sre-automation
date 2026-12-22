@@ -119,7 +119,7 @@ export default function ClusterLayout({ children }: { children: React.ReactNode 
         <div className="sx-app">
           <div />
           <main className="sx-main">
-            <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)" }}>
+            <div className="sx-empty err" role="alert">
               Could not load this cluster. Check the API connection and try again.
             </div>
             <button className="sx-btn primary" style={{ marginTop: 14 }} onClick={() => window.location.reload()}>

@@ -54,16 +54,18 @@ Rule: batch fixes, verify offline, then spend.
 - **Owner decisions, 2026-12-22**: memory horizon 1800 s; no forgot-password.
 - **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22): a 429 made
   an existing runbook look missing.
+- **Dashboard redesigned** (DECISIONS.md, 2026-12-22): every page, desktop and
+  mobile, checked in a browser on real data and stubbed open states.
 - **Preflight at $0, 2026-12-22** on `1b537a6`: all eight scenarios pass and
   the edge servers use and reach the saved Prometheus/Loki URLs. Checkout
   traffic was 2.24/s; the leak needs 2. Rehearsal: nothing failed.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
-  2026-12-21). Rehearsed at $0: nothing failed; isolation is
-  INCOMPLETE there (halted: no live events).
-- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is **SHUT DOWN** (stop
-  when work pauses). Spend halted, **learning off**
+  2026-12-21). Isolation is INCOMPLETE at $0
+  (halted: no live events).
+- Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
+  work pauses. Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Runs CI release `1b537a6` (boot restores
   it). Meridian saves `github_repo` only, so
   `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
@@ -81,7 +83,7 @@ Rule: batch fixes, verify offline, then spend.
 ## Relevant files
 - Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (audit:
   `docs/ai/FRONTEND_AUDIT.md`),
-  `components/console/` (`WhyPanel.tsx`), `lib/{auth-context,console,why}`.
+  `components/console/` (`WhyPanel.tsx`), `lib/{account,audit,console,markdown,why}`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
@@ -91,7 +93,7 @@ Rule: batch fixes, verify offline, then spend.
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (64 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (87 cases) pass.
 - CI: Quality gate and Release evaluation contract fail by design on PRs
   touching prompts or models.
 
@@ -108,6 +110,6 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-Every fix is deployed and rehearsed at $0. Get the owner's approval.
-Then `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
+Deploy the CI release with the redesigned dashboard, repeat preflight and
+rehearsal at $0, then get the owner's approval for `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
 leak, cap $15).

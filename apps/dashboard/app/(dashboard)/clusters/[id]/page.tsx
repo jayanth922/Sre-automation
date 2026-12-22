@@ -2,11 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useParams, useRouter } from "next/navigation"
+import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, Sparkline, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, Sparkline, useFreshness } from "@/components/console/ui"
+import { IncidentRow } from "@/components/console/IncidentRow"
+import { LeadIncident } from "@/components/console/LeadIncident"
+import { ServiceTable } from "@/components/console/ServiceTable"
+import { auditSentence, readDetails } from "@/lib/audit"
 import {
   type Incident,
   type SLO,
@@ -18,12 +22,9 @@ import {
   type BudgetView,
   budgetView,
   apiErrorDetail,
-  sev,
-  statusBadge,
-  timeAgo,
-  elapsed,
+  fmtDateTimeUTC,
   round,
-  errCls,
+  timeAgo,
 } from "@/lib/console"
 
 interface BudgetRow extends BudgetView {
@@ -32,7 +33,6 @@ interface BudgetRow extends BudgetView {
 
 export default function OverviewPage() {
   const { id } = useParams<{ id: string }>()
-  const router = useRouter()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [metrics, setMetrics] = useState<MetricsSnapshot | null>(null)
   // The API's own reason when the metrics request failed, else null.
@@ -127,28 +127,33 @@ export default function OverviewPage() {
 
   const openIncidents = (incidents ?? []).filter((i) => i.status !== "resolved")
   const failNote = (msg: string | undefined, hasData: boolean) =>
-    msg ? (
-      <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", marginBottom: 10, textAlign: "left" }}>
-        {hasData ? `Refresh failed — showing the last data loaded. ${msg}` : msg}
-      </div>
-    ) : null
+    msg ? <ErrorNote>{hasData ? `This could not be refreshed, so it shows the last data loaded. ${msg}` : msg}</ErrorNote> : null
   const freshness = useFreshness(updatedAt)
 
-  const signal = (k: string, value: string, unit: string | null, detail: string, tone?: "alert" | "warn", series?: number[]) => (
-    <div className={`sx-sig${tone ? ` ${tone}` : ""}`}>
-      <div className="k">{k}</div>
-      <div className="v">
-        {value}
-        {unit && <span className="u">{unit}</span>}
-      </div>
-      {series && series.length >= 2 && (
-        <div style={{ margin: "4px 0 2px" }}>
-          <Sparkline series={series} tone={tone === "alert" ? "crit" : tone === "warn" ? "warn" : "neutral"} width={104} height={20} />
+  // First whatever waits on a person, then anything still open, then the latest.
+  const newest = (incidents ?? []).slice().sort((x, y) => +new Date(y.created_at) - +new Date(x.created_at))
+  const lead =
+    newest.find((i) => i.status === "awaiting_approval" || i.status === "pending_acknowledgment") ??
+    newest.find((i) => i.status !== "resolved") ??
+    newest[0]
+  const others = openIncidents.length > 0 ? newest.filter((i) => i.status !== "resolved" && i.id !== lead?.id) : []
+
+  const signal = (k: string, value: number | null | undefined, unit: string, dp: number, warn: number, crit: number, series: number[]) => {
+    const v = metricsErr ? null : (value ?? null)
+    const tone = v === null ? undefined : v >= crit ? "alert" : v >= warn ? "warn" : undefined
+    return (
+      <div className={`sx-sig${tone ? ` ${tone}` : ""}`}>
+        <div className="k">{k}</div>
+        <div className="v">
+          {v === null ? "—" : round(v, dp)}
+          {v !== null && <span className="u">{unit}</span>}
         </div>
-      )}
-      <div className="d">{detail}</div>
-    </div>
-  )
+        {v === null
+          ? <div className="d">{metricsErr ? "Could not be read" : "No reading"}</div>
+          : series.length >= 2 && <Sparkline series={series} tone={tone === "alert" ? "crit" : tone === "warn" ? "warn" : "neutral"} width={104} height={20} />}
+      </div>
+    )
+  }
 
   return (
     <ConsolePage title="Overview" live={connected} updated={freshness}>
@@ -156,138 +161,94 @@ export default function OverviewPage() {
         <Spinner />
       ) : (
         <>
-          {metricsErr && (
-            <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", marginBottom: 14, textAlign: "left" }}>
-              {metricsErr}{" "}
-              <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Check connections →</Link>
-            </div>
+          {failNote(failed.incidents, incidents !== null)}
+          {incidents !== null && (lead ? (
+            <>
+              <LeadIncident inc={lead} clusterId={id} nowMs={updatedAt} />
+              {openIncidents.length === 0 && (
+                <p className="sx-help" style={{ marginTop: 10 }}>
+                  Nothing is open. This was the latest incident.{" "}
+                  <Link href={`/clusters/${id}/incidents`} className="sx-link">See all {incidents.length}</Link>
+                </p>
+              )}
+            </>
+          ) : (
+            <Empty>
+              No incident has been recorded on this cluster. When an alert arrives, what the agent does about it appears here.
+            </Empty>
+          ))}
+
+          {others.length > 0 && (
+            <>
+              <SectionTitle title="Also open" meta={String(others.length)} action={<Link href={`/clusters/${id}/incidents`} className="more">See all incidents</Link>} />
+              <div className="sx-list">
+                {others.slice(0, 5).map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} />)}
+              </div>
+            </>
           )}
-          <div className="sx-signals">
-            {signal(
-              "Error rate",
-              metricsErr ? "—" : round(metrics?.errors ?? null, 2),
-              metricsErr ? null : "%",
-              metricsErr ? "unavailable" : "5xx / total · 5m",
-              metricsErr ? undefined : (metrics?.errors ?? 0) >= 5 ? "alert" : (metrics?.errors ?? 0) >= 1 ? "warn" : undefined,
-              hist.errors,
-            )}
-            {signal(
-              "p95 latency",
-              metricsErr ? "—" : round(metrics?.latency ?? null, 0),
-              metricsErr ? null : "ms",
-              "request duration · 5m",
-              metricsErr ? undefined : (metrics?.latency ?? 0) >= 1000 ? "alert" : (metrics?.latency ?? 0) >= 500 ? "warn" : undefined,
-              hist.latency,
-            )}
-            {signal(
-              "CPU saturation",
-              metricsErr ? "—" : round(metrics?.cpu ?? null, 1),
-              metricsErr ? null : "%",
-              "avg container · 5m",
-              !metricsErr && (metrics?.cpu ?? 0) >= 85 ? "alert" : undefined,
-              hist.cpu,
-            )}
-            {incidents === null
-              ? signal("Open incidents", "—", null, failed.incidents ? "could not load" : "loading")
-              : signal("Open incidents", String(openIncidents.length), null, openIncidents.length ? "needs attention" : "none open", openIncidents.length ? "alert" : undefined)}
-            {analytics && analytics.stats.resolved > 0
-              ? signal("MTTR · all time", String(analytics.stats.mttr_minutes), "min", `${analytics.stats.resolution_rate_pct}% resolved`)
-              : signal("MTTR · all time", "—", null, analytics ? "nothing resolved yet" : failed.analytics ? "could not load" : "no data")}
-          </div>
 
           <SectionTitle
-            title="Service health"
-            meta={services ? `${services.length} service${services.length === 1 ? "" : "s"}` : undefined}
-            action={
-              <Link href={`/clusters/${id}/services`} className="more">
-                All services →
-              </Link>
-            }
+            title="Health now"
+            meta="measured over the last 5 minutes"
+            action={<Link href={`/clusters/${id}/services`} className="more">See all services</Link>}
           />
+          {metricsErr && (
+            <ErrorNote>
+              {metricsErr}{" "}
+              <Link href={`/clusters/${id}/settings`} style={{ color: "inherit" }}>Check the connections</Link>
+            </ErrorNote>
+          )}
+          <div className="sx-signals">
+            {signal("Requests that failed", metrics?.errors, "%", 2, 1, 5, hist.errors)}
+            {signal("Response time, slowest 5%", metrics?.latency, "ms", 0, 500, 1000, hist.latency)}
+            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, hist.cpu)}
+          </div>
           {failNote(failed.services, services !== null)}
           {services === null ? null : services.length === 0 ? (
             <Empty>
-              No service metrics yet. Prometheus reports no service-labelled samples.{" "}
-              <Link href={`/clusters/${id}/settings`} style={{ textDecoration: "underline" }}>Review connections &amp; metric names →</Link>
+              Prometheus reports no samples with a service label, so there is no per-service health to show.{" "}
+              <Link href={`/clusters/${id}/settings`} className="sx-link">Check the connection and metric names</Link>
             </Empty>
           ) : (
-            <table className="sx-tbl">
-              <thead>
-                <tr>
-                  <th className="l">Service</th>
-                  <th>Status</th>
-                  <th>Req/s</th>
-                  <th>Err %</th>
-                  <th>p95</th>
-                  <th>p99</th>
-                </tr>
-              </thead>
-              <tbody>
-                {services.map((s) => (
-                  <tr key={s.name} className="click" onClick={() => router.push(`/clusters/${id}/services/${encodeURIComponent(s.name)}`)}>
-                    <td className="l">
-                      <div className="sx-statc">
-                        <span className={`sx-sq ${s.status}`} />
-                        <span className="sx-svcn">
-                          {s.name}
-                          <small>{s.workload}</small>
-                        </span>
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`sx-badge ${s.status}`}>{s.status === "ok" ? "Healthy" : s.status === "warn" ? "Degraded" : "Critical"}</span>
-                    </td>
-                    <td>{round(s.rps, 1)}</td>
-                    <td className={errCls(s.error_pct)}>{round(s.error_pct, 2)}</td>
-                    <td className={(s.p95_ms ?? 0) >= 1000 ? "bad" : ""}>{s.p95_ms === null ? "—" : `${s.p95_ms}ms`}</td>
-                    <td>{s.p99_ms === null ? "—" : `${s.p99_ms}ms`}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ServiceTable services={services} clusterId={id} />
           )}
 
           <div className="sx-two">
             <div>
-              <SectionTitle
-                title="Active incidents"
-                action={
-                  <Link href={`/clusters/${id}/incidents`} className="more">
-                    All →
-                  </Link>
-                }
-              />
-              {failNote(failed.incidents, incidents !== null)}
-              {incidents === null ? null : openIncidents.length === 0 ? (
-                <Empty>No open incidents.</Empty>
+              <SectionTitle title="Latest actions" action={<Link href={`/clusters/${id}/audit`} className="more">See the audit trail</Link>} />
+              {failNote(failed.audit, audit !== null)}
+              {audit === null ? null : audit.length === 0 ? (
+                <Empty>Neither Sentinel nor a person has acted on this cluster yet.</Empty>
               ) : (
-                openIncidents.map((i) => {
-                  const sv = sev(i.severity)
-                  const sb = statusBadge(i.status, i.summary)
-                  return (
-                    <Link key={i.id} href={`/clusters/${id}/incidents/${i.id}`} className="sx-inc">
-                      <div className={`sv ${sv.cls}`}>{sv.label}</div>
-                      <div className="b2">
-                        <div className="t">{i.title}</div>
-                        <div className="m">
-                          {i.id.slice(0, 8)} · opened {timeAgo(i.created_at)}
+                <div className="sx-chg">
+                  {audit.slice(0, 6).map((a) => {
+                    const w = auditSentence(a)
+                    const d = readDetails(a.details)
+                    return (
+                      <div className="c" key={a.id}>
+                        <div className="ct">
+                          <span className={`sx-by ${w.who}`}>{w.actor}</span>{" "}
+                          {d.incidentId ? <Link href={`/clusters/${id}/incidents/${d.incidentId}`} style={{ color: "inherit" }}>{w.did}</Link> : w.did}
+                        </div>
+                        <div className="cm" title={fmtDateTimeUTC(a.timestamp)}>
+                          {timeAgo(a.timestamp)}
+                          {d.permission && `. ${d.permission}`}
                         </div>
                       </div>
-                      <div className="clock">
-                        <small>{sb.label}</small>
-                        {elapsed(i.created_at)}
-                      </div>
-                    </Link>
-                  )
-                })
+                    )
+                  })}
+                </div>
               )}
             </div>
 
             <div>
-              <SectionTitle title="Error budgets" meta="across each SLO's window" />
+              <SectionTitle title="Error budgets" action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>} />
               {failNote(failed.slos, budgets !== null)}
               {budgets === null ? null : budgets.length === 0 ? (
-                <Empty>No SLOs defined yet.</Empty>
+                <Empty>
+                  No SLO is set. With one, this shows how much failure a service can still afford.{" "}
+                  <Link href={`/clusters/${id}/slos`} className="sx-link">Add one</Link>
+                </Empty>
               ) : (
                 <div className="sx-bud">
                   {budgets.map((b) => (
@@ -295,40 +256,24 @@ export default function OverviewPage() {
                       <div className="rt">
                         <span>{b.slo.name}</span>
                         <span className="p" style={{ color: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }}>
-                          {b.remaining === null ? b.note : `${b.remaining}%`}
+                          {b.remaining === null ? b.note : `${b.remaining}% left`}
                         </span>
                       </div>
                       <div className="sx-track">
                         <span style={{ width: `${b.remaining ?? 0}%`, background: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }} />
                       </div>
                       <small>
-                        target {b.slo.target}% · {b.slo.window_days}d window
+                        Target {b.slo.target}% over {b.slo.window_days} days
                       </small>
                     </div>
                   ))}
                 </div>
               )}
-
-              <SectionTitle title="Recent changes" meta="audit" />
-              {failNote(failed.audit, audit !== null)}
-              {audit === null ? null : audit.length === 0 ? (
-                <Empty>No recent activity.</Empty>
-              ) : (
-                <div className="sx-chg">
-                  {audit.map((a) => (
-                    <div className="c" key={a.id}>
-                      <div className="mk">{timeAgo(a.timestamp)}</div>
-                      <div>
-                        <div className="ct">{a.action_type}</div>
-                        <div className="cm">
-                          {a.actor_id ?? a.actor_type ?? "system"}
-                          {a.resource_target ? ` · ${a.resource_target}` : ""}
-                          {a.outcome ? ` · ${a.outcome}` : ""}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              {analytics && analytics.stats.resolved > 0 && (
+                <p className="sx-help" style={{ marginTop: 18 }}>
+                  Incidents take {analytics.stats.mttr_minutes} minutes to resolve on average.{" "}
+                  <Link href={`/clusters/${id}/analytics`} className="sx-link">See trends</Link>
+                </p>
               )}
             </div>
           </div>

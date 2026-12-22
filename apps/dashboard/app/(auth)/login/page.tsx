@@ -1,20 +1,11 @@
 "use client"
 
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
-
-const shell: CSSProperties = {
-  minHeight: "100vh",
-  background: "var(--paper)",
-  color: "var(--ink)",
-  fontFamily: "var(--font-sans), 'Hanken Grotesk', sans-serif",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  padding: "48px 24px",
-}
+import { ErrorNote } from "@/components/console/ui"
+import { AuthField, AuthShell } from "@/components/auth/AuthShell"
 
 export default function LoginPage() {
   const { login } = useAuth()
@@ -54,50 +45,29 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: formData,
       })
-      if (!res.ok) throw new Error("Incorrect email or password.")
+      if (!res.ok) throw new Error("That email and password do not match an account.")
       const data = await res.json()
       login(data.access_token)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed.")
+      setError(err instanceof Error ? err.message : "Sign-in failed. Try again.")
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <div style={shell}>
-      <div style={{ width: "100%", maxWidth: 380 }}>
-        <div className="sx-wordmark" style={{ fontSize: 22, marginBottom: 4 }}>
-          <span className="tick" /> Sentinel
-        </div>
-        <h1 style={{ fontSize: 24, fontWeight: 600, margin: "18px 0 6px" }}>Sign in</h1>
-        <p style={{ color: "var(--ink2)", fontSize: 13.5, marginTop: 0, marginBottom: 24 }}>
-          The reliability console for your clusters.
-        </p>
-
-        <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div>
-            <label className="sx-label" htmlFor="login-email">Email</label>
-            <input id="login-email" className="sx-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          </div>
-          <div>
-            <label className="sx-label" htmlFor="login-password">Password</label>
-            <input id="login-password" className="sx-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          </div>
-          {error && (
-            <div className="sx-empty" style={{ borderColor: "var(--crit-t)", color: "var(--crit)", padding: 12, textAlign: "left" }}>
-              {error}
-            </div>
-          )}
-          <button className="sx-btn primary" type="submit" disabled={loading} style={{ maxWidth: 160 }}>
-            {loading ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-
-        <div style={{ marginTop: 24, fontSize: 13, color: "var(--ink2)" }}>
-          New here? <Link href="/register" style={{ textDecoration: "underline", color: "var(--ink)" }}>Create an account</Link>
-        </div>
-      </div>
-    </div>
+    <AuthShell title="Sign in">
+      <form onSubmit={handleLogin} className="sx-form" style={{ marginTop: 22 }}>
+        <AuthField id="login-email" label="Email" value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoComplete="username" required />
+        <AuthField id="login-password" label="Password" value={password} onChange={(e) => setPassword(e.target.value)} type="password" autoComplete="current-password" required />
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <button className="sx-btn primary wide" type="submit" disabled={loading}>
+          {loading ? "Signing in" : "Sign in"}
+        </button>
+      </form>
+      <p style={{ marginTop: 24 }}>
+        Setting up a new organization? <Link href="/register" className="sx-link">Create an account</Link>
+      </p>
+    </AuthShell>
   )
 }

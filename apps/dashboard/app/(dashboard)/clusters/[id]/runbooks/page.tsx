@@ -1,11 +1,12 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote } from "@/components/console/ui"
-import { type Runbook } from "@/lib/console"
+import { Spinner, Empty, ErrorNote } from "@/components/console/ui"
+import { cap, type Runbook } from "@/lib/console"
 
 export default function RunbooksPage() {
   const { id } = useParams<{ id: string }>()
@@ -38,62 +39,49 @@ export default function RunbooksPage() {
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load runbooks — the API may be unreachable.</ErrorNote>
+        <ErrorNote>Runbooks could not be loaded. The API may be unreachable; reload the page to try again.</ErrorNote>
       ) : runbooks.length === 0 ? (
         <Empty>
-          No runbooks. The agent applies only fixes a runbook prescribes, so until this cluster has some, every
-          incident escalates to a person. Connect the cluster&rsquo;s Notion runbook database in Settings, or add pages to it.
+          There are no runbooks, and the agent only applies fixes a runbook prescribes, so every incident goes to a
+          person. <Link href={`/clusters/${id}/settings`} className="sx-link">Connect a Notion runbook database</Link>, or add pages to the one you have.
         </Empty>
       ) : (
         <>
-          <SectionTitle
-            title="Catalog"
-            meta={`${runbooks.length} documents`}
-            action={<input className="sx-input" style={{ width: 200 }} placeholder="Filter runbooks…" value={q} onChange={(e) => setQ(e.target.value)} />}
-          />
-          <table className="sx-tbl">
-            <thead>
-              <tr>
-                <th className="l">Runbook</th>
-                <th className="l">Service</th>
-                <th className="l">Incident type</th>
-                <th className="l">Severity</th>
-                <th className="l">Notion</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r) => (
-                <tr key={r.id} className="click" onClick={() => router.push(`/clusters/${id}/runbooks/${encodeURIComponent(r.id)}`)}>
-                  <td className="l" style={{ fontWeight: 500 }}>
-                    {r.title}
-                  </td>
-                  <td className="l" style={{ color: "var(--ink2)" }}>
-                    {r.service}
-                  </td>
-                  <td className="l" style={{ color: "var(--ink2)" }}>
-                    {r.incident_type}
-                  </td>
-                  <td className="l">{r.severity}</td>
-                  <td className="l">
-                    {r.path && r.path.startsWith("http") ? (
-                      <a href={r.path} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: "var(--ink2)" }}>
-                        Open ↗
-                      </a>
-                    ) : (
-                      <span style={{ color: "var(--ink3)" }}>{r.path}</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {shown.length === 0 && (
-                <tr>
-                  <td className="l" colSpan={5} style={{ color: "var(--ink3)" }}>
-                    No runbooks match &quot;{q}&quot;.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+          <p className="sx-lede">
+            The agent only applies fixes that one of these {runbooks.length} runbooks prescribes. They are read from Notion, so edit them there.
+          </p>
+          <input className="sx-input" style={{ maxWidth: 380, marginTop: 18 }} aria-label="Search runbooks" placeholder="Search by title, service or problem" value={q} onChange={(e) => setQ(e.target.value)} />
+          {shown.length === 0 ? (
+            <Empty>
+              No runbook matches “{q}”. <button className="sx-link" onClick={() => setQ("")}>Clear the search</button>
+            </Empty>
+          ) : (
+            <div className="sx-tblwrap">
+              <table className="sx-tbl">
+                <thead>
+                  <tr>
+                    <th className="l">Runbook</th>
+                    <th className="l">Service</th>
+                    <th className="l">Problem it covers</th>
+                    <th className="l">Severity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((r) => {
+                    const href = `/clusters/${id}/runbooks/${encodeURIComponent(r.id)}`
+                    return (
+                      <tr key={r.id} className="click" onClick={() => router.push(href)}>
+                        <td className="l sx-svcn"><Link href={href} onClick={(e) => e.stopPropagation()}>{r.title}</Link></td>
+                        <td className="l">{r.service}</td>
+                        <td className="l">{cap(r.incident_type.replace(/_/g, " "))}</td>
+                        <td className="l">{r.severity}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </>
       )}
     </ConsolePage>

@@ -71,18 +71,18 @@ function BindingView({ b }: { b: Binding }) {
 
 function ActionCard({ a }: { a: ActionWhy }) {
   return (
-    <div className="sx-action" style={{ marginBottom: 10 }}>
+    <div className="sx-action">
       <div className="at">
         {isMissing(a.decision) ? (
           <span className="sx-badge neutral">no decision</span>
         ) : (
           <span className={`sx-badge ${a.decision.value.tone}`}>{a.decision.value.label}</span>
         )}
-        {a.actionType}
+        <span>{a.actionType.replace(/_/g, " ")}</span>
         {a.target && (
           <span style={{ color: "var(--ink3)" }}>
-            {" "}· {a.target}
-            {a.namespace ? ` -n ${a.namespace}` : ""}
+            {a.target}
+            {a.namespace ? ` in ${a.namespace}` : ""}
           </span>
         )}
       </div>
@@ -129,7 +129,7 @@ function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
   const rows = isMissing(approval.rows) ? [] : approval.rows.value
   const head = rows.find((r) => r.link) ?? rows[0]
   return (
-    <div className="sx-action" style={{ marginBottom: 10 }}>
+    <div className="sx-action">
       <div className="at">
         {head ? (
           <span className={`sx-badge ${head.status.tone}`}>{head.status.label}</span>
@@ -139,7 +139,7 @@ function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
         Approval
         {rows.length > 0 && (
           <span style={{ color: "var(--ink3)" }}>
-            {" "}· {rows.length} request{rows.length === 1 ? "" : "s"}, newest first
+            {rows.length} request{rows.length === 1 ? "" : "s"}, newest first
           </span>
         )}
       </div>
@@ -195,18 +195,27 @@ function MissingBody({ why }: { why: string }) {
 
 function SeverityReadings({ f }: { f: Field<SeverityReading[]> }) {
   if (isMissing(f)) return <span className="na">{f.missing}</span>
+  const read = f.value.filter((r) => !isMissing(r.value))
+  const unread = f.value.filter((r) => isMissing(r.value))
   return (
-    <ul className="facts">
-      {f.value.map((r, i) => (
-        <li key={`${i}:${r.field}`}>
-          <span className="fk">{r.field}</span> <F f={r.value} />{" "}
-          <span className="fk">
-            {r.source}
-            {!isMissing(r.value) && `, ${r.observed}`}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <>
+      {read.length} reading{read.length === 1 ? "" : "s"}
+      {unread.length > 0 && `, with ${unread.length} more unavailable`}
+      <details>
+        <summary className="sx-tracesum">Show each reading and its source</summary>
+        <ul className="facts">
+          {f.value.map((r, i) => (
+            <li key={`${i}:${r.field}`}>
+              <span className="fk">{r.field}:</span> <F f={r.value} />{" "}
+              <span className="fk">
+                from {r.source}
+                {!isMissing(r.value) && `, ${r.observed}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </>
   )
 }
 
@@ -214,7 +223,7 @@ function ReflectionView({ r }: { r: Reflection }) {
   return (
     <div style={{ marginBottom: 8 }}>
       <div className="sub">
-        {r.label} · <span className="mono">{r.at}</span>
+        {r.label}, {r.at}
       </div>
       {isMissing(r.ranking) ? (
         <MissingBody why={r.ranking.missing} />
@@ -222,13 +231,13 @@ function ReflectionView({ r }: { r: Reflection }) {
         <dl className="sx-why-grid">
           {r.ranking.value.map((h) => (
             <div key={h.rank} style={{ display: "contents" }}>
-              <dt className="mono">{h.rank}.</dt>
+              <dt>{h.rank === 1 ? "Most likely" : `Ranked ${h.rank}`}</dt>
               <dd>
                 {h.hypothesis}
                 <div className="sub">
                   confidence <F f={h.confidence} />
-                  {h.service && ` · service ${h.service}`}
-                  {h.faultMode && ` · fault ${h.faultMode}`}
+                  {h.service && `, service ${h.service}`}
+                  {h.faultMode && `, fault ${h.faultMode}`}
                 </div>
                 <div className="sub">
                   {h.rank === 1 ? "Why: " : "Why lower: "}
@@ -279,8 +288,8 @@ function ReflectionView({ r }: { r: Reflection }) {
 
 function HypothesesCard({ f }: { f: Field<Reflection[]> }) {
   return (
-    <div className="sx-action" style={{ marginBottom: 10 }}>
-      <div className="at">Hypotheses</div>
+    <div className="sx-action">
+      <div className="at">What it thought was wrong</div>
       {isMissing(f) ? (
         <MissingBody why={f.missing} />
       ) : (
@@ -299,8 +308,8 @@ function HypothesesCard({ f }: { f: Field<Reflection[]> }) {
 
 function LearningCard({ f }: { f: Field<LearningRow[]> }) {
   return (
-    <div className="sx-action" style={{ marginBottom: 10 }}>
-      <div className="at">What it learned</div>
+    <div className="sx-action">
+      
       {isMissing(f) ? (
         <MissingBody why={f.missing} />
       ) : (
@@ -362,8 +371,8 @@ function TranscriptView({ d }: { d: EvidenceDetail }) {
         <div key={i} style={{ marginTop: 8 }}>
           <span className="sub mono">
             {i + 1}. {m.type}
-            {m.tool_name && ` · ${m.tool_name}`}
-            {m.tool_status && ` · ${m.tool_status}`}
+            {m.tool_name && ` ${m.tool_name}`}
+            {m.tool_status && ` (${m.tool_status})`}
           </span>
           {(m.content.text || m.tool_calls.length === 0) && <Bounded t={m.content} />}
           {m.tool_calls.map((c, j) => (
@@ -384,7 +393,7 @@ function TranscriptView({ d }: { d: EvidenceDetail }) {
             <li key={i} className="warnc">
               {Object.entries(f)
                 .map(([k, v]) => `${k}: ${v}`)
-                .join(" · ")}
+                .join(", ")}
             </li>
           ))}
         </ul>
@@ -419,9 +428,12 @@ function EvidenceItem({ incidentId, row }: { incidentId: string; row: EvidenceRo
       }}
     >
       <summary className="sx-tracesum">
-        {row.agent} · {row.size} · {row.stored} · <span title={row.sha}>sha256 {row.sha.slice(0, 12)}…</span>
-        {row.notes.length > 0 && <span className="warnc"> · {row.notes.join(" · ")}</span>}
+        {row.agent}
+        {row.notes.length > 0 && <span className="warnc"> ({row.notes.join(", ")})</span>}
       </summary>
+      <div className="sub">
+        {row.size}, stored {row.stored}, <span title={row.sha}>sha256 <span className="mono">{row.sha.slice(0, 12)}</span></span>
+      </div>
       {busy && <div className="na">Loading the transcript.</div>}
       {error && <div className="warnc">{error}</div>}
       {detail && <TranscriptView d={detail} />}
@@ -431,13 +443,13 @@ function EvidenceItem({ incidentId, row }: { incidentId: string; row: EvidenceRo
 
 function SpecialistEvidenceCard({ incidentId, ev }: { incidentId: string; ev: SpecialistEvidence }) {
   return (
-    <div className="sx-action" style={{ marginBottom: 10 }}>
-      <div className="at">Specialist evidence</div>
+    <div className="sx-action">
+      
       {isMissing(ev.rows) ? (
         <MissingBody why={ev.rows.missing} />
       ) : (
         <>
-          <div className="sub">What each specialist asked its tools and what came back. Open one to read it.</div>
+          <div className="sub">What each specialist asked its tools and what came back. Open one to read the whole exchange.</div>
           {ev.rows.value.map((row) => (
             <EvidenceItem key={row.id} incidentId={incidentId} row={row} />
           ))}
@@ -466,6 +478,7 @@ export function WhyPanel({
   events,
   artifacts,
   artifactsError,
+  children,
 }: {
   clusterId: string
   incidentId: string
@@ -480,6 +493,8 @@ export function WhyPanel({
   events: readonly TimelineEventLite[]
   artifacts: EvidenceArtifact[] | null
   artifactsError: string | null
+  /** The investigation, shown between the evidence and the run record. */
+  children?: ReactNode
 }) {
   const report = isMissing(source) ? null : source.value.report
   const plan = planWhy(report)
@@ -494,23 +509,22 @@ export function WhyPanel({
   const specialists = specialistEvidenceWhy(artifacts, artifactsError, events, graphMetadata)
 
   return (
-    <section className="sx-why" aria-label="Why this happened">
-      <div className="sx-phase" style={{ marginTop: 14 }}>
-        <span className="lbl">Why this happened</span>
-        <span className="tag">{isMissing(source) ? "no act report" : `from ${source.value.source}`}</span>
-        <span className="rule" />
+    <div className="sx-why">
+      <div id="why" className="sx-secttl">
+        <h2>Why it chose this</h2>
+        <span className="meta">{isMissing(source) ? "No plan was recorded" : `From ${source.value.source}`}</span>
       </div>
-
-      <SpecialistEvidenceCard incidentId={incidentId} ev={specialists} />
       <HypothesesCard f={hypothesesWhy(events)} />
 
       {isMissing(source) ? (
-        <div className="sx-action na" style={{ marginBottom: 10 }}>
+        <div className="sx-action na">
           {source.missing}
         </div>
       ) : (
         <>
-          <dl className="sx-why-grid" style={{ marginBottom: 10 }}>
+          <div className="sx-action">
+          <div className="at">What it was allowed to do</div>
+          <dl className="sx-why-grid">
             <dt>Plan decision</dt>
             <dd>
               <F f={plan.aggregate} />
@@ -528,8 +542,9 @@ export function WhyPanel({
               <SeverityReadings f={severityEvidenceWhy(report)} />
             </dd>
           </dl>
+          </div>
           {plan.noActions && (
-            <div className="sx-action na" style={{ marginBottom: 10 }}>
+            <div className="sx-action na">
               {plan.noActions}
             </div>
           )}
@@ -541,17 +556,17 @@ export function WhyPanel({
 
       <ApprovalCard approval={approval} />
 
-      <div className="sx-action" style={{ marginBottom: 10 }}>
+      <div className="sx-action">
         <div className="at">
           {isMissing(probe) ? (
-            <span className="sx-badge neutral">no probe</span>
+            <span className="sx-badge neutral">not run</span>
           ) : (
             <span className={`sx-badge ${PROBE_TONE[probe.value.status] ?? "warn"}`}>
               {probe.value.status.toLowerCase()}
             </span>
           )}
-          Recovery probe
-          {!isMissing(probe) && <span style={{ color: "var(--ink3)" }}> · {probe.value.signal}</span>}
+          Recovery check
+          {!isMissing(probe) && <span style={{ color: "var(--ink3)" }}>{probe.value.signal}</span>}
         </div>
         {isMissing(probe) ? (
           <div className="sx-why-grid">
@@ -567,7 +582,7 @@ export function WhyPanel({
               <dt>After</dt>
               <dd className="mono">
                 <F f={probe.value.after} />
-                {probe.value.improvement && ` · ${probe.value.improvement} improvement`}
+                {probe.value.improvement && `, ${probe.value.improvement} better`}
               </dd>
               <dt>Threshold</dt>
               <dd className="mono">
@@ -582,7 +597,7 @@ export function WhyPanel({
             </dl>
             {probe.value.promql && (
               <details>
-                <summary className="sx-tracesum">query</summary>
+                <summary className="sx-tracesum">Show the query</summary>
                 <pre className="sx-logbox">{probe.value.promql}</pre>
               </details>
             )}
@@ -590,10 +605,18 @@ export function WhyPanel({
         )}
       </div>
 
-      <LearningCard f={learningWhy(source)} />
+      <div id="evidence" className="sx-secttl"><h2>Evidence it read</h2></div>
+      <SpecialistEvidenceCard incidentId={incidentId} ev={specialists} />
 
-      <div className="sx-action sx-why-strip">
-        <div className="at">Run</div>
+      {children}
+
+      <details id="learned" className="sx-fold">
+        <summary>What it learned</summary>
+        <LearningCard f={learningWhy(source)} />
+      </details>
+
+      <details id="run" className="sx-fold" style={{ marginTop: 0 }}>
+        <summary>Run record <span className="meta">models, cost and trace</span></summary>
         <dl className="sx-why-grid">
           <dt>Manifest</dt>
           <dd>
@@ -602,11 +625,11 @@ export function WhyPanel({
               show={(m) => (
                 <>
                   <span className="mono">{m.sha.slice(0, 16)}</span>{" "}
-                  <Link href={`/clusters/${clusterId}/jobs?job=${m.jobId}`}>compare in Jobs →</Link>
+                  <Link href={`/clusters/${clusterId}/jobs?job=${m.jobId}`}>Compare this run with another</Link>
                   {m.runs > 1 && <span className="sub"> latest of this incident&apos;s {m.runs} jobs</span>}
                   <div className={m.comparable ? "sub" : "warnc"}>
                     {m.comparable ? "comparable with other runs" : "not comparable"}
-                    {m.nonComparableReasons.length > 0 && `: ${m.nonComparableReasons.join(" · ")}`}
+                    {m.nonComparableReasons.length > 0 && `: ${m.nonComparableReasons.join(", ")}`}
                   </div>
                   {m.codeSha && (
                     <div className="sub mono">
@@ -701,7 +724,7 @@ export function WhyPanel({
             />
           </dd>
         </dl>
-      </div>
-    </section>
+      </details>
+    </div>
   )
 }

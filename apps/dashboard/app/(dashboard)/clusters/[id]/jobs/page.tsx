@@ -7,7 +7,7 @@ import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
-import { cap, elapsed, timeAgo } from "@/lib/console"
+import { cap, fmtDateTimeUTC, fmtSpan, runSubject, timeAgo } from "@/lib/console"
 
 interface RunManifest {
   id: string
@@ -92,28 +92,35 @@ function DiffTable({ title, rows }: { title: string; rows: Difference[] }) {
   if (rows.length === 0) return null
   return (
     <>
-      <SectionTitle title={title} meta={`${rows.length} differing ${rows.length === 1 ? "field" : "fields"}`} />
-      <table className="sx-tbl">
-        <thead>
-          <tr>
-            <th className="l">Path</th>
-            <th className="l">Left</th>
-            <th className="l">Right</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((d) => (
-            <tr key={d.path}>
-              <td className="l" style={{ fontFamily: "var(--font-mono), monospace" }}>{d.path}</td>
-              <td className="l" style={{ color: "var(--ink2)" }}>{scalar(d.left)}</td>
-              <td className="l">{scalar(d.right)}</td>
+      <h4 style={{ margin: "18px 0 0", fontSize: 14.5, fontWeight: 650 }}>{title}</h4>
+      <div className="sx-tblwrap">
+        <table className="sx-tbl">
+          <thead>
+            <tr>
+              <th className="l">Field</th>
+              <th className="l">This run</th>
+              <th className="l">The other run</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((d) => (
+              <tr key={d.path}>
+                <td className="l sx-mono">{d.path}</td>
+                <td className="l" style={{ overflowWrap: "anywhere" }}>{scalar(d.left)}</td>
+                <td className="l" style={{ overflowWrap: "anywhere" }}>{scalar(d.right)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   )
 }
+
+const differ = (n: number, what: string) => (n === 1 ? `1 ${what} differs` : `${n} ${what}s differ`)
+
+const took = (j: Job): string | null =>
+  j.started_at && j.completed_at ? fmtSpan(new Date(j.completed_at).getTime() - new Date(j.started_at).getTime()) : null
 
 export default function JobsPage() {
   const { id } = useParams<{ id: string }>()
@@ -184,7 +191,7 @@ export default function JobsPage() {
   const others = jobs.filter((j) => j.run_manifest && j.id !== selected)
   const linkedMissing = !loading && !err && linked !== null && !jobs.some((j) => j.id === linked)
 
-  // The detail sits under the whole table; a deep link scrolls to it once.
+  // A deep link opens its run and scrolls to it once.
   const linkedFound = linked !== null && job?.id === linked
   const scrolled = useRef(false)
   useEffect(() => {
@@ -209,7 +216,7 @@ export default function JobsPage() {
     } catch (e) {
       // A 409 usually means the worker finished it first; the refresh below
       // shows what actually happened either way.
-      setActionErr(detail(e, "Could not request cancellation."))
+      setActionErr(detail(e, "The run could not be asked to stop."))
     } finally {
       setCancelling(null)
       load()
@@ -224,269 +231,162 @@ export default function JobsPage() {
       const { data } = await api.get<Comparison>(`/clusters/${id}/jobs/${job.id}/manifest/compare/${against}`)
       setComparison(data)
     } catch (e) {
-      setActionErr(detail(e, "Could not compare these two runs."))
+      setActionErr(detail(e, "These two runs could not be compared."))
       setComparison(null)
     } finally {
       setComparing(false)
     }
   }
 
+  const detailOf = (job: Job) => (
+    <div ref={detailRef} style={{ gridColumn: "1 / -1", scrollMarginTop: 110, marginTop: 12, paddingTop: 6, borderTop: "1px solid var(--rule)" }} id={`run-${job.id}`}>
+      {job.last_error && (
+        <div className="sx-note crit">
+          <b>Last error.</b> {job.last_error}
+        </div>
+      )}
+      <div style={{ maxWidth: 640 }}>
+        <div className="sx-kv"><span className="k">Queued</span><span className="v">{fmtDateTimeUTC(job.created_at)} UTC</span></div>
+        {job.started_at && <div className="sx-kv"><span className="k">Started</span><span className="v">{fmtDateTimeUTC(job.started_at)} UTC</span></div>}
+        {job.completed_at && <div className="sx-kv"><span className="k">Finished</span><span className="v">{fmtDateTimeUTC(job.completed_at)} UTC</span></div>}
+        <div className="sx-kv"><span className="k">Attempts used</span><span className="v">{job.attempt_count ?? 0} of {job.max_attempts ?? 1}</span></div>
+      </div>
+
+      {job.run_manifest ? (
+        <>
+          <p className="sx-help" style={{ marginTop: 14 }}>
+            {job.run_manifest.comparable
+              ? "The run recorded its model, prompts, tools and settings, so it can be compared with another run."
+              : `This run cannot be fairly compared with another${job.run_manifest.non_comparable_reasons.length ? `: ${job.run_manifest.non_comparable_reasons.join("; ")}` : ""}.`}
+          </p>
+          {others.length > 0 && (
+            <div className="sx-row" style={{ marginTop: 10, maxWidth: 640, flexWrap: "nowrap" }}>
+              <select className="sx-input" value={against} onChange={(e) => setAgainst(e.target.value)} aria-label="Run to compare with">
+                <option value="">Choose a run to compare with</option>
+                {others.map((o) => (
+                  <option key={o.id} value={o.id}>{runSubject(o).name}, {fmtDateTimeUTC(o.created_at)} UTC</option>
+                ))}
+              </select>
+              <button className="sx-btn" onClick={compare} disabled={!against || comparing}>
+                {comparing ? "Comparing" : "Compare"}
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="sx-note">This run left no record of its settings, so it cannot be compared with another run.</div>
+      )}
+
+      {actionErr && <ErrorNote>{actionErr}</ErrorNote>}
+
+      {comparison && (
+        <div style={{ marginTop: 20 }}>
+          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 650 }}>
+            {comparison.configuration_equal && comparison.input_differences.length === 0
+              ? "Both runs had the same settings and the same input"
+              : `${comparison.configuration_equal ? "Same settings" : differ(comparison.configuration_differences.length, "setting")}, ${
+                  comparison.input_differences.length === 0 ? "same input" : differ(comparison.input_differences.length, "input")
+                }`}
+          </h3>
+          {!comparison.comparable && (
+            <div className="sx-note warn">
+              These runs were not made under the same conditions
+              {comparison.non_comparable_reasons.length > 0 ? ` (${comparison.non_comparable_reasons.join("; ")})` : ""}. The
+              differences below are exact, but they do not explain a different outcome on their own.
+            </div>
+          )}
+          <DiffTable title="Settings that differ" rows={comparison.configuration_differences} />
+          <DiffTable title="Inputs that differ" rows={comparison.input_differences} />
+        </div>
+      )}
+
+      {ACTIVE.has(job.status) && (
+        <div className="sx-btnrow" style={{ alignItems: "center" }}>
+          <button className="sx-btn danger" onClick={() => cancel(job.id)} disabled={cancelling === job.id || !!job.cancel_requested_at}>
+            {job.cancel_requested_at ? "Stop requested" : cancelling === job.id ? "Asking it to stop" : "Stop this run"}
+          </button>
+          <span className="sx-help" style={{ margin: 0 }}>
+            {job.cancel_requested_at
+              ? `Asked ${timeAgo(job.cancel_requested_at)}. It stops at its next checkpoint, not mid-step.`
+              : "It stops at its next checkpoint, not mid-step."}
+          </span>
+        </div>
+      )}
+
+      <details className="sx-raw" style={{ marginTop: 14 }}>
+        <summary>Technical details</summary>
+        <div style={{ maxWidth: 640 }}>
+          <div className="sx-kv"><span className="k">Run ID</span><span className="v sx-mono">{job.id}</span></div>
+          {job.lease_owner && <div className="sx-kv"><span className="k">Held by worker</span><span className="v sx-mono">{job.lease_owner}</span></div>}
+          {job.lease_expires_at && <div className="sx-kv"><span className="k">Hold ends</span><span className="v">{fmtDateTimeUTC(job.lease_expires_at)} UTC</span></div>}
+          {job.idempotency_key && <div className="sx-kv"><span className="k">Duplicate-check key</span><span className="v sx-mono">{job.idempotency_key}</span></div>}
+          {job.run_manifest && (
+            <>
+              <div className="sx-kv"><span className="k">Manifest hash</span><span className="v sx-mono">{job.run_manifest.manifest_sha256.slice(0, 16)}</span></div>
+              <div className="sx-kv"><span className="k">Manifest version</span><span className="v">{job.run_manifest.schema_version}</span></div>
+              {job.run_manifest.root_trace_id && <div className="sx-kv"><span className="k">Trace ID</span><span className="v sx-mono">{job.run_manifest.root_trace_id}</span></div>}
+            </>
+          )}
+        </div>
+        {job.logs && <div className="sx-logbox">{job.logs}</div>}
+      </details>
+    </div>
+  )
+
   return (
-    <ConsolePage title="Jobs" live={connected} updated={freshness}>
+    <ConsolePage title="Agent runs" live={connected} updated={freshness}>
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load jobs — the API may be unreachable.</ErrorNote>
+        <ErrorNote>Agent runs could not be loaded. The API may be unreachable; reload the page to try again.</ErrorNote>
       ) : jobs.length === 0 ? (
-        <Empty>
-          No durable jobs for this cluster yet. Jobs are created by the alert pipeline when an
-          incident is raised, not from the console.
-        </Empty>
+        <Empty>There are no agent runs yet. One starts each time an alert opens an incident.</Empty>
       ) : (
         <>
+          <p className="sx-lede">
+            Each alert starts one run of the agent. Open a run to see how it finished, or compare its settings with another.
+          </p>
           <SectionTitle
-            title="Durable jobs"
-            meta={[
-              `${jobs.length} recorded`,
-              queued ? `${queued} queued` : "",
-              running ? `${running} running` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            title={`${jobs.length} run${jobs.length === 1 ? "" : "s"}`}
+            meta={running || queued ? [running ? `${running} running` : "", queued ? `${queued} queued` : ""].filter(Boolean).join(", ") : undefined}
           />
-          <table className="sx-tbl">
-            <thead>
-              <tr>
-                <th className="l">Job</th>
-                <th className="l">Status</th>
-                <th className="l">Incident</th>
-                <th>Attempts</th>
-                <th>Started</th>
-                <th>Duration</th>
-                <th className="l">Manifest</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((j) => (
-                <tr key={j.id} className="click" onClick={() => select(j.id)}>
-                  <td className="l">
-                    <div className="sx-svcn">
-                      {words(j.job_type)}
-                      <small>{short(j.id)}</small>
-                    </div>
-                  </td>
-                  <td className="l">
-                    <span className={`sx-badge ${STATUS_TONE[j.status] ?? "neutral"}`}>{words(j.status)}</span>
-                    {j.cancel_requested_at && ACTIVE.has(j.status) && (
-                      <span className="sx-badge warn" style={{ marginLeft: 6 }}>
-                        cancelling
-                      </span>
-                    )}
-                  </td>
-                  <td className="l">
-                    {j.incident_id ? (
-                      <Link
-                        href={`/clusters/${id}/incidents/${j.incident_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        style={{ color: "var(--ink)" }}
-                      >
-                        {short(j.incident_id)}
-                      </Link>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td className={(j.attempt_count ?? 0) > 1 ? "warnc" : ""}>
-                    {j.attempt_count ?? 0}/{j.max_attempts ?? 1}
-                  </td>
-                  <td style={{ color: "var(--ink2)" }}>{timeAgo(j.started_at ?? j.created_at)}</td>
-                  <td>{j.started_at ? elapsed(j.started_at, j.completed_at) : "—"}</td>
-                  <td className="l" style={{ color: "var(--ink3)" }}>
-                    {j.run_manifest ? j.run_manifest.manifest_sha256.slice(0, 8) : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
           {linkedMissing && (
             <ErrorNote>
-              The linked job {short(linked as string)} is not in this cluster&apos;s job list.
+              The linked run {short(linked as string)} is not in this cluster&apos;s job list.
             </ErrorNote>
           )}
-
-          {job && (
-            <div className="sx-remedy" ref={detailRef}>
-              <div className="h">
-                ◆ {words(job.job_type)} · {short(job.id)}
-              </div>
-              <div className="sx-kv">
-                <span className="k">Status</span>
-                <span className="v">{cap(words(job.status))}</span>
-              </div>
-              <div className="sx-kv">
-                <span className="k">Created</span>
-                <span className="v">{timeAgo(job.created_at)}</span>
-              </div>
-              {job.completed_at && (
-                <div className="sx-kv">
-                  <span className="k">Completed</span>
-                  <span className="v">{timeAgo(job.completed_at)}</span>
-                </div>
-              )}
-              {job.lease_owner && (
-                <div className="sx-kv">
-                  <span className="k">Lease</span>
-                  <span className="v">
-                    {job.lease_owner} · expires {timeAgo(job.lease_expires_at)}
-                  </span>
-                </div>
-              )}
-              {job.idempotency_key && (
-                <div className="sx-kv">
-                  <span className="k">Idempotency key</span>
-                  <span className="v">{job.idempotency_key}</span>
-                </div>
-              )}
-              {job.run_manifest ? (
-                <>
-                  <div className="sx-kv">
-                    <span className="k">Manifest</span>
-                    <span className="v">{job.run_manifest.manifest_sha256.slice(0, 16)}</span>
-                  </div>
-                  <div className="sx-kv">
-                    <span className="k">Schema</span>
-                    <span className="v">v{job.run_manifest.schema_version}</span>
-                  </div>
-                  {job.run_manifest.root_trace_id && (
-                    <div className="sx-kv">
-                      <span className="k">Root trace</span>
-                      <span className="v">{job.run_manifest.root_trace_id}</span>
+          <div className="sx-list">
+            {jobs.map((j) => {
+              const { name, service } = runSubject(j)
+              const open = j.id === selected
+              const length = took(j)
+              return (
+                <div key={j.id} className="sx-rec">
+                  <div style={{ minWidth: 0 }}>
+                    <b>{name}</b>
+                    <div className="m">
+                      {service ? `On ${service}. ` : ""}
+                      {length ? `Ran for ${length}` : j.started_at ? `Started ${timeAgo(j.started_at)}` : "Not started yet"}
+                      {(j.attempt_count ?? 0) > 1 ? `, on attempt ${j.attempt_count} of ${j.max_attempts ?? 1}` : ""}
                     </div>
-                  )}
-                  <div className="sx-kv">
-                    <span className="k">Comparable</span>
-                    <span className="v">
-                      <span className={`sx-badge ${job.run_manifest.comparable ? "ok" : "warn"}`}>
-                        {job.run_manifest.comparable ? "yes" : "no"}
-                      </span>
-                    </span>
-                  </div>
-                  {job.run_manifest.non_comparable_reasons.length > 0 && (
-                    <div className="sx-dry" style={{ textAlign: "left" }}>
-                      {job.run_manifest.non_comparable_reasons.join(" · ")}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="sx-dry" style={{ textAlign: "left" }}>
-                  No run manifest — this job left no reproducibility record, so it can’t be
-                  compared against another run.
-                </div>
-              )}
-              {job.last_error && (
-                <div className="sx-action" style={{ marginTop: 12 }}>
-                  <div className="at">
-                    <span className="sx-badge crit">last error</span>
-                  </div>
-                  <div className="ad">{job.last_error}</div>
-                </div>
-              )}
-              {job.logs && <div className="sx-logbox">{job.logs}</div>}
-              {(ACTIVE.has(job.status) || (job.run_manifest && others.length > 0)) && (
-                <div className="sx-btnrow" style={{ alignItems: "center" }}>
-                  {ACTIVE.has(job.status) && (
-                    <button
-                      className="sx-btn"
-                      onClick={() => cancel(job.id)}
-                      disabled={cancelling === job.id || !!job.cancel_requested_at}
-                    >
-                      {job.cancel_requested_at
-                        ? "Cancellation requested"
-                        : cancelling === job.id
-                          ? "Requesting…"
-                          : "Cancel job"}
-                    </button>
-                  )}
-                  {job.run_manifest && others.length > 0 && (
-                    <>
-                      <select
-                        className="sx-input"
-                        value={against}
-                        onChange={(e) => setAgainst(e.target.value)}
-                        aria-label="Run to compare against"
-                      >
-                        <option value="">Compare against…</option>
-                        {others.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {short(o.id)} · {words(o.job_type)} · {timeAgo(o.created_at)}
-                          </option>
-                        ))}
-                      </select>
-                      <button className="sx-btn" onClick={compare} disabled={!against || comparing}>
-                        {comparing ? "Comparing…" : "Compare runs"}
+                    <div className="acts">
+                      <button className="sx-link" aria-expanded={open} aria-controls={`run-${j.id}`} onClick={() => select(j.id)}>
+                        {open ? "Hide the run" : "Open the run"}
                       </button>
-                    </>
-                  )}
+                      {j.incident_id && <Link className="sx-link" href={`/clusters/${id}/incidents/${j.incident_id}`}>See the incident</Link>}
+                    </div>
+                  </div>
+                  <div className="when">
+                    <span className={`sx-badge ${STATUS_TONE[j.status] ?? "neutral"}`}>
+                      {j.cancel_requested_at && ACTIVE.has(j.status) ? "Stopping" : cap(words(j.status))}
+                    </span>
+                    <span>{fmtDateTimeUTC(j.started_at ?? j.created_at)} UTC</span>
+                  </div>
+                  {open && detailOf(j)}
                 </div>
-              )}
-              {job.cancel_requested_at && (
-                <div className="sx-dry" style={{ textAlign: "left" }}>
-                  Cancellation requested {timeAgo(job.cancel_requested_at)}. The worker stops at its
-                  next checkpoint — it is not killed mid-step.
-                </div>
-              )}
-              {actionErr && (
-                <div className="sx-dry" style={{ textAlign: "left", color: "var(--crit)" }}>
-                  {actionErr}
-                </div>
-              )}
-            </div>
-          )}
-
-          {comparison && (
-            <div style={{ marginTop: 26 }}>
-              <SectionTitle
-                title="Run comparison"
-                meta={`${short(comparison.left_job_id)} vs ${short(comparison.right_job_id)}`}
-              />
-              <div className="sx-kv">
-                <span className="k">Configuration</span>
-                <span className="v">
-                  <span className={`sx-badge ${comparison.configuration_equal ? "ok" : "warn"}`}>
-                    {comparison.configuration_equal
-                      ? "identical"
-                      : `${comparison.configuration_differences.length} differing`}
-                  </span>
-                </span>
-              </div>
-              <div className="sx-kv">
-                <span className="k">Inputs</span>
-                <span className="v">
-                  <span className={`sx-badge ${comparison.input_differences.length === 0 ? "ok" : "sel"}`}>
-                    {comparison.input_differences.length === 0
-                      ? "identical"
-                      : `${comparison.input_differences.length} differing`}
-                  </span>
-                </span>
-              </div>
-              {!comparison.comparable && (
-                <div className="sx-dry" style={{ textAlign: "left" }}>
-                  Not comparable
-                  {comparison.non_comparable_reasons.length > 0
-                    ? `: ${comparison.non_comparable_reasons.join(" · ")}`
-                    : ""}
-                  . The differences below are still exact, but these two runs were not produced
-                  under equivalent conditions, so a difference in outcome proves nothing on its own.
-                </div>
-              )}
-              {comparison.configuration_equal && comparison.input_differences.length === 0 && (
-                <Empty>These two runs are identical in configuration and input.</Empty>
-              )}
-              <DiffTable title="Configuration drift" rows={comparison.configuration_differences} />
-              <DiffTable title="Input drift" rows={comparison.input_differences} />
-            </div>
-          )}
+              )
+            })}
+          </div>
         </>
       )}
     </ConsolePage>

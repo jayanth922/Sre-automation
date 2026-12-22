@@ -199,7 +199,7 @@ def test_the_dashboard_calls_both_invitation_endpoints():
     assert 'fetch("/api/v1/invitations/accept"' in accept_page
     # The raw token is returned exactly once, so the page has to hand it over
     # rather than assume it can be fetched again.
-    assert "Shown once" in team_page
+    assert "It is shown only once" in team_page
 
 
 def test_pending_invitations_can_be_listed_and_revoked():

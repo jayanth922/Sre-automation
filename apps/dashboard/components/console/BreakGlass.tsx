@@ -1,6 +1,7 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react"
+import { ErrorNote } from "@/components/console/ui"
 import { api, useAuth } from "@/lib/auth-context"
 
 /**
@@ -80,22 +81,9 @@ export function BreakGlassBanner() {
   const { locked } = useClusterLock()
   if (locked !== true) return null
   return (
-    <div
-      role="alert"
-      style={{
-        marginBottom: 14,
-        padding: "10px 14px",
-        borderRadius: 2,
-        border: "1px solid var(--crit)",
-        background: "var(--crit-t)",
-        color: "var(--crit)",
-        fontSize: 12,
-        lineHeight: 1.6,
-      }}
-    >
-      <b>Emergency lock engaged.</b> Every automated remediation on this cluster is being
-      rejected. Investigations still run and still report — nothing will be applied until an
-      admin releases the lock from Settings → Safety.
+    <div role="alert" className="sx-note crit" style={{ margin: "20px var(--gut) 0", maxWidth: "none" }}>
+      <b>The emergency lock is on.</b> The agent still investigates and reports, but every fix on this cluster is
+      refused until an admin turns the lock off in Settings, on the Safety tab.
     </div>
   )
 }
@@ -120,7 +108,7 @@ export function BreakGlassControl({ clusterId }: { clusterId: string }) {
       const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
       // The lock is unchanged on any failure — the backend 500s rather than
       // half-applying — and saying so is the whole point of the message.
-      setErr(detail ?? "Could not reach the lock. It is unchanged.")
+      setErr(detail ?? "The lock could not be reached. It is unchanged.")
     } finally {
       setBusy(false)
     }
@@ -129,99 +117,51 @@ export function BreakGlassControl({ clusterId }: { clusterId: string }) {
   const engaged = locked === true
 
   return (
-    <div style={{ maxWidth: 620 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-        <span className={`sx-badge ${engaged ? "crit" : locked === false ? "ok" : "warn"}`}>
-          {engaged ? "ENGAGED" : locked === false ? "RELEASED" : "UNKNOWN"}
+    <section>
+      <div className="sx-secttl">
+        <h2>Emergency lock</h2>
+        <span className={`sx-badge ${engaged ? "crit" : locked === false ? "neutral" : "warn"}`}>
+          {engaged ? "On" : locked === false ? "Off" : "Unknown"}
         </span>
-        <b style={{ fontSize: 13 }}>Emergency lock · break glass</b>
       </div>
-
-      <p style={{ fontSize: 12, color: "var(--ink2)", lineHeight: 1.7, margin: "0 0 12px" }}>
-        While the lock is engaged the mutation gateway refuses every action the agent proposes
-        for this cluster, whatever its severity and whoever approved it. Investigation,
-        diagnosis and reporting are unaffected — the agent keeps working and keeps telling you
-        what it would do. Use it when you would rather the platform did nothing at all than the
-        wrong thing. Toggling it takes effect at once and is written to the audit trail.
+      <p className="sx-lede">
+        While the lock is on, every fix the agent proposes for this cluster is refused, whatever its severity and
+        whoever approved it. The agent keeps investigating and reporting. It takes effect at once and is recorded in the
+        audit trail.
       </p>
 
       {!stateAvailable && (
-        <div
-          className="sx-empty"
-          style={{
-            textAlign: "left",
-            padding: 12,
-            marginTop: 0,
-            marginBottom: 12,
-            borderColor: "var(--warn)",
-            color: "var(--warn)",
-            fontSize: 12,
-          }}
-        >
-          The lock state store is unreachable, so the console cannot say whether the lock is set.
-          Mutations are being rejected regardless: the gateway refuses to act on a lock it cannot
-          read.
+        <div className="sx-note warn">
+          The console cannot reach the store that holds the lock, so it cannot say whether the lock is on. Fixes are
+          refused either way, because the agent may not act on a lock nobody can read.
         </div>
       )}
-
-      {err && (
-        <div
-          className="sx-empty"
-          style={{
-            textAlign: "left",
-            padding: 12,
-            marginTop: 0,
-            marginBottom: 12,
-            borderColor: "var(--crit-t)",
-            color: "var(--crit)",
-            fontSize: 12,
-          }}
-        >
-          {err}
-        </div>
-      )}
+      {err && <ErrorNote>{err}</ErrorNote>}
 
       {confirming ? (
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: 12, color: "var(--ink2)" }}>
-            {engaged
-              ? "Release the lock? The agent will be able to apply approved remediations again."
-              : "Engage the lock? Every remediation on this cluster stops until it is released."}
-          </span>
-          <button
-            className="sx-btn primary"
-            style={{ flex: "none", padding: "6px 14px" }}
-            onClick={() => apply(!engaged)}
-            disabled={busy}
-          >
-            {busy ? "Working…" : engaged ? "Release" : "Engage"}
-          </button>
-          <button
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 14px" }}
-            onClick={() => setConfirming(false)}
-            disabled={busy}
-          >
-            Cancel
-          </button>
+        <div className="sx-note crit">
+          {engaged
+            ? "Turn the lock off? The agent can apply approved fixes again."
+            : "Turn the lock on? Every fix on this cluster stops until an admin turns it off."}
+          <div className="sx-btnrow">
+            <button className={`sx-btn ${engaged ? "primary" : "danger"}`} onClick={() => apply(!engaged)} disabled={busy}>
+              {busy ? "Working" : engaged ? "Turn the lock off" : "Turn the lock on"}
+            </button>
+            <button className="sx-btn" onClick={() => setConfirming(false)} disabled={busy}>Cancel</button>
+          </div>
         </div>
       ) : (
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div className="sx-btnrow" style={{ alignItems: "center" }}>
           <button
-            className="sx-btn"
-            style={{ flex: "none", padding: "6px 14px" }}
+            className={`sx-btn ${engaged ? "" : "danger"}`}
             onClick={() => setConfirming(true)}
             disabled={!isAdmin || locked === null}
           >
-            {engaged ? "Release emergency lock" : "Engage emergency lock"}
+            {engaged ? "Turn the lock off" : "Turn the lock on"}
           </button>
-          {!isAdmin && (
-            <span style={{ fontSize: 11, color: "var(--ink3)" }}>
-              Only admins can pull the break glass.
-            </span>
-          )}
+          {!isAdmin && <span className="sx-help" style={{ margin: 0 }}>Only admins can use the lock.</span>}
         </div>
       )}
-    </div>
+    </section>
   )
 }

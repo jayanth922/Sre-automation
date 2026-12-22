@@ -95,15 +95,15 @@ export default function SlosPage() {
     const target = parseFloat(form.target)
     const windowDays = parseInt(form.window_days, 10)
     if (!form.name.trim() || !form.sli_metric.trim()) {
-      setCreateError("Name and SLI metric are required.")
+      setCreateError("Give it a name and a query.")
       return
     }
     if (!Number.isFinite(target) || target <= 0 || target > 100) {
-      setCreateError("Target must be a percentage between 0 and 100.")
+      setCreateError("The target must be a percentage above 0 and up to 100.")
       return
     }
     if (!Number.isFinite(windowDays) || windowDays <= 0) {
-      setCreateError("Window (days) must be a positive number.")
+      setCreateError("The window must be a whole number of days, 1 or more.")
       return
     }
     setCreating(true)
@@ -123,7 +123,7 @@ export default function SlosPage() {
       await load()
     } catch (e) {
       const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      setCreateError(detail || (editingId ? "Could not save changes." : "Could not create SLO."))
+      setCreateError(detail || (editingId ? "The changes could not be saved." : "The SLO could not be added."))
     } finally {
       setCreating(false)
     }
@@ -149,218 +149,139 @@ export default function SlosPage() {
     }
   }
 
-  const newSloButton = (
-    <button
-      type="button"
-      className="sx-btn"
-      style={{ flex: "none", padding: "5px 10px", fontSize: 11.5 }}
-      onClick={() => {
-        if (showForm) {
-          closeForm()
-        } else {
-          setCreateError(null)
-          setShowForm(true)
-        }
-      }}
-    >
-      {showForm ? "Cancel" : "New SLO"}
-    </button>
-  )
+  const openForm = () => {
+    setCreateError(null)
+    setShowForm(true)
+  }
+  const newSloButton = !showForm && <button type="button" className="sx-btn small" onClick={openForm}>Add an SLO</button>
 
   const form_panel = showForm && (
-    <div className="sx-dry" style={{ textAlign: "left", marginBottom: 18 }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 420 }}>
-        <div style={{ fontWeight: 500, fontSize: 12.5 }}>{editingId ? "Edit SLO" : "New SLO"}</div>
+    <div className="sx-card" style={{ marginTop: 16 }}>
+      <div className="sx-form" style={{ maxWidth: 640 }}>
+        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650 }}>{editingId ? "Edit this SLO" : "Add an SLO"}</h2>
         <div>
-          <label className="sx-label" htmlFor="slo-name">Objective name</label>
-          <input
-            id="slo-name"
-            className="sx-input"
-            placeholder="e.g. Checkout availability"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-          />
+          <label className="sx-label" htmlFor="slo-name">Name</label>
+          <input id="slo-name" className="sx-input" placeholder="Checkout availability" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </div>
         <div>
-          <label className="sx-label" htmlFor="slo-metric">SLI query (raw PromQL, resolves to a 0-100 value)</label>
-          <input
+          <label className="sx-label" htmlFor="slo-metric">What to measure, as a PromQL query</label>
+          <textarea
             id="slo-metric"
             className="sx-input sx-mono"
-            style={{ fontSize: 12 }}
-            placeholder='e.g. 100 * (1 - sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])))'
+            rows={3}
+            style={{ resize: "vertical", fontSize: 13 }}
+            placeholder='100 * (1 - sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])))'
             value={form.sli_metric}
             onChange={(e) => setForm({ ...form, sli_metric: e.target.value })}
           />
-          <small style={{ color: "var(--ink3)", fontSize: 10.5 }}>
-            Measured against this cluster&apos;s Prometheus when this page loads, then every 20s while it stays open. The budget is the SLI&apos;s average across the whole window, not its current value. Needs a Prometheus URL saved on the Infrastructure tab — without one, or without data, the budget shows as unmeasured, never as full.
-          </small>
+          <p className="sx-help">
+            It must return a percentage from 0 to 100, where higher is better. The budget uses its average over the whole
+            window. Without a Prometheus URL or without data, the budget shows as unmeasured, never as full.
+          </p>
         </div>
-        <div style={{ display: "flex", gap: 12 }}>
-          <div style={{ flex: 1 }}>
-            <label className="sx-label" htmlFor="slo-target">Target %</label>
-            <input
-              id="slo-target"
-              className="sx-input sx-mono"
-              style={{ fontSize: 12 }}
-              placeholder="99.9"
-              value={form.target}
-              onChange={(e) => setForm({ ...form, target: e.target.value })}
-            />
+        <div className="sx-row" style={{ alignItems: "flex-start", gap: 16 }}>
+          <div style={{ flex: "1 1 140px" }}>
+            <label className="sx-label" htmlFor="slo-target">Target, %</label>
+            <input id="slo-target" className="sx-input" inputMode="decimal" placeholder="99.9" value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} />
           </div>
-          <div style={{ flex: 1 }}>
-            <label className="sx-label" htmlFor="slo-window">Window (days)</label>
-            <input
-              id="slo-window"
-              className="sx-input sx-mono"
-              style={{ fontSize: 12 }}
-              placeholder="30"
-              value={form.window_days}
-              onChange={(e) => setForm({ ...form, window_days: e.target.value })}
-            />
+          <div style={{ flex: "1 1 140px" }}>
+            <label className="sx-label" htmlFor="slo-window">Window, days</label>
+            <input id="slo-window" className="sx-input" inputMode="numeric" placeholder="30" value={form.window_days} onChange={(e) => setForm({ ...form, window_days: e.target.value })} />
           </div>
         </div>
-        {createError && <div style={{ color: "var(--crit)", fontSize: 11 }}>{createError}</div>}
-        <button
-          type="button"
-          className="sx-btn primary"
-          style={{ flex: "none", padding: "7px 18px", alignSelf: "flex-start" }}
-          onClick={saveSlo}
-          disabled={creating}
-        >
-          {creating ? "Saving…" : editingId ? "Save changes" : "Create SLO"}
-        </button>
+        {createError && <div className="sx-help crit" role="alert">{createError}</div>}
+        <div className="sx-row">
+          <button type="button" className="sx-btn primary" onClick={saveSlo} disabled={creating}>
+            {creating ? "Saving" : editingId ? "Save changes" : "Add SLO"}
+          </button>
+          <button type="button" className="sx-btn" onClick={closeForm} disabled={creating}>Cancel</button>
+        </div>
       </div>
     </div>
   )
 
   return (
-    <ConsolePage title="Service level objectives" live={connected} updated={freshness}>
+    <ConsolePage title="SLOs" live={connected} updated={freshness}>
       {loading ? (
         <Spinner />
       ) : err ? (
-        <ErrorNote>Couldn’t load SLOs — the API may be unreachable.</ErrorNote>
-      ) : rows.length === 0 ? (
-        <>
-          <SectionTitle title="Objectives" meta="0 tracked" action={newSloButton} />
-          {form_panel}
-          <Empty>No SLOs defined for this cluster yet.</Empty>
-        </>
+        <ErrorNote>SLOs could not be loaded. The API may be unreachable; this page retries every 20 seconds.</ErrorNote>
       ) : (
         <>
-          <SectionTitle title="Objectives" meta={`${rows.length} tracked`} action={newSloButton} />
-          {form_panel}
-          {deleteError && (
-            <div
-              className="sx-empty"
-              style={{
-                textAlign: "left",
-                padding: 12,
-                marginTop: 0,
-                marginBottom: 12,
-                borderColor: "var(--crit-t)",
-                color: "var(--crit)",
-                fontSize: 12,
-              }}
-            >
-              {deleteError}
-            </div>
-          )}
-          <table className="sx-tbl">
-            <thead>
-              <tr>
-                <th className="l">Objective</th>
-                <th className="l">SLI</th>
-                <th>Target</th>
-                <th>Current</th>
-                <th className="l" style={{ width: 200 }}>
-                  Error budget
-                </th>
-                <th>Status</th>
-                <th style={{ width: 210 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.slo.id}>
-                  <td className="l" style={{ fontWeight: 500 }}>
-                    {r.slo.name}
-                  </td>
-                  <td className="l" style={{ color: "var(--ink2)" }}>
-                    {r.slo.sli_metric}
-                  </td>
-                  <td>{r.slo.target}%</td>
-                  <td className={r.tone === "crit" ? "bad" : r.tone === "warn" ? "warnc" : ""}>{r.current === null ? "—" : `${round(r.current, 2)}%`}</td>
-                  <td className="l">
-                    <div className="sx-track" style={{ height: 6 }}>
-                      <span style={{ width: `${r.remaining ?? 0}%`, background: r.tone === "unknown" ? "var(--ink3)" : `var(--${r.tone})` }} />
+          <p className="sx-lede">
+            An SLO sets how reliable a service must be. The error budget is the failure it can still afford before it
+            misses that target.
+          </p>
+          {rows.length === 0 ? (
+            form_panel || (
+              <Empty>
+                <p style={{ margin: "0 0 14px" }}>No SLO is set for this cluster. You need a name, a PromQL query that returns a percentage, and a target.</p>
+                <button type="button" className="sx-btn primary" onClick={openForm}>Add an SLO</button>
+              </Empty>
+            )
+          ) : (
+            <>
+              <SectionTitle title="Error budgets" meta={`${rows.length} SLO${rows.length === 1 ? "" : "s"}`} action={newSloButton} />
+              {form_panel}
+              {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
+              <div className="sx-list">
+                {rows.map((r) => (
+                  <div key={r.slo.id} className="sx-rec">
+                    <div style={{ minWidth: 0 }}>
+                      <b>{r.slo.name}</b>
+                      <div className="m">
+                        {r.current === null ? "Not measured" : `Averaging ${round(r.current, 2)}%`} against a target of {r.slo.target}% over {r.slo.window_days} days
+                      </div>
+                      <div className="sx-track" style={{ marginTop: 12, maxWidth: 520 }}>
+                        <span style={{ width: `${r.remaining ?? 0}%`, background: r.tone === "unknown" ? "var(--ink3)" : `var(--${r.tone})` }} />
+                      </div>
+                      <div className="m">
+                        {r.remaining === null ? r.note : `${r.remaining}% of the budget is left`}
+                        {r.coverage !== null && r.coverage < 99.5 ? `, from data covering ${Math.round(r.coverage)}% of the window` : ""}
+                        {burnText(r) && `. ${burnText(r)}`}
+                      </div>
+                      <details className="sx-raw" style={{ marginTop: 6 }}>
+                        <summary>Show the query</summary>
+                        <div className="sx-logbox">{r.slo.sli_metric}</div>
+                      </details>
                     </div>
-                    <small className="sx-mono" style={{ fontSize: 10, color: "var(--ink3)", display: "block" }}>
-                      {r.remaining === null ? r.note : `${r.remaining}% remaining`} · {r.slo.window_days}d
-                      {r.coverage !== null && r.coverage < 99.5 ? ` · data for ${Math.round(r.coverage)}% of it` : ""}
-                    </small>
-                    {burnText(r) && (
-                      <small className="sx-mono" style={{ fontSize: 10, color: "var(--ink3)", display: "block" }}>{burnText(r)}</small>
-                    )}
-                  </td>
-                  <td>
-                    <span className={`sx-badge ${r.breaching ? "crit" : r.tone === "unknown" ? "" : r.tone}`}>
-                      {r.breaching ? "Breaching" : r.tone === "unknown" ? "Unknown" : r.tone === "ok" ? "Healthy" : "At risk"}
-                    </span>
-                  </td>
-                  <td>
-                    {confirmDelete === r.slo.id ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, justifyContent: "flex-end" }}>
-                        <span style={{ fontSize: 10.5, color: "var(--ink3)", lineHeight: 1.4, textAlign: "right" }}>
-                          Delete this objective and its recorded budget history? Alerting is unaffected.
-                        </span>
-                        <button
-                          type="button"
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "3px 9px", fontSize: 11, color: "var(--crit)", borderColor: "var(--crit-t)" }}
-                          onClick={() => deleteSlo(r.slo)}
-                          disabled={deletingId === r.slo.id}
-                        >
-                          {deletingId === r.slo.id ? "Deleting…" : "Delete"}
-                        </button>
-                        <button
-                          type="button"
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "3px 9px", fontSize: 11 }}
-                          onClick={() => setConfirmDelete(null)}
-                          disabled={deletingId === r.slo.id}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                        <button
-                          type="button"
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "3px 9px", fontSize: 11 }}
-                          onClick={() => startEdit(r.slo)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="sx-btn"
-                          style={{ flex: "none", padding: "3px 9px", fontSize: 11 }}
-                          aria-label={`Delete ${r.slo.name}`}
-                          onClick={() => {
-                            setDeleteError(null)
-                            setConfirmDelete(r.slo.id)
-                          }}
-                        >
-                          Delete
-                        </button>
+                    <div className="when">
+                      <span className={`sx-badge ${r.breaching ? "crit" : r.tone === "unknown" ? "neutral" : r.tone}`}>
+                        {r.breaching ? "Breaching" : r.tone === "unknown" ? "Unknown" : r.tone === "ok" ? "Healthy" : "At risk"}
+                      </span>
+                      {confirmDelete !== r.slo.id && (
+                        <div className="sx-row" style={{ marginTop: 8 }}>
+                          <button type="button" className="sx-btn small" aria-label={`Edit ${r.slo.name}`} onClick={() => startEdit(r.slo)}>Edit</button>
+                          <button
+                            type="button"
+                            className="sx-btn small danger"
+                            aria-label={`Delete ${r.slo.name}`}
+                            onClick={() => {
+                              setDeleteError(null)
+                              setConfirmDelete(r.slo.id)
+                            }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {confirmDelete === r.slo.id && (
+                      <div className="sx-note crit" style={{ gridColumn: "1 / -1", marginTop: 8 }}>
+                        Delete this objective and its recorded budget history? Alerting is unaffected.
+                        <div className="sx-btnrow">
+                          <button type="button" className="sx-btn small danger" onClick={() => deleteSlo(r.slo)} disabled={deletingId === r.slo.id}>
+                            {deletingId === r.slo.id ? "Deleting" : "Delete"}
+                          </button>
+                          <button type="button" className="sx-btn small" onClick={() => setConfirmDelete(null)} disabled={deletingId === r.slo.id}>Keep it</button>
+                        </div>
                       </div>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </>
       )}
     </ConsolePage>
