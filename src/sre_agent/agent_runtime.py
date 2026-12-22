@@ -402,12 +402,21 @@ async def _build_runtime(context: ExecutionContext) -> RuntimeBundle:
         from .checkpointer import get_checkpointer
         checkpointer = await get_checkpointer()
 
-        graph, tools, client = await create_multi_agent_system(
-            provider,
-            checkpointer=checkpointer,
-            execution_context=context,
-            return_client=True,
-        )
+        # The specialists and the supervisor pick their model as they are built,
+        # and are then reused for every run on this runtime. Without the
+        # cluster's saved model bound here they keep the provider default.
+        from .model_router import bind_anchor_model, reset_anchor_model
+
+        anchor_model_token = bind_anchor_model(context.llm_model)
+        try:
+            graph, tools, client = await create_multi_agent_system(
+                provider,
+                checkpointer=checkpointer,
+                execution_context=context,
+                return_client=True,
+            )
+        finally:
+            reset_anchor_model(anchor_model_token)
 
         logger.info(
             "SRE Agent system initialized for cluster %s with %s tools",
@@ -600,8 +609,9 @@ async def invoke_agent(request: InvocationRequest):
         runtime = await initialize_agent(request.input.get("cluster_id"))
         agent_graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        bind_anchor_model(runtime.context.llm_model)
 
         # Extract user prompt
         user_prompt = request.input.get("prompt", "")
@@ -900,8 +910,9 @@ async def approve_remediation(session_id: str):
         runtime = await initialize_agent(cluster_id)
         agent_graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        bind_anchor_model(runtime.context.llm_model)
 
         # Ensure we have all required state fields
         from .agent_state import AgentState
@@ -991,8 +1002,9 @@ async def run_graph_background(
         runtime = await initialize_agent(cluster_id)
         agent_graph = runtime.graph
 
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        bind_anchor_model(runtime.context.llm_model)
         # Initial status update
         state_store.set(session_id, {
             "status": "RUNNING",
@@ -1124,7 +1136,11 @@ async def _maybe_compact(state: Dict[str, Any]) -> Dict[str, Any]:
         if should_compact(state.get("messages", [])):
             from sre_agent.model_router import TaskType, route_llm
 
-            llm = route_llm(TaskType.NARRATION, use_fallback=False)
+            llm = route_llm(
+                TaskType.NARRATION,
+                use_fallback=False,
+                router_enabled=(state.get("metadata") or {}).get("llm_router_enabled"),
+            )
             new_msgs, did = await compact_state_messages(state, make_llm_summarizer(llm))
             if did:
                 state["messages"] = new_msgs
@@ -2668,8 +2684,9 @@ async def invoke_sre_agent_async(prompt: str, provider: str = "anthropic") -> st
         runtime = await initialize_agent()
         graph, tools = runtime.graph, runtime.tools
 
-        from .model_router import bind_api_key
+        from .model_router import bind_anchor_model, bind_api_key
         bind_api_key(runtime.context.credentials.get("llm_api_key"))
+        bind_anchor_model(runtime.context.llm_model)
 
         # Create initial state
         initial_state: AgentState = {

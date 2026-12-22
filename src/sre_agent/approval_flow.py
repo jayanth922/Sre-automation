@@ -43,6 +43,19 @@ def approval_ttl(cluster: Any = None) -> timedelta:
     return timedelta(minutes=minutes)
 
 
+async def saved_approval_ttl(cluster_id: Any) -> timedelta:
+    """``approval_ttl`` for a cluster as it is saved right now.
+
+    Read fresh, not from the cached execution context, so a change applies to
+    the next proposal.
+    """
+    from backend import database, models
+
+    async with database.AsyncSessionLocal() as db:
+        cluster = await db.get(models.Cluster, uuid.UUID(str(cluster_id)))
+    return approval_ttl(cluster)
+
+
 def canonical_action_json(report_payload: Dict[str, Any]) -> str:
     """Serialize the exact proposed report deterministically for authorization."""
 
@@ -1596,6 +1609,7 @@ async def decide_action_approval(
         )
 
         from sre_agent.agent_runtime import get_agent_runtime
+        from sre_agent.cluster_context import cluster_llm
 
         try:
             runtime = await get_agent_runtime(uuid.UUID(str(cluster_id)))
@@ -1697,28 +1711,30 @@ async def decide_action_approval(
                 "approval_request_id": str(pending.id),
             },
         ) as traced_run:
-            async for event in graph.astream(
-                Command(
-                    resume={
-                        "approved": True,
-                        "approval_request_id": str(pending.id),
-                        "action_hash": pending.action_hash,
-                    }
-                ),
-                config=config,
-            ):
-                for node_name, node_output in event.items():
-                    if isinstance(node_output, dict):
-                        output = {**output, **node_output}
-                    state_store.set(
-                        session_id,
-                        {
-                            "status": "RUNNING",
-                            "current_node": node_name,
-                            "timestamp": utc_now().isoformat(),
-                        },
-                        ttl=3600,
-                    )
+            # The runbook written after a verified fix calls the model too.
+            with cluster_llm(runtime.context):
+                async for event in graph.astream(
+                    Command(
+                        resume={
+                            "approved": True,
+                            "approval_request_id": str(pending.id),
+                            "action_hash": pending.action_hash,
+                        }
+                    ),
+                    config=config,
+                ):
+                    for node_name, node_output in event.items():
+                        if isinstance(node_output, dict):
+                            output = {**output, **node_output}
+                        state_store.set(
+                            session_id,
+                            {
+                                "status": "RUNNING",
+                                "current_node": node_name,
+                                "timestamp": utc_now().isoformat(),
+                            },
+                            ttl=3600,
+                        )
             traced_run.set_output(
                 {
                     "act_report": (output.get("metadata") or {}).get("act_report"),

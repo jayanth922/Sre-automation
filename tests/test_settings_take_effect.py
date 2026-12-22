@@ -1,0 +1,712 @@
+"""Every setting an admin can save changes the next incident.
+
+Each test saves through the real API route (real auth, real CRUD, a real
+database), then runs the next incident through the entry point the job worker
+uses, with the model API, the MCP servers and Prometheus answered in process.
+Nothing leaves the machine and nothing is spent.
+
+The agent runtime is always built and cached *before* the save: a setting that
+only takes effect in a fresh process is the failure this module looks for.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import uuid
+from datetime import timedelta, timezone
+
+import httpx
+import pytest
+import test_dry_run_e2e as dry
+from sqlalchemy import UUID, create_engine, event, select
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
+from test_dry_run_e2e import dry_run  # noqa: F401 - the offline harness, as a fixture
+
+CLUSTER = uuid.UUID(dry.CLUSTER)
+ORG = uuid.UUID(dry.ORG)
+NOTION_DB = "0123abcd01234abc8def0123456789ab"
+NEW_NOTION_DB = "fedcba9876543210fedcba9876543210"
+SAVED_MODEL = "claude-haiku-4-5-20251001"
+METRICS_PROFILE = {"slo_target": "0.99"}
+
+
+@compiles(UUID, "sqlite")
+def _uuid_column(_type, _compiler, **_kw):
+    # "UUID" has numeric affinity in SQLite, which reads an all-digit id as a number.
+    return "CHAR(32)"
+
+
+class AsyncDb:
+    """The part of ``AsyncSession`` this code uses, over a synchronous session.
+
+    The suite has no async SQLite driver, and a stubbed session would only
+    prove what the stub was told.
+    """
+
+    def __init__(self, engine):
+        self._session = Session(engine, expire_on_commit=False, autoflush=False)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        self._session.close()
+
+    def add(self, row):
+        self._session.add(row)
+
+    def __getattr__(self, name):
+        method = getattr(self._session, name)
+
+        async def call(*args, **kwargs):
+            return method(*args, **kwargs)
+
+        return call
+
+
+class Store(dry.FakeStore):
+    """Redis: the emergency lock is written by the route and read by the gateway."""
+
+    def __init__(self):
+        super().__init__()
+        self.locks = {}
+
+    def set_cluster_lock(self, cluster_id, locked):
+        self.locks[cluster_id] = locked
+        return True
+
+    def is_cluster_locked(self, cluster_id):
+        return self.locks.get(cluster_id, False)
+
+    def set(self, *_args, **_kwargs):
+        return True
+
+    def append_log(self, *_args, **_kwargs):
+        return True
+
+
+class Platform:
+    """One saved cluster, its API, and the incidents that run against it."""
+
+    def __init__(self, h, engine, app, runtime_module, store):
+        self.h, self.engine, self.app, self.runtime = h, engine, app, runtime_module
+        self.store = store
+        self.mcp_configs = []
+        self.model_requests = []
+        self.prometheus_hosts = []
+        self.published = []
+        self.accepted_key = dry.API_KEY
+        self.incident_id = None
+
+    # -- the API ------------------------------------------------------------
+
+    async def call(self, method, path, body, status=200):
+        from backend.auth import create_access_token
+
+        token = create_access_token({"sub": "admin@dry-run.test"})
+        transport = httpx.ASGITransport(app=self.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+            response = await client.request(
+                method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+            )
+        assert response.status_code == status, response.text
+        return response.json()
+
+    async def save(self, **fields):
+        return await self.call("PATCH", f"/api/v1/clusters/{CLUSTER}", fields)
+
+    # -- the next incident --------------------------------------------------
+
+    async def cache_runtime(self):
+        """Leave a runtime cached, as an earlier incident would have."""
+        bundle = await self.runtime.get_agent_runtime(CLUSTER)
+        assert await self.runtime.get_agent_runtime(CLUSTER) is bundle
+        return bundle
+
+    async def next_incident(self, *, fails=False):
+        """What the job worker runs for an alert, up to the approval pause."""
+        from backend import models
+
+        self.incident_id = uuid.UUID(dry.INCIDENT)
+        job_id = uuid.UUID(dry.JOB)
+        with Session(self.engine) as db:
+            db.add(
+                models.Incident(
+                    id=self.incident_id, cluster_id=CLUSTER, title=dry.ALERT, status="open"
+                )
+            )
+            db.commit()
+            db.add(
+                models.Job(
+                    id=job_id,
+                    cluster_id=CLUSTER,
+                    organization_id=ORG,
+                    incident_id=self.incident_id,
+                    status="running",
+                )
+            )
+            db.commit()
+        self.mcp_calls_before = len(self.mcp_configs)
+        await self.runtime._run_graph_impl(
+            self.incident_id,
+            CLUSTER,
+            dry.ALERT,
+            job_id=job_id,
+            alert_labels=dry.LABELS,
+            # Already attached, so the run does not go looking for one.
+            alert_annotations={**dry.ANNOTATIONS, "runbook_context": "none on file"},
+            alert_starts_at=dry.ONSET.isoformat(),
+            alert_severity="critical",
+        )
+        with Session(self.engine) as db:
+            job = db.get(models.Job, job_id)
+            assert (job.status == "failed") is fails, job.last_error
+        if not fails:
+            self.bundle = await self.runtime.get_agent_runtime(CLUSTER)
+        assert self.h.network.attempts == []
+
+    async def state(self):
+        from sre_agent.checkpointer import thread_config, thread_id_from_state
+
+        thread_id = thread_id_from_state(
+            {
+                "session_id": str(self.incident_id),
+                "metadata": {
+                    "incident_id": str(self.incident_id),
+                    "cluster_id": dry.CLUSTER,
+                    "organization_id": dry.ORG,
+                },
+            }
+        )
+        return (await self.bundle.graph.aget_state(thread_config(thread_id, {}))).values
+
+    def approval(self):
+        from backend import models
+
+        with Session(self.engine) as db:
+            return db.execute(select(models.ApprovalRequest)).scalars().one_or_none()
+
+    async def approve(self, via="slack"):
+        from sre_agent.approval_flow import decide_action_approval
+
+        if via == "dashboard":
+            approval = self.approval()
+            body = {
+                "approval_request_id": str(approval.id),
+                "action_hash": approval.action_hash,
+            }
+            path = f"/api/v1/incidents/{self.incident_id}/approve"
+            return await self.call("POST", path, body)
+        return await decide_action_approval(
+            approval_request_id=str(self.approval().id),
+            incident_id=str(self.incident_id),
+            organization_id=dry.ORG,
+            cluster_id=dry.CLUSTER,
+            approver_user_id=dry.APPROVER,
+        )
+
+    async def after(self, **fields):
+        """Cache a runtime, save ``fields``, and run the next incident."""
+        await self.cache_runtime()
+        saved = await self.save(**fields)
+        await self.next_incident()
+        return saved
+
+    async def act_report(self):
+        return (await self.state())["metadata"]["act_report"]
+
+    def model_hosts(self):
+        return {r["host"] for r in self.model_requests}
+
+    def relayed(self):
+        """The headers the run's MCP tools were opened with."""
+        return self.mcp_configs[-1]["k8s"]["headers"]
+
+
+@pytest.fixture
+def platform(dry_run, monkeypatch, tmp_path):  # noqa: F811
+    from backend import database, models
+    from sre_agent import (
+        agent_runtime,
+        approval_flow,
+        checkpointer,
+        incident_remediation_workflow,
+        multi_agent_langgraph,
+        mutation_gateway,
+        notion_runbooks,
+        redis_state_store,
+        runtime_cache,
+        severity_telemetry,
+    )
+
+    h = dry_run
+    engine = create_engine(f"sqlite:///{tmp_path / 'platform.db'}")
+    models.Base.metadata.create_all(engine)
+
+    # SQLite drops the offset Postgres keeps.
+    @event.listens_for(models.ApprovalRequest, "load")
+    @event.listens_for(models.ApprovalRequest, "refresh")
+    def _utc(row, *_args):
+        if row.expires_at is not None and row.expires_at.tzinfo is None:
+            row.__dict__["expires_at"] = row.expires_at.replace(tzinfo=timezone.utc)
+
+    with Session(engine) as db:
+        db.add(models.Organization(id=ORG, name="Dry run", api_key="org-key"))
+        db.commit()
+        db.add(
+            models.User(
+                id=uuid.UUID(dry.APPROVER),
+                email="admin@dry-run.test",
+                hashed_password="x",
+                role="admin",
+                is_active=True,
+                org_id=ORG,
+            )
+        )
+        db.add(
+            models.Cluster(
+                id=CLUSTER,
+                org_id=ORG,
+                name="saved",
+                token="cluster-token",
+                token_hash="t",
+                namespace=dry.NAMESPACE,
+                prometheus_url="http://prometheus.dry-run",
+                metrics_config=json.dumps(_profile()),
+                llm_provider="anthropic",
+                llm_model=dry.ANCHOR,
+                llm_api_key=dry.API_KEY,
+                environment="production",
+                k8s_api_server="https://k8s.before",
+                k8s_token="k8s-before",
+                github_repo="before/repo",
+                github_token="gh-before",
+                notion_api_key="secret_before",
+                notion_database_id=NOTION_DB,
+            )
+        )
+        db.commit()
+
+    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: AsyncDb(engine))
+    monkeypatch.setattr(database, "SessionLocal", lambda: Session(engine))
+
+    async def get_db():
+        async with AsyncDb(engine) as db:
+            yield db
+
+    monkeypatch.setitem(agent_runtime.app.dependency_overrides, database.get_db, get_db)
+
+    store = Store()
+    for module in (mutation_gateway, redis_state_store):
+        monkeypatch.setattr(module, "get_state_store", lambda: store)
+    monkeypatch.setattr(agent_runtime, "state_store", store)
+    p = Platform(h, engine, agent_runtime.app, agent_runtime, store)
+
+    # A fresh cache, and MCP servers that answer from the dry run's world.
+    monkeypatch.setattr(agent_runtime, "_runtime_cache", runtime_cache.AgentRuntimeCache())
+    for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS"):
+        monkeypatch.setenv(f"MCP_{name}_URI", f"http://mcp.dry-run/{name.lower()}")
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "dry-run-service-token")
+
+    class McpClient:
+        def __init__(self, config):
+            p.mcp_configs.append(config)
+
+        async def get_tools(self):
+            return dry.world_tools(h.world)
+
+    monkeypatch.setattr(multi_agent_langgraph, "MultiServerMCPClient", McpClient)
+
+    saver = checkpointer._memory_saver()
+
+    async def get_checkpointer():
+        return saver
+
+    monkeypatch.setattr(checkpointer, "get_checkpointer", get_checkpointer)
+    monkeypatch.setattr(checkpointer, "durable_checkpointer_configured", lambda: True)
+
+    # The dry run replaces these because it has no database. This one does.
+    monkeypatch.setattr(approval_flow, "create_or_reuse_pending_approval", _real("approval"))
+    monkeypatch.setattr(severity_telemetry, "measure_for_incident", _real("severity"))
+    monkeypatch.setattr(
+        incident_remediation_workflow, "_execution_context_for", _real("write_context")
+    )
+
+    async def publish(api_key, database_id, *, title, markdown_body, **_fields):
+        p.published.append((api_key, database_id))
+        return {"id": "page", "path": "https://www.notion.so/page"}
+
+    monkeypatch.setattr(notion_runbooks, "upsert_notion_runbook", publish)
+
+    # Record what each model request carried.
+    answer = h.api
+
+    def model_api(request, body):
+        # The provider's side of a saved key: only the accepted one works.
+        accepted = request.headers.get("x-api-key") == p.accepted_key
+        p.model_requests.append(
+            {"key": request.headers.get("x-api-key"), "host": request.url.host,
+             "model": json.loads(body)["model"], "body": body.decode()}
+        )
+        if accepted:
+            request.headers["x-api-key"] = dry.API_KEY
+        else:
+            request.headers["x-api-key"] = "refused"
+        return answer(request, body)
+
+    h.wire.routes[dry.API_HOST] = model_api
+    h.wire.routes["llm.saved"] = model_api
+
+    def prometheus(request, body):
+        p.prometheus_hosts.append(request.url.host)
+        return h.world.prometheus_http(request, body)
+
+    h.wire.routes["prometheus.dry-run"] = prometheus
+    h.wire.routes["prometheus.saved"] = prometheus
+    try:
+        yield p
+    finally:
+        event.remove(models.ApprovalRequest, "load", _utc)
+        event.remove(models.ApprovalRequest, "refresh", _utc)
+        engine.dispose()
+
+
+def _profile(**changes):
+    from sre_agent import metrics_profile as mp
+
+    return {**mp.EXAMPLES, **METRICS_PROFILE, **changes}
+
+
+# Taken at import, before the dry-run fixture replaces them.
+import sre_agent.agent_runtime  # noqa: E402,F401 - connects to Redis on import
+from sre_agent import approval_flow as _approval_flow  # noqa: E402
+from sre_agent import incident_remediation_workflow as _workflow  # noqa: E402
+from sre_agent import severity_telemetry as _severity_telemetry  # noqa: E402
+
+_REAL = {
+    "approval": _approval_flow.create_or_reuse_pending_approval,
+    "write_context": _workflow._execution_context_for,
+    "severity": _severity_telemetry.measure_for_incident,
+}
+
+
+def _real(name):
+    return _REAL[name]
+
+
+pytestmark = pytest.mark.parametrize("dry_run", ["litellm"], indirect=True)
+
+
+
+
+def run(coroutine):
+    asyncio.run(coroutine)
+
+
+def _plan(monkeypatch, tmp_path, action_type, tool, parameters):
+    """The planner proposes, and the runbook prescribes, this one action."""
+    plan = copy.deepcopy(dry.STRUCTURED["RemediationPlan"])
+    plan["actions"][0].update(action_type=action_type, parameters=parameters)
+    monkeypatch.setitem(dry.STRUCTURED, "RemediationPlan", plan)
+    runbook = tmp_path / "runbook.md"
+    runbook.write_text(dry.RUNBOOK.read_text().replace("rollback_deployment(", f"{tool}("))
+    monkeypatch.setattr(dry, "RUNBOOK", runbook)
+
+
+# -- where the evidence comes from -------------------------------------------
+
+
+def test_prometheus_url_moves_severity_measurement(platform):
+    async def body():
+        await platform.after(prometheus_url="http://prometheus.saved")
+        assert set(platform.prometheus_hosts) == {"prometheus.saved"}
+
+    run(body())
+
+
+def test_metrics_config_changes_the_measured_burn_rate(platform):
+    async def body():
+        # The dry run's 0.6 error ratio burns a 99% objective 60 times over,
+        # and a 90% objective 6 times.
+        await platform.after(metrics_config=_profile(slo_target="0.9"))
+        evidence = {e["field"]: e["value"] for e in (await platform.act_report())["severity_evidence"]}
+        assert evidence["slo_burn_rate"] == pytest.approx(6)
+
+    run(body())
+
+
+def test_namespace_scopes_the_run(platform):
+    async def body():
+        await platform.after(namespace="payments")
+        assert platform.relayed()["X-Sentinel-Namespace"] == "payments"
+        assert (await platform.state())["metadata"]["cluster_namespace"] == "payments"
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    "field, value, header",
+    [
+        ("k8s_api_server", "https://k8s.saved", "X-Sentinel-Relay-K8s-Api-Server"),
+        ("k8s_token", "k8s-saved", "X-Sentinel-Relay-K8s-Token"),
+        ("github_repo", "saved/repo", "X-Sentinel-Relay-Github-Repo"),
+        ("github_token", "gh-saved", "X-Sentinel-Relay-Github-Token"),
+        ("notion_api_key", "secret_saved", "X-Sentinel-Relay-Notion-Key"),
+        ("notion_database_id", NEW_NOTION_DB, "X-Sentinel-Relay-Notion-Database"),
+    ],
+)
+def test_read_credentials_reach_the_tool_servers(platform, field, value, header):
+    async def body():
+        await platform.cache_runtime()
+        assert platform.relayed()[header] != value
+        await platform.save(**{field: value})
+        await platform.next_incident()
+        assert platform.relayed()[header] == value
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    "fields, published",
+    [
+        ({"notion_api_key": "secret_saved"}, ("secret_saved", NOTION_DB)),
+        ({"notion_database_id": NEW_NOTION_DB}, ("secret_before", NEW_NOTION_DB)),
+    ],
+)
+def test_notion_settings_move_the_generated_runbook(platform, fields, published):
+    async def body():
+        await platform.after(**fields)
+        await platform.approve()
+        assert platform.published == [published]
+
+    run(body())
+
+
+# -- the model ---------------------------------------------------------------
+
+
+approved_in = pytest.mark.parametrize("via", ["slack", "dashboard"])
+
+
+@approved_in
+def test_llm_model_is_the_model_every_call_uses(platform, via):
+    async def body():
+        await platform.after(llm_model=SAVED_MODEL)
+        investigated = len(platform.model_requests)
+        await platform.approve(via)
+        assert len(platform.model_requests) > investigated  # the runbook writer
+        assert {r["model"] for r in platform.model_requests} == {SAVED_MODEL}
+
+    run(body())
+
+
+def test_llm_router_picks_a_model_per_call(platform):
+    async def body():
+        saved = await platform.after(llm_router_enabled=True)
+        assert saved["llm_model"] is None
+        assert len({r["model"] for r in platform.model_requests}) > 1
+
+    run(body())
+
+
+@approved_in
+def test_llm_api_key_is_the_key_every_call_sends(platform, via):
+    async def body():
+        platform.accepted_key = "sk-ant-saved"
+        await platform.after(llm_api_key="sk-ant-saved")
+        await platform.approve(via)
+        assert {r["key"] for r in platform.model_requests} == {"sk-ant-saved"}
+
+    run(body())
+
+
+def test_llm_settings_reach_the_console(platform):
+    """Chat and recommendations call the model outside any incident run."""
+    from backend import models
+    from sre_agent.api.v1 import mission_control, recommendations
+
+    async def body():
+        platform.accepted_key = "sk-ant-saved"
+        await platform.save(llm_api_key="sk-ant-saved", llm_model=SAVED_MODEL)
+        with Session(platform.engine) as db:
+            cluster = db.get(models.Cluster, CLUSTER)
+            incident = models.Incident(id=uuid.uuid4(), cluster_id=CLUSTER, title="t", status="open")
+            db.add(incident)
+            db.commit()
+            await mission_control._build_chat_reply("hello", incident, cluster)
+            assert len(platform.model_requests) == 1
+            summary = dict(
+                cluster_name="c", total=1, resolved=1, resolution_rate=100,
+                mttr_minutes=1, top_alerts=[], severity=[],
+            )
+            await recommendations._generate_recommendations(summary, cluster)
+        calls = [(r["key"], r["model"]) for r in platform.model_requests]
+        assert calls == [("sk-ant-saved", SAVED_MODEL)] * 2
+
+    run(body())
+
+
+def test_llm_settings_reach_the_code_fix_writer(platform, monkeypatch):
+    from temporalio.testing import ActivityEnvironment
+
+    from sre_agent import actor_runtime, model_router
+
+    used = []
+
+    class Actor:
+        name = "fake"
+
+        def run(self, _task):
+            used.append((model_router._current_api_key.get(), model_router._current_anchor_model.get()))
+            return actor_runtime.ActorResult("fake", "FAILED", "", "")
+
+    async def git(*_args, **_kwargs):
+        return ""
+
+    monkeypatch.setattr(actor_runtime, "get_agent_runtime", lambda **_kw: Actor())
+    monkeypatch.setattr(_workflow, "_run_git", git)
+
+    async def body():
+        await platform.save(llm_api_key="sk-ant-saved", llm_model=SAVED_MODEL)
+        params = _workflow.IncidentRemediationInput(
+            incident_id=dry.INCIDENT,
+            organization_id=dry.ORG,
+            cluster_id=dry.CLUSTER,
+            action_type="code_fix",
+            target="checkout",
+            runner_image="runner:1",
+            baseline_command=[],
+            candidate_command=[],
+            patch="",
+            failure_signature="x",
+            repo="org/repo",
+        )
+        await ActivityEnvironment().run(_workflow.generate_patch_activity, params)
+        assert used == [("sk-ant-saved", SAVED_MODEL)]
+
+    run(body())
+
+
+def test_an_unsupported_llm_provider_is_refused_at_the_save(platform):
+    async def body():
+        refused = await platform.call(
+            "PATCH", f"/api/v1/clusters/{CLUSTER}", {"llm_provider": "groq"}, status=422
+        )
+        assert "groq" in refused["detail"]
+
+    run(body())
+
+
+def test_llm_provider_is_refused_at_the_next_run_once_cleared(platform):
+    """Anthropic is the only provider, so the one change to make is clearing it."""
+
+    async def body():
+        await platform.cache_runtime()
+        await platform.save(llm_provider="")
+        await platform.next_incident(fails=True)
+        assert platform.model_requests == []
+
+    run(body())
+
+
+# -- what may be done, and for how long ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "environment, decision", [("production", "blocked"), ("staging", "requires_approval")]
+)
+def test_environment_decides_what_policy_blocks(
+    platform, monkeypatch, tmp_path, environment, decision
+):
+    scale = {"namespace": dry.NAMESPACE, "replicas": 0}
+    _plan(monkeypatch, tmp_path, "scale", "scale_deployment", scale)
+
+    async def body():
+        await platform.after(environment=environment)
+        [action] = (await platform.act_report())["action_reports"]
+        assert action["decision"] == decision
+
+    run(body())
+
+
+def test_approval_ttl_sets_when_a_proposal_expires(platform):
+    async def body():
+        await platform.after(approval_ttl_minutes=5)
+        approval = platform.approval()
+        created = approval.created_at.replace(tzinfo=timezone.utc)
+        assert abs(approval.expires_at - created - timedelta(minutes=5)) < timedelta(seconds=10)
+
+    run(body())
+
+
+def test_approval_ttl_sets_how_long_the_code_fix_gates_wait(platform, monkeypatch, tmp_path):
+    from sre_agent import temporal_client
+
+    _plan(monkeypatch, tmp_path, "code_fix", "create_fix_pr", {"description": "fix"})
+    monkeypatch.setenv("SANDBOX_RUNNER_IMAGE", "runner:1")
+    started = []
+
+    async def start_workflow(_workflow, args, *, workflow_id, **_options):
+        started.extend(args)
+        return workflow_id
+
+    monkeypatch.setattr(temporal_client, "start_workflow", start_workflow)
+
+    async def body():
+        await platform.after(approval_ttl_minutes=5)
+        if not started:
+            await platform.approve()
+        assert {params.approval_timeout_seconds for params in started} == {300}
+
+    run(body())
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_emergency_lock_stops_an_approved_write(platform, locked):
+    async def body():
+        await platform.cache_runtime()
+        await platform.call("POST", f"/api/v1/clusters/{CLUSTER}/lock", {"locked": locked})
+        await platform.next_incident()
+        await platform.approve()
+        assert bool(platform.h.cluster.patches) is not locked
+
+    run(body())
+
+
+# -- saved, but not read (each needs a release-protected file) ----------------
+
+_ignored = pytest.mark.xfail(strict=True, raises=AssertionError)
+
+
+@_ignored
+def test_llm_base_url_is_where_the_model_is_called(platform):
+    async def body():
+        await platform.after(llm_base_url="http://llm.saved")
+        assert platform.model_hosts() == {"llm.saved"}
+
+    run(body())
+
+
+@_ignored
+@pytest.mark.parametrize("field", ["prometheus_url", "loki_url"])
+def test_telemetry_urls_reach_the_agents_tools(platform, field):
+    async def body():
+        await platform.after(**{field: "http://telemetry.saved"})
+        assert "http://telemetry.saved" in platform.relayed().values()
+
+    platform.h.wire.routes["telemetry.saved"] = platform.h.wire.routes["prometheus.saved"]
+    run(body())
+
+
+def test_every_saved_setting_is_covered(dry_run):  # noqa: F811
+    """A new setting must come with a test above (``name`` is only a label)."""
+    from pathlib import Path
+
+    from backend.schemas import ClusterUpdate
+
+    source = Path(__file__).read_text().split("def run(coroutine)")[1]
+    missing = [f for f in ClusterUpdate.model_fields if f != "name" and f not in source]
+    assert missing == []

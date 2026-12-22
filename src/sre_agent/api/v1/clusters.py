@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import schemas, crud, models, database
 from sre_agent.api.v1.auth_deps import get_current_user_and_org, require_admin
 from sre_agent.api.v1.ownership import get_owned_cluster
+from sre_agent.cluster_context import UnauthorizedLLMConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,10 @@ async def create_cluster(
 ):
     """Create a new cluster and return the connection token."""
     _require_notion_shapes(cluster)
-    new_cluster, token = await crud.create_cluster(db, cluster, org_id=user.org_id)
+    try:
+        new_cluster, token = await crud.create_cluster(db, cluster, org_id=user.org_id)
+    except UnauthorizedLLMConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "id": str(new_cluster.id),
         "name": new_cluster.name,
@@ -79,7 +83,10 @@ async def update_cluster_endpoint(
     """Update a cluster's endpoints and observability config. Admin only."""
     await require_admin(user)
     _require_notion_shapes(update)
-    cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
+    try:
+        cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
+    except UnauthorizedLLMConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
     return cluster

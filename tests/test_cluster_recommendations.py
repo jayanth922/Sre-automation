@@ -56,7 +56,7 @@ def _call(endpoint, db):
 def model(monkeypatch):
     calls = []
 
-    async def generate(summary):
+    async def generate(summary, _cluster):
         calls.append(summary)
         return "**[Alerting]** Page on burn rate."
 
@@ -97,7 +97,7 @@ def test_a_quiet_cluster_is_answered_without_a_model(model):
     ],
 )
 def test_a_refused_call_is_explained_rather_than_a_server_error(monkeypatch, reason, said):
-    async def refused(_summary):
+    async def refused(_summary, _cluster):
         raise _refusal(reason)
 
     monkeypatch.setattr(recommendations, "_generate_recommendations", refused)

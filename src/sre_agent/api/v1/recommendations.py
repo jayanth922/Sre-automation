@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import database, models
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
+from sre_agent.cluster_context import cluster_llm
 from sre_agent.spend_guard import DAILY_CAP, HALTED, INCIDENT_CAP, SpendRefused
 
 router = APIRouter(
@@ -18,11 +19,18 @@ router = APIRouter(
 )
 
 
-async def _generate_recommendations(summary: Dict[str, Any]) -> str:
+async def _generate_recommendations(
+    summary: Dict[str, Any], cluster: models.Cluster
+) -> str:
     from langchain_core.messages import HumanMessage, SystemMessage
     from sre_agent.model_router import TaskType, route_llm
 
-    llm = route_llm(TaskType.AGGREGATION, use_fallback=False)
+    with cluster_llm(cluster):
+        llm = route_llm(
+            TaskType.AGGREGATION,
+            use_fallback=False,
+            router_enabled=cluster.llm_router_enabled,
+        )
 
     system = (
         "You are a senior SRE advisor. Given a cluster's 30-day incident data, "
@@ -135,7 +143,7 @@ async def _recommendations_response(
     recommendations: Optional[str] = None
     unavailable: Optional[str] = None
     try:
-        recommendations = await _generate_recommendations(summary)
+        recommendations = await _generate_recommendations(summary, cluster)
     except SpendRefused as refusal:
         unavailable = _refusal_message(refusal)
 
