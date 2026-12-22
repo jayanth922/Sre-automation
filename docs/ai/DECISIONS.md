@@ -2860,3 +2860,66 @@ grade stays `INCOMPLETE` on the judge criteria (2026-12-20 decision).
 
 **Rejected alternative.** More paid batches along the way. Each would test a
 build that is about to change.
+
+## The bench holds its alert for the live rule's `for:` (2026-12-21)
+
+**Decision.** After injection the bench posts the alert only once the probe
+has read failing for the rule's hold, read from Prometheus `/api/v1/rules`
+(the rule at the alert's severity, shortest `for:`). A healthy or unreadable
+reading restarts the hold. Unreadable rule: `BENCH_ALERT_HOLD_DEFAULT_SEC`
+(120), and the trial notes say which source was used.
+
+**Reason.** Posting at the first failing reading paged before Prometheus
+would have, so the agent saw a fault the real rule had not yet confirmed.
+
+**Consequences.** Readings during the hold never count toward recovery
+(`RecoveryOracleTracker.alert_pending`). Trials take the hold longer before
+the alert. A fault that flaps under the hold fails the stimulus, as no rule
+would fire.
+
+## A failed run's runbook has its own page (2026-12-21)
+
+**Decision.** `runbook_id` ends in `-negative` unless the run verified a
+recovery. Verified: `RB-AUTO-<class>-<service>`; otherwise
+`RB-AUTO-<class>-<service>-negative`.
+
+**Reason.** Pages are upserted by title, so one key let a failed run archive
+the verified runbook and replace its semantic-index entry.
+
+**Consequences.** Only a verified recovery replaces the verified page. Both
+still match `^RB-AUTO` and authorize nothing.
+
+## An approval row records whether a person or the harness decided (2026-12-21)
+
+**Decision.** `approval_requests.decided_by` (`human` | `harness`, migration
+`e2f3a4b5c6d7`). The approve route takes `approved_by` (default `human`), the
+bench sends `harness`, Slack writes `human`. Rows decided earlier stay NULL,
+shown as "not recorded".
+
+**Reason.** The harness signs in as an admin account, so the row read as a
+person's approval while the trial said `harness_approved`.
+
+**Consequences.** Deploy it from a CI release (the migration). The Why panel
+names the harness and the account it used.
+
+## Imminent memory exhaustion floors measured severity (2026-12-21)
+
+**Decision.** New optional profile key `memory_saturation_query` (memory as a
+fraction of its limit). Severity telemetry reads it and its 5-minute per-second
+trend. When memory is at its limit, or reaches it within
+`SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS` (900), measured severity is at
+least SEV2 for a user-facing or revenue service, else SEV3. It only raises.
+
+**Reason.** A leak fails no request until the OOM-kill, so impact × urgency
+measured every no-error leak SEV4 (the scenarios expect SEV1/SEV2). The
+saturation ratio cannot help: its outer `max` drops the `resource` label.
+Severity rules were the owner's call; the owner's order to fix every listed
+bug covered this one.
+
+**Consequences.** A cluster without the key behaves as before. The Meridian
+cluster record needs the updated `metrics-config.json` re-sent before the
+paid run. With a 1Gi limit (to unblock the leak scenario) the trend decides
+the floor; check the measured countdown when it is unblocked.
+
+**Rejected alternative.** Flooring on the saturation trend whatever the
+resource: CPU at its limit throttles, it does not kill the service.

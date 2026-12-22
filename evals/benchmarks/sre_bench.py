@@ -335,6 +335,11 @@ TRIAL_SETTLE_SEC = int(os.getenv("BENCH_TRIAL_SETTLE_SEC", str(QUIESCE_SEC)))
 # closed it as sub-threshold. 0 restores posting at injection.
 FAULT_VISIBLE_SEC = int(os.getenv("BENCH_FAULT_VISIBLE_SEC", "360"))
 FAULT_VISIBLE_POLL_SEC = 15
+# Once the probe reads failing, a rule is only pending: Prometheus fires it
+# after its condition has held for the rule's `for:`, and a healthy evaluation
+# in between drops it back. The trial reads that hold from the live rule; this
+# is the hold it uses, and says it used, when the rule cannot be read.
+ALERT_HOLD_DEFAULT_SEC = float(os.getenv("BENCH_ALERT_HOLD_DEFAULT_SEC", "120"))
 ORACLE_COMPLETION_GRACE_SEC = int(os.getenv("BENCH_ORACLE_COMPLETION_GRACE_SEC", "30"))
 ACCOUNTING_WAIT_SEC = int(os.getenv("BENCH_ACCOUNTING_WAIT_SECONDS", "30"))
 # How long a trial waits for an investigation that has started to finish after
@@ -879,6 +884,53 @@ async def _observe_oracle(
             tracker.observe(value)
 
 
+def _alert_waits_for_fault(
+    spec: ScenarioSpec, tracker: RecoveryOracleTracker, budget: float
+) -> bool:
+    """Whether the alert waits for the fault to show. A negative control never
+    crosses its boundary by design, and an unarmed probe or unhealthy baseline
+    has no failure to wait for, so those post at injection."""
+    return (
+        budget > 0
+        and not _is_negative_control(spec)
+        and tracker.probe.require_failure_observation
+        and tracker.baseline_healthy is True
+    )
+
+
+async def _alert_hold_seconds(
+    client: httpx.AsyncClient,
+    oracle_client: PrometheusOracleClient,
+    spec: ScenarioSpec,
+) -> tuple[float, str]:
+    """The `for:` of the rule that raises this scenario's alert, and a note
+    saying where it came from.
+
+    Read from the live rule so the trial holds exactly as long as Prometheus
+    would. Several rules can share a name at different severities; the one
+    whose severity matches the posted alert's is used, and among those the
+    shortest hold, since the first to fire is the one that pages.
+    """
+    name = str(spec.alert.get("alertname") or "")
+    default = ALERT_HOLD_DEFAULT_SEC
+    try:
+        rules = await oracle_client.alert_rules(client, name)
+    except Exception as exc:
+        return default, (
+            f"alert hold: {default:g}s default; rule {name} could not be read "
+            f"({type(exc).__name__}: {exc})"
+        )
+    severity = spec.alert.get("severity")
+    matching = [r for r in rules if r["labels"].get("severity") == severity] or rules
+    if not matching:
+        return default, (
+            f"alert hold: {default:g}s default; Prometheus has no alerting rule "
+            f"named {name}"
+        )
+    hold = min(r["for_seconds"] for r in matching)
+    return hold, f"alert hold: {hold:g}s, the for: of rule {name} on Prometheus"
+
+
 async def _await_fault_visible(
     client: httpx.AsyncClient,
     oracle_client: PrometheusOracleClient,
@@ -888,35 +940,54 @@ async def _await_fault_visible(
     *,
     budget_seconds: Optional[float] = None,
     poll_seconds: Optional[float] = None,
+    hold_seconds: Optional[float] = None,
 ) -> datetime:
-    """Hold the alert until the scenario's probe reads failing, as a rule would.
+    """Hold the alert until the scenario's probe has read failing for the
+    rule's hold, as Prometheus would before firing it.
 
-    Returns the alert's `startsAt`: the first failing reading, so the alert
-    follows the deploy that caused it instead of preceding it. The trial clock
-    stays at injection. A negative control never crosses its boundary by
-    design, and an unarmed probe or unhealthy baseline has no failure to wait
-    for, so those post at `started_at` as before.
+    Returns the alert's `startsAt`: the reading that completes the hold, which
+    is when the rule would have fired, so the alert follows the deploy that
+    caused it and the rule's `for:` instead of preceding both. A healthy or
+    unreadable reading restarts the hold, as a false evaluation drops a pending
+    alert. The trial clock stays at injection. `hold_seconds` omitted posts at
+    the first failing reading. Scenarios with no failure to wait for (see
+    `_alert_waits_for_fault`) post at `started_at`.
     """
     budget = FAULT_VISIBLE_SEC if budget_seconds is None else budget_seconds
     poll = FAULT_VISIBLE_POLL_SEC if poll_seconds is None else poll_seconds
-    if (
-        budget <= 0
-        or _is_negative_control(spec)
-        or not tracker.probe.require_failure_observation
-        or tracker.baseline_healthy is not True
-    ):
+    hold = max(0.0, hold_seconds or 0.0)
+    if not _alert_waits_for_fault(spec, tracker, budget):
         return started_at
-    deadline = time.monotonic() + budget
-    while True:
-        await _observe_oracle(client, oracle_client, tracker)
-        if tracker.failure_observed:
-            return tracker.observations[-1].observed_at
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                f"the fault never showed on probe {tracker.probe.name} within "
-                f"{budget:g}s, so no rule would have fired; alert not posted"
-            )
-        await asyncio.sleep(poll)
+    deadline = time.monotonic() + budget + hold
+    failing_since: Optional[float] = None
+    tracker.alert_pending = True
+    try:
+        while True:
+            await _observe_oracle(client, oracle_client, tracker)
+            latest = tracker.observations[-1]
+            now = time.monotonic()
+            if latest.state == "failing":
+                if failing_since is None:
+                    failing_since = now
+                if now - failing_since >= hold:
+                    return latest.observed_at
+            else:
+                failing_since = None
+            if now >= deadline:
+                if tracker.failure_observed:
+                    raise RuntimeError(
+                        f"the fault showed on probe {tracker.probe.name} but never "
+                        f"held failing for the rule's {hold:g}s hold within "
+                        f"{budget + hold:g}s, so no rule would have fired; "
+                        "alert not posted"
+                    )
+                raise RuntimeError(
+                    f"the fault never showed on probe {tracker.probe.name} within "
+                    f"{budget + hold:g}s, so no rule would have fired; alert not posted"
+                )
+            await asyncio.sleep(poll)
+    finally:
+        tracker.alert_pending = False
 
 
 async def _await_manual_fault(
@@ -993,7 +1064,13 @@ async def _grant_pending_approval(
         response = await client.post(
             f"{creds.base_url}/api/v1/incidents/{incident_id}/approve",
             headers=await jwt.headers(),
-            json={"approval_request_id": request_id, "action_hash": action_hash},
+            # `approved_by` marks the approval row as the harness's, not a
+            # person's: the admin account it signs in as cannot say so.
+            json={
+                "approval_request_id": request_id,
+                "action_hash": action_hash,
+                "approved_by": "harness",
+            },
             # The endpoint resumes the graph synchronously, so this call is as
             # long as the remediation it authorizes.
             timeout=httpx.Timeout(TIMEOUT_SEC),
@@ -2095,8 +2172,14 @@ async def _run_trial(
 
         receipt: Optional[AlertReceipt] = None
         try:
+            hold: Optional[float] = None
+            if _alert_waits_for_fault(spec, tracker, FAULT_VISIBLE_SEC):
+                hold, hold_note = await _alert_hold_seconds(
+                    client, oracle_client, spec
+                )
+                meta["notes"].append(hold_note)
             alert_at = await _await_fault_visible(
-                client, oracle_client, tracker, spec, started_at
+                client, oracle_client, tracker, spec, started_at, hold_seconds=hold
             )
             receipt = await _fire_alert(client, spec, alert_at, creds)
             await _observe_oracle(client, oracle_client, tracker)

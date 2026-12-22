@@ -37,9 +37,22 @@ def _inp(**kw):
 
 
 def test_runbook_id_and_filename_stable():
-    inp = _inp()
+    inp = _inp(verification_status="RESOLVED")
     assert runbook_id(inp) == "RB-AUTO-high_error_rate-checkout-service"
     assert runbook_filename(inp) == "RB-AUTO-high_error_rate-checkout-service.md"
+
+
+@pytest.mark.parametrize("status", ["pending", "unresolved", "dry_run", "blocked", None])
+def test_a_negative_write_up_has_its_own_page_key(status):
+    """Pages are upserted by title, so a shared key let a failed run archive
+    the verified runbook for its class and service."""
+    negative = _inp(verification_status=status)
+    verified = _inp(verification_status="RESOLVED")
+
+    assert runbook_id(negative) == "RB-AUTO-high_error_rate-checkout-service-negative"
+    assert runbook_id(negative) != runbook_id(verified)
+    # Still an unreviewed draft to the runbook authority: it authorizes nothing.
+    assert runbook_id(negative).startswith("RB-AUTO-")
 
 
 def test_frontmatter_is_valid_yaml_with_search_keys():
@@ -280,6 +293,39 @@ def test_write_runbook_publishes_to_notion(monkeypatch):
     assert calls[0]["database_id"] == "db-1"
     assert calls[0]["service"] == "checkout-service"
     assert calls[0]["incident_type"] == "high_error_rate"
+
+
+def test_a_failed_run_never_replaces_the_verified_page(monkeypatch):
+    """A verified recovery then a failed run of the same class and service:
+    the failed run's upsert must name a different page, so the verified one
+    is neither archived nor replaced, in Notion or in the semantic index."""
+    titles, indexed = [], []
+
+    async def fake_upsert(api_key, database_id, *, title, markdown_body, service, incident_type, severity):
+        titles.append(title)
+        return {"id": f"page-{len(titles)}", "path": f"https://notion.so/page-{len(titles)}"}
+
+    class _Index:
+        def is_available(self):
+            return True
+
+        def index_runbook(self, runbook_id, **kwargs):
+            indexed.append(runbook_id)
+
+    monkeypatch.setattr("sre_agent.notion_runbooks.upsert_notion_runbook", fake_upsert)
+    monkeypatch.setattr("sre_agent.runbook_index.get_runbook_index", lambda: _Index())
+    ctx = FakeExecutionContext(credentials={"notion_api_key": "secret", "notion_database_id": "db-1"})
+
+    asyncio.run(write_runbook(_inp(verification_status="RESOLVED"), execution_context=ctx))
+    asyncio.run(write_runbook(_inp(verification_status="unresolved"), execution_context=ctx))
+
+    verified_title, negative_title = titles
+    assert verified_title.startswith("RB-AUTO-high_error_rate-checkout-service | ")
+    assert negative_title.startswith("RB-AUTO-high_error_rate-checkout-service-negative | ")
+    assert indexed == [
+        "RB-AUTO-high_error_rate-checkout-service",
+        "RB-AUTO-high_error_rate-checkout-service-negative",
+    ]
 
 
 if __name__ == "__main__":

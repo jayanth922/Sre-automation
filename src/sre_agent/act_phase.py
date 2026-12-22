@@ -613,6 +613,8 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
         error_rate_slope=measured["error_rate_slope"],
         saturation=measured["saturation"],
         still_escalating=measured["still_escalating"],
+        memory_saturation=measured["memory_saturation"],
+        memory_saturation_slope=measured["memory_saturation_slope"],
         hypothesis_confidence=(
             certified.calibrated_probability if certified is not None else confidence
         ),

@@ -1657,6 +1657,8 @@ async def decide_action_approval(
             .values(
                 status=models.ApprovalStatus.APPROVED,
                 approver_user_id=uuid.UUID(str(approver_user_id)),
+                # This path is Slack's: a person pressed the button.
+                decided_by="human",
                 decided_at=now,
             )
         )

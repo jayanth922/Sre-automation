@@ -17,7 +17,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import IntEnum
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,10 @@ class IncidentSignals:
     error_rate_slope: Optional[float] = None  # change in error_rate per minute
     saturation: Optional[float] = None  # resource saturation, 0.0–1.0
     still_escalating: Optional[bool] = None
+    # Memory as a fraction of its limit (1.0 = OOM-kill) and its change per
+    # second. Optional: they only ever raise severity (`_memory_floor`).
+    memory_saturation: Optional[float] = None
+    memory_saturation_slope: Optional[float] = None
 
     # ── Meta ────────────────────────────────────────────────────────
     # Only empirically calibrated diagnosis probability belongs here. Raw
@@ -261,6 +265,47 @@ _MATRIX: dict[tuple[Bucket, Bucket], Severity] = {
 }
 
 
+# How soon memory exhaustion must be to count as imminent. The same 15 minutes
+# past which the urgency score counts an incident as long-running.
+MEMORY_EXHAUSTION_HORIZON_SECONDS = float(
+    os.getenv("SEVERITY_MEMORY_EXHAUSTION_HORIZON_SECONDS", "900")
+)
+
+
+def seconds_to_memory_exhaustion(signals: IncidentSignals) -> Optional[float]:
+    """Seconds until memory reaches its limit at the measured trend: 0 when it
+    already has, None when it is not measured or not rising."""
+    saturation = signals.memory_saturation
+    if saturation is None:
+        return None
+    if saturation >= 1.0:
+        return 0.0
+    slope = signals.memory_saturation_slope
+    if slope is None or slope <= 0:
+        return None
+    return (1.0 - saturation) / slope
+
+
+def _memory_floor(signals: IncidentSignals) -> Optional[Tuple[Severity, float]]:
+    """The least severity an imminent OOM-kill measures, and its countdown.
+
+    A leak fails no request until the container is killed, so impact reads
+    zero errors and the matrix calls it SEV4 minutes before the outage. When
+    memory is at its limit or will reach it within the horizon, the service
+    is about to go down: SEV2 if it faces users or revenue, else SEV3. Only
+    ever raises the matrix's answer, never lowers it.
+    """
+    eta = seconds_to_memory_exhaustion(signals)
+    if eta is None or eta > MEMORY_EXHAUSTION_HORIZON_SECONDS:
+        return None
+    floor = (
+        Severity.SEV2
+        if signals.user_facing or signals.revenue_impacting
+        else Severity.SEV3
+    )
+    return floor, eta
+
+
 def _escalate(sev: Severity) -> Severity:
     if sev is Severity.UNKNOWN:
         return Severity.SEV2
@@ -321,6 +366,16 @@ def classify_severity(signals: IncidentSignals) -> SeverityAssessment:
         )
 
     base = _MATRIX[(ib, ub)]
+    rationale = f"impact={impact:.2f}({ib}) × urgency={urgency:.2f}({ub}) → {base.name}"
+    memory = _memory_floor(signals)
+    if memory is not None and int(base) > int(memory[0]):
+        floor, eta = memory
+        rationale += (
+            f"; memory at {signals.memory_saturation:.0%} of its limit"
+            + (" (OOM-kill)" if eta == 0 else f", reaching it in ~{eta:.0f}s")
+            + f" raises it to {floor.name}"
+        )
+        base = floor
     rounded_up = False
     severity = base
     if (
@@ -330,7 +385,6 @@ def classify_severity(signals: IncidentSignals) -> SeverityAssessment:
         severity = _escalate(base)
         rounded_up = severity != base
 
-    rationale = f"impact={impact:.2f}({ib}) × urgency={urgency:.2f}({ub}) → {base.name}"
     if rounded_up:
         if signals.hypothesis_confidence_calibrated:
             rationale += (

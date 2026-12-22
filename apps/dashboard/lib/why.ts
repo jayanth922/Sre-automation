@@ -676,6 +676,10 @@ export interface ApprovalRecord {
   effective_status: string
   approver_user_id?: string | null
   approver?: { id: string; email: string; full_name?: string | null } | null
+  /** `human` or `harness`: the benchmark harness signs in as an admin account,
+   * so the approver alone cannot tell the two apart. Null: undecided, or
+   * decided before it was recorded. */
+  decided_by?: "human" | "harness" | null
   created_at: string
   expires_at: string
   decided_at?: string | null
@@ -772,8 +776,15 @@ export interface ApprovalsWhy {
 
 function approverField(r: ApprovalRecord, effective: string): Field<string> {
   const a = r.approver
+  const decider = r.decided_by
   if (a && text(a.email)) {
-    return { value: text(a.full_name) ? `${text(a.full_name)} (${text(a.email)})` : text(a.email) }
+    const account = text(a.full_name) ? `${text(a.full_name)} (${text(a.email)})` : text(a.email)
+    if (decider === "harness") return { value: `Benchmark harness, signed in as ${account}` }
+    if (decider === "human") return { value: account }
+    return { value: `${account}; whether a person or the benchmark harness was not recorded` }
+  }
+  if (decider === "harness") {
+    return { value: "Benchmark harness; the account it signed in as is no longer in this organization" }
   }
   if (text(r.approver_user_id)) {
     return { missing: `User ${text(r.approver_user_id).slice(0, 8)}, no longer in this organization.` }

@@ -720,6 +720,7 @@ test("an approved request names its approver and when it was decided", () => {
           effective_status: "approved",
           approver_user_id: "u1",
           approver: { id: "u1", email: "oncall@example.com", full_name: "On Call" },
+          decided_by: "human",
           decided_at: "2026-12-21T12:05:00Z",
         }),
       ],
@@ -741,6 +742,36 @@ test("a pending request past its window reads expired and says it was never mark
   assert.deepEqual(row.status, { label: "expired", tone: "neutral" })
   assert.match(missing(row.closed), /Never marked: the window closed at 2026-12-21 12:30 UTC/)
   assert.match(missing(row.approver), /lapsed/)
+})
+
+test("a harness approval says so, not the admin account it signed in as", () => {
+  const approved = (over: Partial<ApprovalRecord>) =>
+    value(
+      approvalsWhy(
+        [
+          record({
+            status: "approved",
+            effective_status: "approved",
+            approver_user_id: "u1",
+            approver: { id: "u1", email: "oncall@example.com", full_name: "On Call" },
+            decided_at: "2026-12-21T12:05:00Z",
+            ...over,
+          }),
+        ],
+        null,
+        null,
+      ).rows,
+    )[0]
+  assert.equal(
+    value(approved({ decided_by: "harness" }).approver),
+    "Benchmark harness, signed in as On Call (oncall@example.com)",
+  )
+  // Decided before the marker was kept: neither a person nor the harness is claimed.
+  assert.match(value(approved({ decided_by: null }).approver), /On Call .*not recorded/)
+  assert.match(
+    value(approved({ decided_by: "harness", approver: null, approver_user_id: null }).approver),
+    /^Benchmark harness;/,
+  )
 })
 
 test("an open request has no approver and is still open", () => {
