@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,14 @@ class QueryPlan:
     # to (None = the whole cluster), so the console can say what it answered.
     unit: Optional[str] = None
     service: Optional[str] = None
+    # Also set by plan_for_profile, so the console can state what was read
+    # rather than leave a misread question to look like an answer.
+    kind: Optional[str] = None
+    window: Optional[str] = None
+    by_service: bool = False
+    note: str = ""
+    # The same measure as a five-minute reading, to draw how it moved.
+    history: str = ""
 
 
 @dataclass
@@ -266,21 +274,104 @@ def plan_and_generate(question: str) -> QueryPlan:
 # database histogram) are refused rather than answered from metrics the
 # cluster may not have.
 
-_PROFILE_KINDS = ("error_rate", "error_count", "latency", "traffic", "saturation")
+# Each rule below exists because the shared parser's guess would answer another
+# question: a whole-cluster total for "each service", p95 for "p90". What cannot
+# be answered as asked is refused with a reason.
+
+_WHAT_IT_READS = (
+    "Ask about error rate, failed requests, response time, traffic, CPU or memory: "
+    "those are the signals this cluster's metrics profile names."
+)
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+# What a service name often ends or starts with, and people leave out.
+_GENERIC_NAME_PARTS = {"service", "svc", "api", "app", "server"}
 
 
 def match_service(question: str, services: List[str]) -> Optional[str]:
     """The longest of `services` named as a whole word in the question."""
     q = " ".join(question.lower().split())
-    hits = [
-        s for s in services
-        if s and re.search(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", q)
-    ]
+    hits = [s for s in services if s and _word(s.lower()).search(q)]
     return max(hits, key=len) if hits else None
 
 
 def _label_value(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _word(text: str) -> "re.Pattern[str]":
+    return re.compile(rf"(?<![\w-]){re.escape(text)}(?![\w-])")
+
+
+def _named_services(q: str, services: List[str]) -> Tuple[List[str], str]:
+    """Every service the question names, and the question without the names, so
+    "payment-service" is not read as a question about payments."""
+    found: List[str] = []
+    for name in sorted((s for s in services if s), key=len, reverse=True):
+        rest = _word(name.lower()).sub(" ", q)
+        if rest != q:
+            found.append(name)
+            q = rest
+    short: Dict[str, List[str]] = {}
+    for name in services:
+        parts = [p for p in name.lower().split("-") if p]
+        core = "-".join(p for p in parts if p not in _GENERIC_NAME_PARTS)
+        # "checkout" for checkout-service, "gateway" for api-gateway.
+        if core and core != name.lower():
+            short.setdefault(core, []).append(name)
+    for core, names in short.items():
+        pattern = re.compile(rf"(?<![\w-]){re.escape(core)}s?(?![\w-])")
+        if len(names) == 1 and pattern.search(q):
+            q = pattern.sub(" ", q)
+            if names[0] not in found:
+                found.append(names[0])
+    return sorted(found), " ".join(q.split())
+
+
+def _console_window(q: str) -> Tuple[Optional[str], str]:
+    """(window, "") or (None, why the period cannot be read)."""
+    if re.search(r"\b(yesterday|ago|since|between|week|weeks|month|months|year)\b", q):
+        return None, "It can only look back from now, for a time window of 24 hours at most. Try \"over the last 6 hours\"."
+    if re.search(r"\bhalf (an )?hour\b", q):
+        return "30m", ""
+    m = re.search(r"(?<!\w)(\d+)\s*-?\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b", q)
+    if m:
+        window = f"{int(m.group(1))}{m.group(2)[0]}"
+        seconds = int(m.group(1)) * _UNIT_SECONDS[m.group(2)[0]]
+        if seconds > _MAX_WINDOW_HOURS * 3600:
+            return None, "The time window can be 24 hours at most."
+        if seconds < 60:
+            return None, "The time window must be at least 1 minute."
+        return window, ""
+    if re.search(r"\b(today|day)\b", q):
+        return "24h", ""
+    if re.search(r"(?<!per )\b(hour|hr)\b", q):
+        return "1h", ""
+    return "5m", ""
+
+
+def _console_kind(q: str) -> Optional[str]:
+    failed = re.search(r"\b(fail(s|ed|ing|ures?)?|errors?|5xx)\b", q)
+    how_many = re.search(r"\b(how many|number of|count)\b", q)
+    if failed:
+        return "error_count" if how_many else "error_rate"
+    if re.search(r"\b(latency|slow|slower|slowest|fastest|response times?|duration|p\d\d)\b", q):
+        return "latency"
+    if how_many and "request" in q:
+        return "request_count"
+    if re.search(r"\b(traffic|throughput|rps|request rate|requests per|busiest)\b", q):
+        return "traffic"
+    if "cpu" in q:
+        return "cpu"
+    return "memory" if "memory" in q else None
+
+
+def _console_quantile(q: str) -> Tuple[Optional[float], str]:
+    if re.search(r"\b(average|avg|mean)\b", q):
+        return None, "It reads response time as a percentile, not an average. Ask for the median, p95 or p99."
+    if "median" in q:
+        return 0.5, ""
+    m = re.search(r"\bp(\d\d)\b|\b(\d\d)th\b", q)
+    return (int(m.group(1) or m.group(2)) / 100 if m else 0.95), ""
 
 
 def plan_for_profile(
@@ -292,46 +383,96 @@ def plan_for_profile(
     from sre_agent import metrics_profile as mp
 
     steps = ["parse intent", "generate PromQL from this cluster's profile", "validate query", "execute"]
-    intent = parse_intent(question)
-    if intent is None or intent.metric_kind not in _PROFILE_KINDS:
-        return QueryPlan(
-            question, steps, intent, "", False,
-            "Ask about error rate, error count, latency, traffic, or CPU/memory: "
-            "those are the signals this cluster's metrics profile names.",
-        )
-    service = match_service(question, services or [])
-    intent.service = service
-    w = intent.window
-    svc = f'{cfg["service_label"]}="{_label_value(service)}"' if service else ""
+
+    def refuse(reason: str) -> QueryPlan:
+        return QueryPlan(question, steps, None, "", False, reason)
+
+    known = services or []
+    named, q = _named_services(" ".join(question.lower().split()), known)
+    if re.search(r"\bwhy\b", q):
+        return refuse("This page reads numbers and cannot explain a cause. The incident page shows what the agent found.")
+    if re.search(r"\b(database|db|provider)\b", q):
+        return refuse(_WHAT_IT_READS)
+    kind = _console_kind(q)
+    if kind is None or (not named and re.search(r"\bpayments?\b", q)):
+        return refuse(_WHAT_IT_READS)
+    unknown = re.search(r"(?<![\w-])[\w-]+-(?:service|svc|api|gateway)(?![\w-])", q)
+    if unknown:
+        listed = f" The ones it can see are {', '.join(sorted(known))}." if known else ""
+        return refuse(f"No service called {unknown.group(0)} has had requests lately.{listed}")
+    window, why = _console_window(q)
+    if window is None:
+        return refuse(why)
+    quantile, why = _console_quantile(q) if kind == "latency" else (0.95, "")
+    if quantile is None:
+        return refuse(why)
+
+    label = cfg["service_label"]
+    by_service = len(named) > 1 or (
+        not named
+        and bool(re.search(r"\bservices\b|\b(each|every|per|by|which|what|any) service\b|\b(slowest|fastest|busiest)\b", q))
+    )
+    service = named[0] if len(named) == 1 else None
+    if service:
+        svc = f'{label}="{_label_value(service)}"'
+    elif named:
+        svc = f'{label}=~"{_label_value("|".join(re.escape(n) for n in named))}"'
+    else:
+        svc = ""
     sel = mp._sel(cfg, svc)
     err = mp._sel(cfg, svc, f'{cfg["status_label"]}=~"{_label_value(cfg["error_regex"])}"')
     req, hist = cfg["request_metric"], f'{cfg["latency_histogram"]}_bucket'
     allowed = {req, hist}
+    total = f"sum by ({label})" if by_service else "sum"
+    note = ""
+
+    def failures(fn: str, w: str) -> str:
+        # The error counter has no series until the first failure. Beside real
+        # traffic that is a zero; with no traffic it stays "no reading".
+        if by_service:
+            return f"({total} ({fn}({req}{err}[{w}])) or {total} ({fn}({req}{sel}[{w}])) * 0)"
+        return f"({total}({fn}({req}{err}[{w}])) or vector(0))"
+
+    def render(w: str) -> str:
+        every = f"{total} (rate({req}{sel}[{w}]))" if by_service else f"{total}(rate({req}{sel}[{w}]))"
+        if kind in ("error_rate", "error_count"):
+            return f"{failures('rate', w)} / ({every} > 0) * 100"
+        if kind == "latency":
+            le = f"{label}, le" if by_service else "le"
+            return f"histogram_quantile({quantile:g}, sum by ({le}) (rate({hist}{sel}[{w}]))) * 1000"
+        return every
+
     unit: Optional[str]
-    if intent.metric_kind == "error_rate":
-        promql = f"(sum(rate({req}{err}[{w}])) or vector(0)) / (sum(rate({req}{sel}[{w}])) > 0) * 100"
-        unit = "%"
-    elif intent.metric_kind == "error_count":
-        promql = f"sum(increase({req}{err}[{w}]))"
-        unit = "errors"
-    elif intent.metric_kind == "latency":
-        promql = f"histogram_quantile({intent.quantile}, sum by (le) (rate({hist}{sel}[{w}]))) * 1000"
-        unit = "ms"
-    elif intent.metric_kind == "traffic":
-        promql = f"sum(rate({req}{sel}[{w}]))"
-        unit = "req/s"
-    else:
+    if kind in ("cpu", "memory"):
         # The profile's CPU and memory queries are whole expressions the admin
         # wrote, cluster-wide by construction; they run as saved, and may use
         # only the identifiers they already contain.
-        q = " ".join(question.lower().split())
-        key = "cpu_query" if "cpu" in q else "mem_query"
-        promql = cfg[key]
+        promql = history = cfg["cpu_query" if kind == "cpu" else "mem_query"]
         allowed = set(_identifiers_to_check(promql))
         unit = None
-        intent.service = service = None
+        if named or by_service:
+            note = f"The saved {'CPU' if kind == 'cpu' else 'memory'} query covers the whole cluster, so this is not split by service."
+        service, by_service, window = None, False, None
+    else:
+        history = render("5m")
+        if kind == "error_count":
+            promql, unit = failures("increase", window), "failed"
+        elif kind == "request_count":
+            requests = f"{total} (increase({req}{sel}[{window}]))" if by_service else f"{total}(increase({req}{sel}[{window}]))"
+            promql, unit = requests, "requests"
+        else:
+            promql = render(window)
+            unit = {"error_rate": "%", "latency": "ms", "traffic": "req/s"}[kind]
+        if by_service:
+            allowed.add("or")  # only the grouped template above writes one
     valid, reason = validate_promql(promql, frozenset(allowed))
-    return QueryPlan(question, steps, intent, promql, valid, reason, unit=unit, service=service)
+    if valid and not by_service:
+        valid, reason = validate_promql(history, frozenset(allowed))
+    return QueryPlan(
+        question, steps, QueryIntent(kind, service, window or "5m", quantile), promql, valid, reason,
+        unit=unit, service=service, kind=kind, window=window, by_service=by_service, note=note,
+        history="" if by_service else history,
+    )
 
 
 # ── Production-grade augmentation: live catalog, real parser, LLM fallback ──

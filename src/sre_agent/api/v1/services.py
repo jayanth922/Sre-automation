@@ -6,6 +6,7 @@ not one demo's. Services with no samples simply don't appear; missing metrics
 return nulls rather than synthetic data.
 """
 import asyncio
+import logging
 import math
 import os
 import re
@@ -23,6 +24,7 @@ from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.multitenant.slack_oauth import resolve_slack_bot_token
 from sre_agent.tenant_http import tenant_client
 
+logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/clusters",
     tags=["services"],
@@ -802,6 +804,10 @@ async def get_cluster_metrics(
     return {"errors": r(errors), "latency": r(latency, 0), "cpu": r(cpu), "mem": r(mem)}
 
 
+def _window_seconds(window: Optional[str]) -> int:
+    return int(window[:-1]) * {"m": 60, "h": 3600, "d": 86400, "s": 1}[window[-1]] if window else 0
+
+
 @router.post("/{cluster_id}/query")
 async def cluster_nl_query(
     cluster_id: uuid.UUID,
@@ -830,6 +836,13 @@ async def cluster_nl_query(
         "data": None,
         "unit": None,
         "service": None,
+        "kind": None,
+        "window": None,
+        "quantile": None,
+        "by_service": False,
+        "note": None,
+        # How the measure moved, null when there is one number per service.
+        "history": None,
         "error": None,
     }
     base = _prom_base(cluster)
@@ -854,7 +867,15 @@ async def cluster_nl_query(
         )
         plan = plan_for_profile(question, cfg, services)
         result.update(
-            promql=plan.promql, valid=plan.valid, unit=plan.unit, service=plan.service
+            promql=plan.promql,
+            valid=plan.valid,
+            unit=plan.unit,
+            service=plan.service,
+            kind=plan.kind,
+            window=plan.window,
+            quantile=plan.intent.quantile if plan.intent else None,
+            by_service=plan.by_service,
+            note=plan.note or None,
         )
         if not plan.valid:
             result["error"] = plan.reason
@@ -864,9 +885,24 @@ async def cluster_nl_query(
             data = resp.json()
             if data.get("status") == "success":
                 result["executed"] = True
-                result["data"] = data["data"]["result"]
+                # A ratio over no requests is NaN, which is no reading.
+                result["data"] = [row for row in data["data"]["result"] if math.isfinite(float(row["value"][1]))]
             else:
                 result["error"] = f"Prometheus rejected the query: {data.get('error') or 'no reason given'}"
-        except Exception as e:
-            result["error"] = f"Execution failed: {e}"
+        except Exception as exc:
+            result["error"] = f"Prometheus could not be read. {_failure_reason(exc)}"
+        if result["data"] and plan.history:
+            hours = min(h for h in _TREND_STEPS if h * 3600 >= _window_seconds(plan.window))
+            stamps = _trend_window(hours)
+            try:
+                points = await _query_range(client, base, plan.history, stamps)
+                result["history"] = {
+                    "start": stamps[0],
+                    "step_seconds": stamps.step,
+                    "hours": hours,
+                    "series": _trend_series(points, stamps, 3),
+                }
+            except Exception as exc:
+                # The number asked for was read; only the drawing is missing.
+                logger.warning("metrics question: history not read: %s", _failure_reason(exc))
     return result

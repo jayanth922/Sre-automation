@@ -246,6 +246,13 @@ export interface NLQueryResult {
   unit?: string | null
   /** The service the answer is scoped to; null means the whole cluster. */
   service?: string | null
+  kind?: "error_rate" | "error_count" | "latency" | "request_count" | "traffic" | "cpu" | "memory" | null
+  /** The period the number covers, such as "30m" or "24h"; null for a saved query. */
+  window?: string | null
+  quantile?: number | null
+  by_service?: boolean
+  note?: string | null
+  history?: { start: number; step_seconds: number; hours: number; series: (number | null)[] } | null
   error: string | null
 }
 
