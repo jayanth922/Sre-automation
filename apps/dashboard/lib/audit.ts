@@ -112,3 +112,104 @@ export function byDay<T extends { timestamp: string }>(rows: readonly T[]): { da
   }
   return out
 }
+
+export interface AuditFact {
+  label: string
+  text: string
+  /** The text is a command, to be shown as one. */
+  code?: boolean
+}
+
+export interface AuditReading {
+  container: string
+  rows: { name: string; value: string }[]
+}
+
+export interface AuditRecord {
+  facts: AuditFact[]
+  /** What a read-only look returned, one entry per container. */
+  readings: AuditReading[]
+}
+
+type Obj = Record<string, unknown>
+const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {})
+const word = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : typeof v === "number" ? String(v) : null)
+const copies = (n: string) => `${n} ${n === "1" ? "copy" : "copies"}`
+
+function clock(v: unknown): string | null {
+  const t = typeof v === "string" ? new Date(v) : null
+  return t && !Number.isNaN(t.getTime()) ? `${t.toISOString().slice(11, 19)} UTC` : null
+}
+
+function executionDetail(v: unknown): Obj {
+  if (typeof v !== "string") return obj(v)
+  try {
+    return obj(JSON.parse(v))
+  } catch {
+    // A refusal or failure stores a plain sentence here.
+    return v.trim() ? { detail: v.trim() } : {}
+  }
+}
+
+/** The stored record as labelled lines. A line the record cannot support is left out. */
+export function auditRecord(d: Record<string, unknown>): AuditRecord {
+  const params = obj(d.parameters)
+  const ran = executionDetail(d.execution_detail)
+  const type = word(d.action_type)?.toLowerCase()
+  const applied = ran.applied === true
+  const readOnly = ran.mutated === false
+  const facts: AuditFact[] = []
+  const add = (label: string, text: string | null, code = false) => {
+    if (text) facts.push(code ? { label, text, code } : { label, text })
+  }
+
+  add("Why", word(params.reason) ?? word(params.purpose) ?? word(params.note) ?? "No reason was stored with this action.")
+
+  const bound = obj(params.rollback_binding)
+  const before = Object.keys(bound).length ? bound : obj(params.precondition)
+  if (readOnly) add("What changed", "Nothing. Sentinel only read the settings.")
+  else if (ran.dry_run === true) add("What changed", "Nothing. This was a trial run.")
+  else if (applied && type === "scale") {
+    const from = word(params.current_replicas) ?? word(before.expected_replicas)
+    const to = word(ran.replicas) ?? word(params.replicas)
+    add("What changed", to && (from ? `${copies(from)} became ${to}.` : `The service was set to ${copies(to)}.`))
+  } else if (applied && type === "rollback") {
+    const from = word(bound.expected_revision)
+    const to = word(bound.to_revision)
+    add("What changed", from && to ? `Version ${from} was replaced by version ${to}.` : "The service went back to an earlier version.")
+  } else if (applied && type === "restart") add("What changed", "Every running copy was replaced with a new one. The version and settings stayed the same.")
+
+  const seen = word(before.expected_revision) ? `version ${word(before.expected_revision)}` : word(before.expected_replicas) ? copies(word(before.expected_replicas)!) : null
+  const at = clock(before.observed_at)
+  if (seen) add("Safety check", `The service was running ${seen}${at ? ` at ${at}` : ""}. The change was allowed only if that was still true.`)
+
+  const status = word(ran.status)
+  const detail = word(ran.error) ?? word(ran.detail)
+  if (applied) add("Result", "The cluster accepted the change.")
+  else if (!readOnly && (status || detail)) add("Result", [status && !/^ok$/i.test(status) ? status : null, detail].filter(Boolean).join(": ") || null)
+
+  if (applied) add("To undo it", word(d.rollback_command), true)
+
+  const readings: AuditReading[] = []
+  if (readOnly && Array.isArray(ran.containers)) {
+    for (const c of ran.containers.map(obj)) {
+      const rows: { name: string; value: string }[] = []
+      const row = (name: string, value: string | null) => { if (value) rows.push({ name, value }) }
+      const [limits, requests] = [obj(c.limits), obj(c.requests)]
+      const share = (k: string) => {
+        const [r, l] = [word(requests[k]), word(limits[k])]
+        return [r && `${r} reserved`, l && `${l} at most`].filter(Boolean).join(", ") || null
+      }
+      row("Copies running", word(ran.replicas))
+      row("Image", word(c.image))
+      row("CPU", share("cpu"))
+      row("Memory", share("memory"))
+      const elsewhere = new Set(Array.isArray(c.indirected_env) ? c.indirected_env : [])
+      for (const [k, v] of Object.entries(obj(c.env))) {
+        row(k, elsewhere.has(k) ? "Set in a ConfigMap or secret, so its value was not read" : v === "" ? "Empty" : word(v) ?? (typeof v === "boolean" ? String(v) : "No value"))
+      }
+      readings.push({ container: word(c.container) ?? "Container", rows })
+    }
+  }
+  return { facts, readings }
+}

@@ -6,7 +6,10 @@ import {
   fmtSpan,
   incidentName,
   incidentService,
+  nestBranches,
+  problemName,
   runSubject,
+  runbookFacts,
   serviceBudgetView,
   sourceTag,
   trendLines,
@@ -86,4 +89,13 @@ test("a budget says how many hours it rests on, and needs at least one", () => {
   assert.match(note(0.5) ?? "", /too early/)
   assert.equal(note(5), "Prometheus has 5 hours of readings for the last 24 hours, and the budgets cover only those.")
   assert.equal(note(24), null)
+})
+
+test("a runbook's properties read as words, and an empty one says so", () => {
+  const rb = { id: "1", title: "OOM", service: "checkout-service", incident_type: "oom", severity: "high", path: "", alert_name: "—", owner_team: "Checkout" }
+  assert.deepEqual(runbookFacts(rb).map((f) => `${f.label}: ${f.text}`), [
+    "Alerts: Not filled in", "Service: checkout-service", "Problem it covers: Out of memory", "Severity: High", "Owned by: Checkout",
+  ])
+  assert.equal(problemName("high_error_rate"), "High error rate")
+  assert.equal(nestBranches("## Mitigation\n## Branch A\ntext ## Branch"), "## Mitigation\n### Branch A\ntext ## Branch")
 })

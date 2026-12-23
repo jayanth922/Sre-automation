@@ -49,7 +49,7 @@ def library():
 def test_the_shipped_runbooks_parse_into_branches_with_their_alerts(library):
     oom = next(rb for rb in library if rb.title == "oom-memory")
 
-    assert oom.addresses("CheckoutServiceOOMKilled")
+    assert oom.addresses("CheckoutMemoryApproachingLimit")
     assert not oom.addresses("PaymentProviderDown")
     assert [b.heading for b in oom.branches] == [
         "Branch A — Action: none, close the incident",
@@ -61,7 +61,7 @@ def test_the_shipped_runbooks_parse_into_branches_with_their_alerts(library):
 
 def test_a_prescribed_fix_is_authorized_and_names_its_branch(library):
     verdict = authorize_plan(
-        [_act("restart", "deployment/checkout-service")], library, "CheckoutServiceOOMKilled"
+        [_act("restart", "deployment/checkout-service")], library, "CheckoutMemoryApproachingLimit"
     )
 
     assert verdict.authorized
@@ -72,7 +72,7 @@ def test_a_prescribed_fix_is_authorized_and_names_its_branch(library):
 
 def test_an_action_no_runbook_prescribes_is_refused(library):
     verdict = authorize_plan(
-        [_act("scale", "checkout-service", replicas=4)], library, "CheckoutServiceOOMKilled"
+        [_act("scale", "checkout-service", replicas=4)], library, "CheckoutMemoryApproachingLimit"
     )
 
     assert not verdict.authorized
@@ -245,7 +245,7 @@ def _notion(pages):
     return [_Tool("search_runbooks", search), _Tool("get_runbook_content", content)]
 
 
-def _state(alert="CheckoutServiceOOMKilled", service="checkout-service"):
+def _state(alert="CheckoutMemoryApproachingLimit", service="checkout-service"):
     return {
         "metadata": {},
         "alert_context": AlertContext(
@@ -305,8 +305,8 @@ def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, o
     assert "THE RUNBOOKS ABOVE ARE THE ONLY PERMITTED FIXES" in seen["prompts"][0]
     search, content = oom_notion
     assert search.calls == [{
-        "query": "CheckoutServiceOOMKilled",
-        "alert_name": "CheckoutServiceOOMKilled",
+        "query": "CheckoutMemoryApproachingLimit",
+        "alert_name": "CheckoutMemoryApproachingLimit",
         "service": "checkout-service",
     }]
     assert content.calls == [{"page_id": "p-oom"}]
@@ -348,7 +348,7 @@ def test_the_planner_discards_a_fix_the_runbook_does_not_prescribe(monkeypatch, 
     plan = asyncio.run(graph_builder._planner_node(_state(), oom_notion))["remediation_plan"]
 
     assert [(a.action_type, a.target) for a in plan.actions] == [("escalate", "checkout-service")]
-    assert "No runbook for CheckoutServiceOOMKilled prescribes scale checkout-service" in plan.runbook_gap
+    assert "No runbook for CheckoutMemoryApproachingLimit prescribes scale checkout-service" in plan.runbook_gap
     assert "Automated remediation is not possible" in plan.runbook_gap
     assert plan.actions[0].parameters["reason"] == plan.runbook_gap
     # The diagnosis survives; only the invented remedy is dropped.
@@ -406,7 +406,7 @@ def test_a_planner_without_runbook_tools_says_it_could_not_check(monkeypatch):
     _model(monkeypatch, [])
     result = asyncio.run(graph_builder._planner_node(_state(), []))
     gap = result["remediation_plan"].runbook_gap
-    assert gap.startswith("The runbooks for CheckoutServiceOOMKilled could not be checked")
+    assert gap.startswith("The runbooks for CheckoutMemoryApproachingLimit could not be checked")
 
 
 def test_the_approval_message_leads_with_the_gap():

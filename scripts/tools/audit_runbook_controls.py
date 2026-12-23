@@ -46,8 +46,8 @@ CONTROLS = [
     (
         "remove the numeric threshold from the latency do-nothing branch",
         "high-latency.md",
-        r" — checkout p95 below \*\*1\.5 s\*\*,\npayment p95 below \*\*1\.0 s\*\*,"
-        r" inventory db p90 below \*\*1\.0 s\*\*",
+        r": checkout p95 below \*\*1\.5 s\*\*, payment p95 below \*\*1\.0 s\*\*,"
+        r" inventory database p90 below \*\*1\.0 s\*\*",
         "inventory_subthreshold_slow_queries",
     ),
     (

@@ -11,11 +11,10 @@ connection, then adds the curated runbooks with every property set.
 
 Where the pages come from
 -------------------------
-Titles and properties come from the v3 corpus snapshot, because search ranks on
-properties alone and those are the values retrieval was measured with. Bodies
-come from `examples/meridian/runbooks/` where a draft has the same title, since
-the drafts are newer, and from the snapshot otherwise. `RB-AUTO` pages are left
-out: they are unreviewed drafts and authorize nothing.
+Each page is a file in `examples/meridian/runbooks/`: a title, its properties
+and its body. The v3 corpus snapshot decides which titles belong to the library
+and supplies the properties a file leaves out (Tags, Environment). `RB-AUTO`
+pages are left out: they are unreviewed drafts and authorize nothing.
 
 Re-running is safe. An existing "SRE Runbooks" database is reused, missing
 properties and pages are added, and a page that is already there is never
@@ -44,7 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts" / "tools"))
 
-from publish_meridian_runbooks import _round_trips, _title_of  # noqa: E402
+from publish_meridian_runbooks import _round_trips, _title_of, split_draft  # noqa: E402
 
 from sre_agent.notion_runbooks import (  # noqa: E402
     _BASE,
@@ -52,7 +51,7 @@ from sre_agent.notion_runbooks import (  # noqa: E402
     _all_block_children,
     _all_database_pages,
     _append_children,
-    _blocks_to_markdown,
+    _blocks_to_display_markdown,
     _find,
     _headers,
     _markdown_to_blocks,
@@ -93,19 +92,24 @@ def load_library(snapshot: Path, drafts: Path) -> List[Entry]:
     bodies = {}
     for path in sorted(drafts.glob("*.md")):
         text = path.read_text()
-        bodies[_title_of(text)] = (text, path.name)
+        bodies[_title_of(text)] = (*split_draft(text), path.name)
 
     entries = []
     for page in json.loads(snapshot.read_text())["pages"]:
         title = page["properties"]["Name"]
         if title.startswith("RB-AUTO"):
             continue
-        body, source = bodies.pop(title, (page["content"], "snapshot"))
+        if title not in bodies:
+            raise SystemExit(f"no draft for {title!r} in {drafts}")
+        written, body, source = bodies.pop(title)
         properties = {
-            name: page["properties"].get(name) or ""
+            name: value
             for name in PROPERTY_TYPES
-            if page["properties"].get(name)
+            if (value := written.get(name) or page["properties"].get(name))
         }
+        empty = [name for name in PROPERTY_TYPES if name not in properties]
+        if empty:
+            raise SystemExit(f"{source} leaves these properties empty: {empty}")
         entries.append(Entry(title, properties, body, source))
 
     if bodies:
@@ -253,7 +257,7 @@ async def verify(
             if served != entry.properties.get(name, ""):
                 problems.append(f"{entry.title}: {name} reads back as {served!r}")
         blocks = await _all_block_children(client, api_key, page["id"])
-        if _blocks_to_markdown(blocks).strip() != entry.body.strip():
+        if _blocks_to_display_markdown(blocks).strip() != entry.body.strip():
             problems.append(f"{entry.title}: the body reads back differently")
     return problems
 

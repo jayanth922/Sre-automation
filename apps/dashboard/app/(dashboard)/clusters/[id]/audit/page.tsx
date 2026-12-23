@@ -8,11 +8,40 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { type AuditEvent, apiErrorDetail, fmtDateTimeUTC, timeAgo } from "@/lib/console"
-import { auditSentence, byDay, outcomeTone, readDetails } from "@/lib/audit"
+import { auditRecord, auditSentence, byDay, outcomeTone, readDetails } from "@/lib/audit"
 
 const PAGE = 100
 // The API caps one request at 500 rows.
 const MAX_ROWS = 500
+
+function FullRecord({ json }: { json: Record<string, unknown> }) {
+  const { facts, readings } = auditRecord(json)
+  return (
+    <div className="sx-record">
+      <dl>
+        {facts.map((f) => (
+          <div key={f.label}>
+            <dt>{f.label}</dt>
+            <dd>{f.code ? <code>{f.text}</code> : f.text}</dd>
+          </div>
+        ))}
+      </dl>
+      {readings.map((r) => (
+        <table className="sx-tbl" key={r.container}>
+          <caption>What it read from {r.container}</caption>
+          <thead><tr><th className="l">Setting</th><th className="l">Value</th></tr></thead>
+          <tbody>
+            {r.rows.map((x) => <tr key={x.name}><td className="l">{x.name}</td><td className="l">{x.value}</td></tr>)}
+          </tbody>
+        </table>
+      ))}
+      <details className="sx-raw">
+        <summary>Show the record exactly as stored</summary>
+        <pre className="sx-logbox">{JSON.stringify(json, null, 2)}</pre>
+      </details>
+    </div>
+  )
+}
 
 export default function AuditPage() {
   const { id } = useParams<{ id: string }>()
@@ -88,7 +117,7 @@ export default function AuditPage() {
                           {d.json && (
                             <details className="sx-raw">
                               <summary>Full record</summary>
-                              <pre className="sx-logbox">{JSON.stringify(d.json, null, 2)}</pre>
+                              <FullRecord json={d.json} />
                             </details>
                           )}
                         </div>

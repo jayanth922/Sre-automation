@@ -231,6 +231,15 @@
 .sx-rec .when{font-size:13px;color:var(--ink3);display:flex;flex-direction:column;align-items:flex-end;gap:5px;white-space:nowrap}
 .sx-rec .acts{display:flex;gap:4px 18px;flex-wrap:wrap;margin-top:8px;font-size:13.5px}
 .sx-rec .sx-raw[open]{width:100%}
+.sx-record{margin-top:10px;padding:4px 0 2px;border-top:1px solid var(--rule);font-size:14px}
+.sx-record dl>div{display:grid;grid-template-columns:120px minmax(0,1fr);gap:2px 18px;padding:8px 0}
+.sx-record dt{color:var(--ink3)}
+.sx-record dd{margin:0;max-width:76ch;line-height:1.5;overflow-wrap:anywhere}
+.sx-record dd code{font-family:var(--f-mono);font-size:12.5px}
+.sx-record table{margin:8px 0 12px}
+.sx-record caption{text-align:left;color:var(--ink3);padding-bottom:6px}
+.sx-record td{overflow-wrap:anywhere}
+@media(max-width:640px){.sx-record dl>div{grid-template-columns:minmax(0,1fr)}}
 .sx-pager{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px 24px;margin-top:14px;font-size:14px;color:var(--ink2)}
 .sx-pager div{display:flex;align-items:center;gap:2px}
 .sx-pager button{background:none;border:none;border-radius:6px;padding:7px 11px;font:inherit;color:var(--agent);cursor:pointer;font-variant-numeric:tabular-nums}
@@ -333,6 +342,9 @@
 .sx-doc p{margin:0 0 12px}
 .sx-doc h3,.sx-doc h4{font-weight:650;line-height:1.35;margin:22px 0 6px}
 .sx-doc h3{font-size:17px}.sx-doc h4{font-size:15px}
+.sx-runbook .sx-doc h3:not(:first-child){margin-top:28px;padding-top:20px;border-top:1px solid var(--rule)}
+.sx-runbook .sx-doc h4{font-size:16px;color:var(--agent)}
+.sx-runbook .sx-doc pre{white-space:pre-wrap}
 .sx-doc ul,.sx-doc ol{margin:0 0 12px;padding-left:22px}
 .sx-doc ul{list-style:disc}.sx-doc ol{list-style:decimal}
 .sx-doc li{margin-bottom:5px}.sx-doc li::marker{color:var(--ink3)}

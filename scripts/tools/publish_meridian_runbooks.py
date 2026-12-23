@@ -15,7 +15,7 @@ What it checks before writing
 1. Every draft has an H1, and that H1 matches exactly one live page title.
    Title drift would orphan a rewrite, or worse, create a second page.
 2. Every draft round-trips byte-for-byte through `_markdown_to_blocks` ->
-   `_blocks_to_markdown`. If a draft cannot survive the block encoding, the
+   `_blocks_to_display_markdown`. If a draft cannot survive the block encoding, the
    agent would not read back what was audited.
 3. With `--audit-corpus`, the drafts score 22/22 as an overlay first.
 
@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -52,7 +53,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from sre_agent.notion_runbooks import (  # noqa: E402
-    _blocks_to_markdown,
+    _blocks_to_display_markdown,
     _markdown_to_blocks,
     list_notion_runbooks,
     replace_notion_page_body,
@@ -71,21 +72,52 @@ def _title_of(markdown: str) -> str:
     return ""
 
 
+_PROPERTY = re.compile(r"^\*\*([A-Z][A-Za-z ]+):\*\* (.+)$")
+
+
+def split_draft(markdown: str) -> Tuple[Dict[str, str], str]:
+    """A draft's page properties and its body.
+
+    A draft opens with its title and one ``**Name:** value`` line per property.
+    Notion shows both above the page, so they are not repeated in the body.
+    """
+    lines = markdown.strip().splitlines()
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    properties: Dict[str, str] = {}
+    for index, line in enumerate(lines):
+        found = _PROPERTY.match(line)
+        if found:
+            properties[found[1]] = found[2].strip()
+        elif line.strip():
+            return properties, "\n".join(lines[index:]).strip()
+    return properties, ""
+
+
+def body_of(markdown: str) -> str:
+    return split_draft(markdown)[1]
+
+
 def _notion_echo(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The blocks as Notion hands them back — with `plain_text` filled in."""
+    """The blocks as Notion hands them back: `plain_text` and `href` filled in."""
     out = []
     for block in blocks:
         kind = block["type"]
         inner = dict(block[kind])
         inner["rich_text"] = [
-            {**rt, "plain_text": rt["text"]["content"]} for rt in inner.get("rich_text", [])
+            {
+                **rt,
+                "plain_text": rt["text"]["content"],
+                "href": (rt["text"].get("link") or {}).get("url"),
+            }
+            for rt in inner.get("rich_text", [])
         ]
         out.append({**block, kind: inner})
     return out
 
 
 def _round_trips(markdown: str) -> bool:
-    encoded = _blocks_to_markdown(_notion_echo(_markdown_to_blocks(markdown)))
+    encoded = _blocks_to_display_markdown(_notion_echo(_markdown_to_blocks(markdown)))
     return encoded.strip() == markdown.strip()
 
 
@@ -127,7 +159,7 @@ async def run(args: argparse.Namespace) -> int:
     problems: List[str] = []
     plan: List[Tuple[Path, str, str, int]] = []
     for title, path in drafts.items():
-        body = path.read_text()
+        body = body_of(path.read_text())
         matches = by_title.get(title, [])
         if len(matches) != 1:
             problems.append(
@@ -170,7 +202,7 @@ async def run(args: argparse.Namespace) -> int:
 
     print("\npublishing...")
     for path, page_id, title, _ in plan:
-        written = await replace_notion_page_body(api_key, page_id, path.read_text())
+        written = await replace_notion_page_body(api_key, page_id, body_of(path.read_text()))
         print(f"  {title}: {written} blocks written")
 
     print(
