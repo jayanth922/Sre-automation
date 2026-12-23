@@ -93,5 +93,4 @@ allow/deny boundaries with:
 bash scripts/ci/check_live_rbac.sh sentinel default default
 ```
 
-For a reference-client overlay (signals MCP + allowlist), see
-`examples/meridian/deployment/`.
+For a sample overlay (an extra tool server and its allowlist), see `examples/`.

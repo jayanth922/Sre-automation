@@ -184,7 +184,7 @@ def actionable_bundle(
 
     * **12 same-service bundles, 12 correct.** `PodCrashLooping` ↔
       `PodOOMKilled` on one service is one pod failing once;
-      `PaymentServiceHighErrorRate` ↔ `PaymentProviderDown` is one outage seen
+      a high error rate and a provider-down alert are one outage seen
       twice. Every one of these was a real duplicate of an open incident.
     * **6 cross-service, text-similarity-only bundles, 3 wrong.**
       `[thumb-worker] PodCrashLooping` ↔ `[ocr-extractor] PodCrashLooping`
@@ -193,9 +193,8 @@ def actionable_bundle(
       each with its own memory limit and its own fix. They scored high because
       a generic Kubernetes alert renders the *same boilerplate* whatever it
       fires on, so text similarity is measuring the alert template, not the
-      incident. The three that were right (`[checkout-service]
-      PaymentFailureSpike` ↔ `[payment-service] PaymentProviderDown`) were
-      right for a reason text similarity cannot distinguish from the wrong
+      incident. The three that were right (a caller's failures beside its provider's
+      outage) were right for a reason text similarity cannot distinguish from the wrong
       ones.
 
     So this returns only a same-service match. Adjacency is still passed

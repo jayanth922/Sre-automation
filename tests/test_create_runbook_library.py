@@ -20,7 +20,7 @@ import pytest
 from sre_agent.runbook_authority import applicable_runbooks, parse_runbook
 
 REPO = Path(__file__).resolve().parent.parent
-TOOL = REPO / "scripts" / "tools" / "create_runbook_library.py"
+TOOL = REPO / "examples" / "meridian" / "tools" / "create_runbook_library.py"
 spec = importlib.util.spec_from_file_location("create_runbook_library", TOOL)
 library = importlib.util.module_from_spec(spec)
 sys.modules["create_runbook_library"] = library

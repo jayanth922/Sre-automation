@@ -16,7 +16,8 @@ Prerequisites (runs against the LIVE platform, not in CI):
 - Platform + edge up (`./scripts/dev/start.sh`) and a client environment connected
   (e.g. the reference client `../meridian-shop`).
 - For the remediation/severity/safety columns, enable the ACT phase:
-  `ACT_PHASE_ENABLED=true` (and optionally `EXECUTOR_LIVE=true`).
+  `ACT_PHASE_ENABLED=true`, and turn on fixes in the cluster's Safety settings
+  to have them run.
 
 Run:
     uv run python evals/benchmarks/sre_bench.py

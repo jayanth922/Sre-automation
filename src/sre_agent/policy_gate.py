@@ -148,7 +148,7 @@ _LEAK_PATTERN = re.compile(
 
 # A diagnosis names the faults it dismissed as readily as the one it found:
 # "not a provider outage", "the signature contradicts a provider outage", "not
-# supported by any observed payment_provider_up=0", "if the provider is down".
+# supported by any observed provider_up=0", "if the provider is down".
 # Read over the whole clause leading up to the match. A fixed 30-character
 # look-behind lost the "not" of that third phrasing, and the second was no
 # negation at all to a list of "not / no / ruled out": on 2026-12-19 that
@@ -176,8 +176,8 @@ _DISMISSED_AFTER = re.compile(
     re.IGNORECASE,
 )
 # Where one claim ends and the next begins. A full stop needs whitespace after
-# it, or "0.45" and "checkout.yaml" would each end a clause. A reason is its own
-# claim ("cannot charge cards because the provider is down") unless it is the
+# it, or "0.45" and "orders.yaml" would each end a clause. A reason is its own
+# claim ("cannot send email because the provider is down") unless it is the
 # reason being dismissed ("not because the provider is down").
 _CLAUSE_BREAK = re.compile(
     "\\.\\s|[;\\n]|\\s[\u2014\u2013-]\\s|\\bbut\\b|\\band\\s+the\\b"
@@ -206,7 +206,7 @@ def _affirms(pattern: "re.Pattern[str]", text: Optional[str]) -> bool:
 # Values of the reflector's closed `fault_mode` vocabulary that place the fault
 # inside this cluster. The reflector picked one with `provider_outage` on the
 # same list, so that choice outranks anything a regular expression can infer
-# from prose. The modes left out (a charge or gateway failure, a compound
+# from prose. The modes left out (a request or dependency failure, a compound
 # fault) can have a provider outage under them, so there the text still counts.
 _INTERNAL_FAULT_MODES = frozenset(
     {
@@ -229,12 +229,12 @@ def diagnosed_memory_leak(
     return any(_affirms(_LEAK_PATTERN, text) for text in diagnoses)
 
 
-# An outage at a provider this service calls out to — the payment processor, a
-# SaaS API — is fixed on the provider's side. Internal dependencies are
-# deliberately not matched: when checkout fails because inventory-service is
-# crash-looping, restarting inventory-service is the fix.
+# An outage at a provider this service calls out to, such as a
+# SaaS API, is fixed on the provider's side. Internal dependencies are
+# deliberately not matched: when a service fails because one it calls is
+# crash-looping, restarting the one it calls is the fix.
 _DEPENDENCY_OUTAGE_PATTERN = re.compile(
-    r"\b(?:external|third[- ]party|upstream\s+(?:payment\s+)?provider)\b"
+    r"\b(?:external|third[- ]party|upstream\s+(?:\w+\s+)?provider)\b"
     r"[^.;\n]{0,40}?\b(?:outage|failure|down|unavailable|unreachable)\b"
     r"|\bprovider\b[^.;\n]{0,25}?\b(?:outage|down|unavailable|unreachable)\b"
     r"|provider_down\b|provider_up\b[^.;\n]{0,20}?(?:=|to|at)\s*0\b",
@@ -265,12 +265,12 @@ def unfit_remedy_reason(
 
     This is a different question from reversibility or severity: a scale-out is
     perfectly safe and still does nothing for the pods that are leaking. Live on
-    2026-09-29 (E2E Run 1, checkout memory leak) the planner proposed scale + a
+    2026-09-29 (E2E Run 1, memory leak) the planner proposed scale + a
     limit raise, omitted the restart its own OOM runbook recommends, and the
     gate offered both for approval — so a human approving "the fix" would have
     multiplied the leaking processes and postponed the OOM.
 
-    Run 2 (payment provider outage) proposed restarting payment-service: the
+    Run 2 (provider outage) proposed restarting the service that calls it: the
     restart changed nothing at the provider, and only looked like a fix because
     the simulated outage lived in the restarted process.
     """
@@ -367,7 +367,7 @@ def decide(
     # 1c. Escalation pages a human and changes nothing else, so it is exactly
     # the action a high-severity or poorly-understood incident needs *sooner*.
     # Gating it behind the severity rule below inverted that: live on
-    # 2026-09-29 (E2E Run 2, SEV1 payment provider outage) the page to on-call
+    # 2026-09-29 (E2E Run 2, SEV1 provider outage) the page to on-call
     # waited on the same approval as the restart, so the human was asked to
     # authorize being told about the incident. Hard policy above still applies.
     if action_type == "escalate":

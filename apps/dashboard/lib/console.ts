@@ -489,7 +489,7 @@ export function incidentService(title: string): string | null {
 
 /**
  * An incident's title for reading: the alert name in words, with the service
- * apart from it. "[checkout-service] CheckoutHighErrorRate" becomes "Checkout
+ * apart from it. "[orders-api] OrdersHighErrorRate" becomes "Orders
  * high error rate". A title someone typed is left exactly as it is.
  */
 export function incidentName(title: string): string {

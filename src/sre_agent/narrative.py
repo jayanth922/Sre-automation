@@ -202,7 +202,7 @@ def _condensed_finding(finding: Any, limit: int) -> str:
 
     Keeping only the beginning lost the part that mattered: on 2026-12-19 the
     copy of the Prometheus report ended "over the same win...", just before
-    the payment-provider reading that the runbook's gate turns on, and the
+    the provider-health reading that the runbook's gate turns on, and the
     next specialist reported that reading as missing. Each section keeps its
     start, where the query is, and its end, where the conclusion is.
     """
@@ -344,7 +344,7 @@ def _runbook_query_hints_block(runbook_text: str) -> str:
     ``get_golden_signals`` is assembled from the cluster's single configured
     latency histogram, so for an alert whose signal is a different histogram
     it returns a healthy-looking series and the lane concludes nothing is
-    wrong. That is what happened on ``inventory_slow_queries``: the runbook
+    wrong. That is what happened on one slow-query trial: the runbook
     names ``db_query_duration_seconds_bucket`` three times, the recovery
     oracle probes it, and no specialist turn ever asked for it.
 
@@ -557,7 +557,7 @@ def build_specialist_task_brief(
     lines.append(
         "1. Plug the EXACT label values above into your tool calls "
         "(service, job, instance, namespace, pod, endpoint, query, ...). "
-        "Do NOT invent labels, do NOT use placeholder names like 'web-service'."
+        "Do NOT invent labels, do NOT use placeholder names."
     )
     if starts_at:
         started = alert_start_time(alert_context)
@@ -749,7 +749,7 @@ _PREDICTED_EVENTS = (
 )
 
 # ...but the same word can be a prediction or an observation, and only the
-# prediction is a claim. `CheckoutMemoryApproachingLimit` says "an OOMKill is
+# prediction is a claim. A memory alert says "an OOMKill is
 # imminent": nothing has happened, the author is guessing. `PodOOMKilled`
 # says "was OOMKilled by the kubelet": its expression reads the kill out of
 # `kube_pod_container_status_last_terminated_reason`, so the alert *is* the

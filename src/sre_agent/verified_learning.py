@@ -329,7 +329,7 @@ def assess_learning_eligibility(
     elif handed_off_only(act_report, live_results, executed):
         # Ahead of the dry-run branch for the reason given below: the planning
         # pass leaves the escalation in `executed` as a dry run. On 2026-12-20
-        # 77219d10 rightly paged a person about a payment provider's outage and
+        # 77219d10 rightly paged a person about a provider's outage and
         # was written up as a negative runbook, which taught the next run not to.
         reasons.append("the plan changed nothing and handed the incident to a person")
         outcome = "handed_off"

@@ -518,7 +518,7 @@ async def lock_incident_dedup(db: AsyncSession, cluster_id: Any, title: str) -> 
     API more than once at a time. Sequentially the dedup is airtight; run
     concurrently, every request's lookup returns nothing before any of them
     commits, and each opens its own incident. That is how one
-    ``InventorySlowQueries`` firing produced three incidents 330 ms apart —
+    a slow-query alert firing produced three incidents 330 ms apart —
     three Slack war rooms, three investigations and three approval prompts for
     one condition, on a product where Slack is the only channel.
 

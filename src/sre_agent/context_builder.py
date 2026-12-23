@@ -350,7 +350,7 @@ async def resolve_alert_rule(
     Without it the agent knew the alert only by name and a templated
     description, and the runbook's thresholds were the only numbers in sight.
     Three of five rehearsal diagnoses (2026-12-19) credited the runbook's 0.45
-    with firing CheckoutHighErrorRate; the rule fires above 0.10, and the alert
+    with a high-error-rate alert firing; the rule fires above 0.10, and the alert
     went off at 37-42%, before the ratio ever reached 0.45.
     """
     builder = ContextBuilder(tools)

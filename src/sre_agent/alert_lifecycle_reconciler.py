@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from .metrics_profile import alert_service, service_label
 from .tenant_http import tenant_client
 
 logger = logging.getLogger(__name__)
@@ -157,7 +158,9 @@ async def fetch_alert_rule_snapshot(prometheus_url: str) -> AlertRuleSnapshot:
 
 
 def observe_alert_source(
-    snapshot: AlertRuleSnapshot, identity: AlertIdentity
+    snapshot: AlertRuleSnapshot,
+    identity: AlertIdentity,
+    service_label: Optional[str] = None,
 ) -> AlertSourceObservation:
     """Classify one alert from a rule snapshot without turning doubt into clear."""
     if not snapshot.available:
@@ -192,7 +195,7 @@ def observe_alert_source(
                 return AlertSourceObservation(
                     "unavailable", "alert_instance_labels_invalid"
                 )
-            active_service = labels.get("service")
+            active_service = alert_service(labels, service_label)
             if (
                 identity.service == "unknown"
                 or active_service is None
@@ -347,7 +350,11 @@ async def reconcile_missed_alert_resolutions(
             key = str(cluster.id)
             if key not in snapshots:
                 snapshots[key] = await snapshot_loader(cluster.prometheus_url)
-            observation = observe_alert_source(snapshots[key], identity)
+            observation = observe_alert_source(
+                snapshots[key],
+                identity,
+                service_label(getattr(cluster, "metrics_config", None)),
+            )
             if observation.state == "unavailable":
                 logger.info(
                     "missed-clear reconciliation unavailable for incident %s: %s",

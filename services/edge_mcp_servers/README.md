@@ -30,5 +30,4 @@ Stop the services with `bash services/edge_mcp_servers/stop.sh`. An opt-in live
 connectivity check is available at `scripts/smoke/mcp_servers.py`; it may make
 paid model calls and is not part of default verification.
 
-The Meridian reference client is isolated under
-[`examples/meridian`](../../examples/meridian/).
+A sample target cluster lives under [`examples`](../../examples/).

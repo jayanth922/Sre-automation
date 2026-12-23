@@ -44,7 +44,20 @@ from typing import (
     Tuple,
 )
 
-REPO = os.environ.get("SENTINEL_RELEASE_REPO", "jayanth922/Sre-automation")
+def _repository() -> str:
+    """The GitHub `owner/name` this checkout was cloned from."""
+    set_by_hand = os.environ.get("SENTINEL_RELEASE_REPO", "").strip()
+    if set_by_hand:
+        return set_by_hand
+    origin = subprocess.run(
+        ["git", "-C", os.path.dirname(os.path.abspath(__file__)), "remote", "get-url", "origin"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    found = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", origin)
+    return found.group(1) if found else ""
+
+
+REPO = _repository()
 WORKFLOW = ".github/workflows/images.yml"
 REGISTRY = "ghcr.io"
 
@@ -67,6 +80,11 @@ class Image:
         return "SENTINEL_" + re.sub(r"[^A-Z0-9]", "_", self.name.upper()) + "_IMAGE"
 
     def repository(self, repo: str = REPO) -> str:
+        if "/" not in repo:
+            raise ValueError(
+                "The GitHub repository is unknown: pass --repo owner/name or set "
+                "SENTINEL_RELEASE_REPO."
+            )
         return f"{repo.split('/')[0].lower()}/sentinel-{self.name}"
 
 

@@ -29,14 +29,14 @@ prescriptive here. Only a live run exercises routing. `_root_cause_affinity`
 makes the reported branch the semantically likely one so the table is worth
 reading, but that is presentation, not verification.
 
-Run scripts/tools/audit_runbook_controls.py after changing this file. A pass count
+Run examples/meridian/tools/audit_runbook_controls.py after changing this file. A pass count
 means nothing unless the grader fails when the property it claims to measure
 is deleted; that harness checks exactly that, and caught an earlier version of
 this script reporting 22/22 while blind to a removed prohibition.
 
 Usage:
-    python scripts/tools/audit_runbook_coverage.py --corpus <dump.json>
-    python scripts/tools/audit_runbook_coverage.py --corpus <dump.json> --format json
+    python examples/meridian/tools/audit_runbook_coverage.py --corpus <dump.json>
+    python examples/meridian/tools/audit_runbook_coverage.py --corpus <dump.json> --format json
 
 The corpus dump is a JSON list of runbook records, each with at least
 `runbook_id`, `title`, `service`, `incident_type`, `severity`, `owner_team`,
@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 SOURCE_ROOT = REPO_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))

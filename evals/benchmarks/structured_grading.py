@@ -177,6 +177,10 @@ def _norm(value: str) -> str:
 # the left grades the same. A frozen file cannot be edited to say so.
 FAULT_MODE_SYNONYMS = {
     "exporter_down_on_the_caller": "exporter_down_beside_real_fault",
+    # Scenario files that name a mode after the sample shop. The agent is
+    # offered a name that fits any cluster.
+    "charge_failure": "request_failure",
+    "payment_gateway_failure": "dependency_failure",
 }
 
 

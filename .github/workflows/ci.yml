@@ -243,8 +243,8 @@ jobs:
         run: bash scripts/ci/check_helm_ws.sh
       - name: Verify production-capable Helm chart
         run: bash scripts/ci/check_helm_production.sh
-      - name: Verify Meridian is not hardcoded in base manifests
-        run: bash scripts/ci/check_no_meridian_defaults.sh
+      - name: Verify the product names no sample service or metric
+        run: bash scripts/ci/check_no_sample_names.sh
       - name: Verify Kustomize build
         run: bash scripts/ci/check_kustomize.sh
 

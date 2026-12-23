@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Negative controls for scripts/tools/audit_runbook_coverage.py.
+"""Negative controls for examples/meridian/tools/audit_runbook_coverage.py.
 
 A pass count is worthless on its own. An earlier version of the coverage
 grader reported 22/22 on the Meridian runbooks while being blind to a deleted
@@ -15,8 +15,8 @@ the grader or to the runbooks. Controls that go BLIND are the finding.
 One control is expected to stay BLIND -- see KNOWN_BLIND below.
 
 Usage:
-    python scripts/tools/audit_runbook_controls.py
-    python scripts/tools/audit_runbook_controls.py --runbooks examples/meridian/runbooks
+    python examples/meridian/tools/audit_runbook_controls.py
+    python examples/meridian/tools/audit_runbook_controls.py --runbooks examples/meridian/runbooks
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 DEFAULT_RUNBOOKS = REPO / "examples" / "meridian" / "runbooks"
 DEFAULT_CORPUS = (
     REPO / "evals" / "benchmarks" / "datasets" / "v2" / "runbook_corpus_snapshot.json"
@@ -84,7 +84,7 @@ def verdicts(runbooks: Path, corpus: Path) -> dict[str, str]:
     proc = subprocess.run(
         [
             sys.executable,
-            str(REPO / "scripts" / "tools" / "audit_runbook_coverage.py"),
+            str(REPO / "examples" / "meridian" / "tools" / "audit_runbook_coverage.py"),
             "--corpus",
             str(corpus),
             "--proposed",

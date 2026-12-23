@@ -46,7 +46,7 @@ def investigation_limits() -> InvestigationLimits:
             "SPECIALIST_TIMEOUT_SECONDS", 120, minimum=15, maximum=300
         ),
         # A specialist turn is a report, not an essay. Across the 85
-        # specialist turns of the graded inventory_slow_queries trial the
+        # specialist turns of the graded slow-query trial the
         # output length was p50 484, p75 857, p90 2,339 tokens -- and one
         # turn emitted 6,402, taking 68.6s of that lane's 120s budget at a
         # measured 89 tok/s. This bounds the tail without touching nine

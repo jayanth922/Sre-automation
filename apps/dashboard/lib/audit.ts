@@ -67,7 +67,7 @@ const AGENT_ACTIONS = new Set(["rollback", "restart", "scale", "recreate_pod", "
 export interface AuditSentence {
   who: "agent" | "person" | "wait"
   actor: string
-  /** Reads on from the actor: "restarted payment-service". */
+  /** Reads on from the actor: "restarted orders-api". */
   did: string
   done: boolean
 }

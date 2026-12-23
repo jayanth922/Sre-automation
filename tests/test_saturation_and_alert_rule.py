@@ -491,7 +491,7 @@ def test_an_unknown_scrape_state_is_not_called_down():
 
 
 def test_an_empty_result_points_at_the_scrape_check():
-    assert 'up{job="<service>"} reads 0' in prom.NO_DATA_NOTE
+    assert 'its `up` series reads 0' in prom.NO_DATA_NOTE
 
 
 def test_more_than_one_series_is_said_in_the_summary():

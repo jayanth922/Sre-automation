@@ -22,7 +22,7 @@ def _alert(name, service):
 def test_failure_class_mapping():
     assert skill_store._failure_class("CheckoutHighErrorRate") == "high_error_rate"
     assert skill_store._failure_class("InventoryOOMKilled") == "oom"
-    assert skill_store._failure_class("PaymentProviderDown") == "dependency"
+    assert skill_store._failure_class("BillingProviderDown") == "dependency"
     assert skill_store._failure_class("SomethingWeird") == "unknown"
 
 

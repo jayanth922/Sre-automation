@@ -28,7 +28,6 @@ The prompt structure is one of the most important parts of the assistant because
 
 - [executive_summary_system.txt](executive_summary_system.txt) defines the system-level summary framing.
 - [executive_summary_user_template.txt](executive_summary_user_template.txt) defines the user-facing summary template.
-- [data_pattern_guide.txt](data_pattern_guide.txt) helps normalize structured evidence.
 
 ## How These Files Are Used
 

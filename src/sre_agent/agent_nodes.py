@@ -65,7 +65,7 @@ _SPECIALIST_ROLE_METADATA_KEY = "sentinel.specialist_role"
 
 # Seconds of the specialist wall-clock budget reserved so the last turn can
 # finish. Measured p90 specialist model-call latency on the graded
-# inventory_slow_queries run was 26.1s (p95 42.3s, max 68.6s), so a turn
+# slow-query run was 26.1s (p95 42.3s, max 68.6s), so a turn
 # started with less than this left is likely to be killed mid-flight: paid
 # for, and discarded.
 _TURN_HEADROOM_SECONDS = 30
@@ -439,7 +439,7 @@ def _partial_evidence_digest(
 
     The tool results already on the wire were paid for and are as valid as
     any others. Replacing them with a bare "timed out" string is what made
-    the graded inventory_slow_queries trial tell the supervisor it had no
+    the graded slow-query trial tell the supervisor it had no
     application logs -- after Loki had answered four times, in about 0.1s
     each. The deadline is a budget boundary, not a tool failure, and the
     brief should say so.
@@ -881,7 +881,7 @@ class BaseAgentNode:
             # Build a rich, alert-aware task brief. This is the single
             # most important fix for diagnostic quality: previously the
             # specialist only saw the alert NAME, so it would query with
-            # hardcoded labels (e.g. service="web-service") that didn't
+            # hardcoded labels (e.g. service="api") that didn't
             # match the actual alert and come back empty. The brief now
             # includes the alert payload's label values, time window,
             # and an explicit instruction to reuse them in tool calls.

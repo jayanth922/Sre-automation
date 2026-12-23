@@ -7,8 +7,8 @@ alert, and until this module existed it reached the investigating agent as
 envelope, which for the Notion MCP server means the alert's runbook arrived as
 a fragment that stopped mid-key:
 
-    {"query":"performance checkout latency","tool":"search_runbooks","count":2,
-     "results":[{"runbook_id":"1f2a...","title":"Checkout p99 latency","serv
+    {"query":"performance orders latency","tool":"search_runbooks","count":2,
+     "results":[{"runbook_id":"1f2a...","title":"Orders p99 latency","serv
 
 Two things were wrong with that, and only one of them is the truncation.
 
@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 # scores priority 0, five of them consume the whole budget, and Verification
 # (priority 1) is dropped -- handing the agent every remediation option and
 # then withholding the probe and threshold that say whether the one it chose
-# worked. Measured on the shipped Meridian set: high-error-rate.md rendered
+# worked. Measured on the sample runbooks: high-error-rate.md rendered
 # 5966/6000 chars with Verification omitted.
 #
 # 9000 (~2.2k tokens) holds the largest shipped runbook whole. The extra ~750
@@ -238,9 +238,9 @@ def _normalize(text: Any) -> str:
 
 # One runbook routinely covers several alerts and several services, and the
 # corpus records that in a single property: `Alert Name` reads
-# "CheckoutHighErrorRate, PaymentServiceHighErrorRate, PaymentFailureSpike"
-# and `Service` reads "checkout-service / payment-service / inventory-service"
-# or "payment-service → checkout-service". Comparing those strings whole never
+# "OrdersHighErrorRate, BillingHighErrorRate, OrdersFailureSpike"
+# and `Service` reads "orders-api / billing-api / stock-api"
+# or "billing-api → orders-api". Comparing those strings whole never
 # matches anything, so a property that says "this runbook is for your alert"
 # has to be read as the list it is.
 _MULTI_VALUE_SEPARATORS = re.compile(r"[,;/|\n]|→|->|&|\band\b")

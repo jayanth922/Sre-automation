@@ -3,8 +3,8 @@
 # Sentinel — start the PLATFORM and its EDGE tool servers only.
 #
 # The monitored target is the CUSTOMER's own infrastructure. It is intentionally
-# NOT started here and has no coupling to the platform lifecycle. Optional
-# reference-client wiring (e.g. Meridian) lives under examples/.
+# NOT started here and has no coupling to the platform lifecycle. A sample
+# target lives under examples/.
 # =============================================================================
 set -euo pipefail
 
@@ -21,4 +21,3 @@ docker compose \
 echo ""
 echo "✅ Platform + edge tool servers running."
 echo "   Connect a cluster in the console (http://localhost:3002)."
-echo "   Optional Meridian overlay: examples/meridian/deployment/"

@@ -1,7 +1,7 @@
 # Kubernetes manifests
 
 The base manifests deploy Sentinel into the `sentinel` namespace without a
-bundled target workload or Meridian-specific defaults. They include the API,
+bundled target workload or defaults for one. They include the API,
 worker, console, Postgres, Redis, Qdrant, MCP services, network policy, and
 separate observer/actuator RBAC.
 
@@ -37,5 +37,5 @@ bash infra/k8s/install.sh --down
 ```
 
 Validate the base manifests with
-`bash scripts/ci/check_no_meridian_defaults.sh` and
+`bash scripts/ci/check_no_sample_names.sh` and
 `bash scripts/ci/check_kustomize.sh`.

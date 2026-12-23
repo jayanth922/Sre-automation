@@ -77,7 +77,7 @@ def round_trip(markdown: str) -> str:
 def test_shipped_runbook_survives_the_notion_round_trip_byte_for_byte(path: Path):
     """Publishing then reading back must return the runbook that was audited.
 
-    `scripts/tools/audit_runbook_coverage.py` scores the local file. That score only
+    `examples/meridian/tools/audit_runbook_coverage.py` scores the local file. That score only
     transfers to production if what Notion gives the agent is the same text.
     Exact equality is the right bar here: anything weaker would have passed
     while the writer was dropping every line past the 95th.
@@ -480,7 +480,7 @@ async def test_a_delete_that_keeps_being_rate_limited_fails_the_replace(notion):
 
 
 def _load_publisher():
-    path = REPO / "scripts" / "tools" / "publish_meridian_runbooks.py"
+    path = REPO / "examples" / "meridian" / "tools" / "publish_meridian_runbooks.py"
     spec = importlib.util.spec_from_file_location("publish_meridian_runbooks", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

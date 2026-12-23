@@ -33,7 +33,7 @@ logging.getLogger("sre_agent").setLevel(logging.CRITICAL)
 async def test_mcp_servers():
     """Smoke test to ensure MCP servers are accessible and returning tools."""
     logger.info("Starting MCP Server Smoke Test...")
-    llm_provider = os.getenv("LLM_PROVIDER", "nvidia")
+    llm_provider = os.getenv("LLM_PROVIDER", "anthropic")
     
     client = await create_mcp_client()
     try:

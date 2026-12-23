@@ -84,7 +84,7 @@ def addresses_pod(action: Any) -> bool:
 def _owned_by(owner: Dict[str, Any], pod_template_hash: Any, service: str) -> bool:
     # A Deployment's pods belong to its ReplicaSet `<deployment>-<pod-template-hash>`;
     # a StatefulSet's or DaemonSet's to it directly. Exact names, never a prefix:
-    # "checkout-" also starts "checkout-db".
+    # "orders-" also starts "orders-db".
     name = str(owner.get("name") or "")
     if owner.get("kind") == "ReplicaSet":
         return bool(pod_template_hash) and name == f"{service}-{pod_template_hash}"

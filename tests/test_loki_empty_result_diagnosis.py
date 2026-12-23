@@ -13,6 +13,7 @@ sound selector over a quiet window is reported as genuine silence.
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -293,6 +294,39 @@ def test_get_error_logs_builds_a_service_selector_and_carries_the_verdict():
     assert 'service="inventory-service"' in payload["query"]
     assert '{app=' not in payload["query"]
     assert payload["selector_valid"] is True
+
+
+@pytest.mark.parametrize("label", ["app", "service_name", "svc"])
+def test_get_error_logs_finds_the_label_this_loki_uses(label):
+    """Nothing says a cluster's logs are labelled `service`; `svc` is a label no
+    collector uses by default."""
+    labels = ["namespace", "job", label]
+    values = {
+        "namespace": ["orders-api"],  # spelled like the service, still not one
+        "job": ["kubernetes-pods"],
+        label: ["orders-api"],
+    }
+    with patch.object(server, "_loki_get", fake_loki(labels=labels, values=values)):
+        payload = json.loads(server.get_error_logs(app="orders-api", namespace="shop"))
+
+    assert payload["query"].startswith(f'{{{label}="orders-api",namespace="shop"}}')
+
+
+@pytest.mark.parametrize(
+    "level, line, hit",
+    [
+        ("error", '{"level":"error"}', True),
+        ("error", "2026 ERROR db", True),
+        ("error", "error_rate=0", False),
+        ("warn", "WARNING slow", True),
+        ("", "anything", True),
+    ],
+)
+def test_get_error_logs_matches_the_level_in_any_case(level, line, hit):
+    with patch.object(server, "_loki_get", fake_loki()):
+        query = json.loads(server.get_error_logs(app="inventory-service", level=level))["query"]
+    found = re.search(r'\|~ (".*")$', query)
+    assert bool(re.search(json.loads(found.group(1)) if found else "", line)) is hit
 
 
 def test_analyze_log_patterns_forwards_the_verdict():

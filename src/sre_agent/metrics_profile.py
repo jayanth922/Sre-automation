@@ -219,6 +219,25 @@ def critical_services(raw: Optional[str]) -> Optional[FrozenSet[str]]:
     return frozenset(str(n).strip().lower() for n in names if str(n).strip())
 
 
+def service_label(raw: Optional[str]) -> Optional[str]:
+    """The label this cluster names its services with, or None if unset."""
+    try:
+        label = json.loads(raw or "")["service_label"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (label.strip() or None) if isinstance(label, str) else None
+
+
+def alert_service(labels: Optional[Dict[str, str]], label: Optional[str]) -> Optional[str]:
+    """The service an alert is about: the cluster's own label first, then the
+    two names alert rules commonly use."""
+    for key in (label, "service", "app"):
+        value = str((labels or {}).get(key) or "").strip() if key else ""
+        if value:
+            return value
+    return None
+
+
 def _ns_matcher(c: Dict[str, str]) -> str:
     """`namespace="x"` when the cluster is namespace-scoped, else empty."""
     ns = c.get("namespace") or ""

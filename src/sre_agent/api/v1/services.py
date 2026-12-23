@@ -618,7 +618,9 @@ async def get_alert_rules(
         if rule.get("type", "alerting") != "alerting":
             continue
         labels = rule.get("labels") or {}
-        service = labels.get("service") or ""
+        service = mp.alert_service(
+            labels, mp.service_label(cluster.metrics_config)
+        ) or ""
         rows.append(
             {
                 "name": rule.get("name"),

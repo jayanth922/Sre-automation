@@ -594,6 +594,33 @@ def _fetch_logs(
     }
 
 
+# Labels log collectors commonly name a service with, tried in this order.
+_SERVICE_LABELS = (
+    "service", "service_name", "app", "app_kubernetes_io_name", "job", "container",
+)
+# Labels whose value is never a service, even when it spells the same.
+_NOT_SERVICE_LABELS = frozenset({"namespace", "filename", "level", "stream", "pod"})
+
+
+def _service_label(name: str, start_time: Optional[str], end_time: Optional[str]) -> str:
+    """The label under which this cluster's Loki knows the service `name`.
+
+    When none holds it, the first usual label that exists: the empty result then
+    lists the values that label does have, instead of an unknown label.
+    """
+    window: dict = {"start": _parse_time(start_time)} if start_time else {}
+    if end_time:
+        window["end"] = _parse_time(end_time)
+    known = (_get_json(LOKI_LABELS_ENDPOINT, window) or {}).get("data") or []
+    usual = [label for label in _SERVICE_LABELS if label in known]
+    others = sorted(set(known) - set(usual) - _NOT_SERVICE_LABELS)
+    for label in usual + others[:10]:
+        values = _get_json(LOKI_LABEL_VALUES_ENDPOINT.format(name=label), window)
+        if name in ((values or {}).get("data") or []):
+            return label
+    return usual[0] if usual else "service"
+
+
 @mcp.tool()
 def query_logs(
     logql: str,
@@ -605,11 +632,12 @@ def query_logs(
     Query logs from Loki using LogQL syntax.
     
     Args:
-        logql: LogQL query string. Streams are selected by label; this
-            Loki indexes container, filename, job, level, namespace, pod,
-            service and stream. There is NO `app` label - use `service`, e.g.
+        logql: LogQL query string. Streams are selected by label, and the
+            label that holds the service name differs between clusters: use
+            the one in the `query` that get_error_logs returned, e.g.
             '{service="<service>"} |= "error"'. A selector naming a label
-            that does not exist matches nothing and proves nothing.
+            that does not exist matches nothing and proves nothing; the
+            result then lists the labels that do.
         limit: Maximum number of log lines (1-1000)
         start_time: Start time (RFC3339, relative like '1h', or unix timestamp)
         end_time: End time (RFC3339, relative, or unix timestamp)
@@ -658,8 +686,8 @@ def get_error_logs(
     Get error logs filtered by application, namespace, and log level.
     
     Args:
-        app: Service name; matched against the `service` label (this Loki has
-            no `app` label)
+        app: Service name; matched against whichever label holds it here. The
+            returned `query` shows that label
         namespace: Namespace filter
         level: Log level (error, warn, fatal)
         limit: Maximum number of log lines (1-1000)
@@ -672,17 +700,22 @@ def get_error_logs(
     """
     logger.info(f"Getting error logs: app={app}, namespace={namespace}, level={level}")
 
+    start_time = start_time or since or "1h"
+
     # Build LogQL query
     label_filters = []
     if app:
-        label_filters.append(f'service="{app}"')
+        label = _service_label(app, start_time, end_time)
+        label_filters.append(f"{label}={json.dumps(app)}")
     if namespace:
         label_filters.append(f'namespace="{namespace}"')
 
     label_query = "{" + ",".join(label_filters) + "}" if label_filters else "{}"
     
     # Add level filter
-    level_filter = f'|~ "{level.upper()}"' if level else ""
+    # Any letter case, as a whole word: `error_rate` is not an error line.
+    word = {"warn": "warn(ing)?"}.get(level.lower(), re.escape(level)) if level else ""
+    level_filter = "|~ " + json.dumps(rf"(?i)\b{word}\b") if word else ""
     
     logql_query = f'{label_query} {level_filter}'
 
@@ -690,7 +723,7 @@ def get_error_logs(
     return query_logs(
         logql=logql_query,
         limit=limit,
-        start_time=start_time or since or "1h",
+        start_time=start_time,
         end_time=end_time,
     )
 

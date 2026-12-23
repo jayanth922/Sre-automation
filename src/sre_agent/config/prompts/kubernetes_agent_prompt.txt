@@ -25,7 +25,8 @@ WHAT TO ESTABLISH, in this order:
    ages, and whether every replica shows the symptom (shared cause) or only one
    (pod-local cause). If the alert names a pod, call `get_pod_status` directly.
    Otherwise call `list_pods(namespace="<exact namespace>",
-   label_selector="app=<exact service>", limit=20)` once.
+   label_selector="<pod_label_selector from get_deployment_spec>", limit=20)`
+   once.
    Report a restart count with its `running_since` and `last_termination`
    (time, exit code, reason). Restarts that ended well before the onset are
    history, not part of this incident; say so instead of leaving their timing
@@ -40,7 +41,7 @@ WHAT TO ESTABLISH, in this order:
 
 When the task asks which workload is behind a client address, call
 `list_pods(namespace="<exact namespace>", pod_ip="<that address>")` and report
-the pod and its `app` label. No pod means the caller is outside the namespace.
+the pod and the label that names its service. No pod means the caller is outside the namespace.
 
 Use `get_pod_logs` only when pod status or events identify a pod-local startup
 or termination question. Pass that exact pod and container with
@@ -54,12 +55,12 @@ env contains nothing unusual" is evidence the supervisor can plan from, and
 silence is not.
 
 KUBERNETES SOURCE ATTRIBUTION EXAMPLES:
-- "Based on get_deployment_spec output: container inventory-service runs image
-  inventory:1.4.2 with FAULT_INJECTION_ENABLED=true and SLOW_QUERY_RATE=0.6"
+- "Based on get_deployment_spec output: container <name> runs image
+  <image>:<tag> with FAULT_INJECTION_ENABLED=true and SLOW_QUERY_RATE=0.6"
 - "Based on 'kubectl get pods' output from get_pod_status tool: Pod database-pod-xyz is in CrashLoopBackOff state"
 - "According to get_deployment_status tool results: Deployment has 2/3 replicas ready"
 - "Per list_events data: Last event shows 'Failed to pull image' at 14:32:15"
 - "get_deployment_spec indicates: memory limit 256Mi, requests 128Mi"
 - "Per get_rollout_history: revision 8 (hash 6f7b9c4d5) changed image
-  cart:2.3.0 to cart:2.4.0 and CACHE_TTL from 300 to 5 against revision 7
+  <image>:<old tag> to <image>:<new tag> and CACHE_TTL from 300 to 5 against revision 7
   (hash 59d8b4c7f)"

@@ -2175,9 +2175,9 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # and the infra prescan runs kubernetes_agent before routing on every
     # incident, so the Prometheus specialist's measurements never reached
     # this prompt. E2E Run 4 (2026-09-30, incident c986154e): three
-    # specialists measured the payment error ratio at 0.5-1.7% against a 0.10
+    # specialists measured the error ratio at 0.5-1.7% against a 0.10
     # threshold, yet the hypothesis repeated the alert's claimed 11.8% and
-    # called payment_provider_up "never executed" -- the Prometheus
+    # called the provider-health metric "never executed" -- the Prometheus
     # specialist had reported it as 1. Run 3 got it right only because its
     # logs finding happened to restate the measured ratio. Runbook findings
     # had no slot at all.
@@ -2256,7 +2256,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # One block per lane, each at the size its report is already bounded to.
     # Kubernetes and Prometheus used to share one block under the wrapper's
     # default cap: on 2026-12-19 the Kubernetes report alone filled it, so the
-    # reflector twice called the payment-provider reading "never reported"
+    # reflector twice called the provider-health reading "never reported"
     # while the Prometheus report that held it sat in state.
     infra_block = "\n\n".join(
         _lane_evidence(source, body)
@@ -2581,8 +2581,7 @@ def planner_namespace_scope(cluster_namespace: Any) -> str:
     default argument named some other app — and every wrong guess became a
     dead action.
 
-    Observed live on 2026-09-14: incident f8ca9a54 in cluster namespace
-    `meridian` had 3 of its 5 proposed actions blocked as "outside this
+    Observed live on 2026-09-14: incident f8ca9a54 had 3 of its 5 proposed actions blocked as "outside this
     cluster's scope", among them the `rollback` and the `inspect` — the only
     two that could have helped. What survived was one `escalate` and one
     `code_fix` that maps to no tool, and the plan aggregated to `blocked`.
@@ -2770,7 +2769,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             if rb.title in applicable:
                 # Whole: the planner may only propose what a branch prescribes,
                 # and the last branch is as binding as the first. Under the
-                # default cap checkout's rollback branch arrived as a heading.
+                # default cap a runbook's rollback branch arrived as a heading.
                 body = wrap_untrusted(
                     "mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}", max_len=None
                 )
@@ -2802,8 +2801,8 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
 
     # 1b. Semantic runbook search (genuine RAG, complementary to the keyword
     # search above). search_runbooks (MCP) only matches shared vocabulary; a
-    # query like "checkout pods crashlooping" won't surface a runbook titled
-    # "OOMKilled remediation for payment-service" through keyword scoring
+    # query like "orders pods crashlooping" won't surface a runbook titled
+    # "OOMKilled remediation" through keyword scoring
     # alone. This queries sre_agent's own runbook index directly (not via
     # MCP — see src/sre_agent/runbook_index.py's docstring for why) and only
     # covers auto-generated runbooks indexed since that feature shipped.
@@ -3120,7 +3119,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
        6); if a literal env var switches the leaking path off, a
        'config_change' with parameters.env is also legitimate (instruction 7).
     11. If the diagnosis is an EXTERNAL PROVIDER OUTAGE — a third-party
-       dependency this service calls (payment processor, SaaS API) is down,
+       dependency this service calls (for example a SaaS API) is down,
        and nothing in this service or its deploys changed — nothing inside the
        cluster fixes it. Propose 'escalate' so on-call engages the provider.
        Do NOT propose 'restart', 'rollback', 'revert_commit' or 'scale' of

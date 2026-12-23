@@ -148,7 +148,7 @@ def _named_services(q: str, services: List[str]) -> Tuple[List[str], str]:
     for name in services:
         parts = [p for p in name.lower().split("-") if p]
         core = "-".join(p for p in parts if p not in _GENERIC_NAME_PARTS)
-        # "search" for search-service, "gateway" for api-gateway.
+        # "search" for search-service, "edge" for edge-gateway.
         if core and core != name.lower():
             short.setdefault(core, []).append(name)
     for core, names in short.items():

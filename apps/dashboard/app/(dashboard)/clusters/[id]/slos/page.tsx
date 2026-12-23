@@ -177,7 +177,7 @@ export default function SlosPage() {
         <h2 style={{ margin: 0, fontSize: 17, fontWeight: 650 }}>{editingId ? "Edit this SLO" : "Add an SLO"}</h2>
         <div>
           <label className="sx-label" htmlFor="slo-name">Name</label>
-          <input id="slo-name" className="sx-input" placeholder="Checkout availability" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <input id="slo-name" className="sx-input" placeholder="API availability" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </div>
         <div>
           <label className="sx-label" htmlFor="slo-metric">What to measure, as a PromQL query</label>

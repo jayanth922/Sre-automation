@@ -1108,7 +1108,7 @@ def build_live_action_requests(
         #
         # Deduplicating after canonicalization is the point, because that is
         # what creates most of these: two actions the planner wrote against
-        # different display text ("inventory-service", "the inventory
+        # different display text ("orders-api", "the orders-api
         # deployment") are both resolved to the one deployment they mean
         # just above, and only then are they visibly the same mutation. Doing
         # it here rather than at the gateway also keeps it deterministic --
@@ -1483,7 +1483,7 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
 
     # An autonomous plan ran because the gate allowed it, not because anyone
     # said yes; calling it "approved" told the thread a human had signed off
-    # on a plan nobody saw (2026-09-29, PaymentFailureSpike).
+    # on a plan nobody saw (2026-09-29).
     how = (
         "autonomous plan"
         if str(report_payload.get("aggregate_decision") or "").lower() == "autonomous"

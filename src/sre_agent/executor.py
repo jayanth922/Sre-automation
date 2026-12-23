@@ -490,8 +490,8 @@ def _github_args(action: Any) -> Dict[str, Any]:
 
 # Planner targets are frequently not a bare k8s object name: sometimes
 # "<deployment>:<sub-resource descriptor>" (e.g.
-# "checkout-service:process-handler-pods"), sometimes a full descriptive
-# phrase (e.g. "checkout-service pods (targeted canary subset only, ...)").
+# "orders-api:handler-pods"), sometimes a full descriptive
+# phrase (e.g. "orders-api pods (targeted canary subset only, ...)").
 # A k8s object name is a DNS-1123 label (lowercase alphanumeric + '-'), so
 # the leading run of valid label characters is the real resource name in
 # either case — this subsumes the old colon-only split.
@@ -505,7 +505,7 @@ def live_resource_name(target: Any) -> str:
     return match.group(0) if match else text
 
 
-# `payment-service`, `deployment/payment-service`, `meridian/payment-service`.
+# `orders-api`, `deployment/orders-api`, `<namespace>/orders-api`.
 _NAMED_OBJECT_RE = re.compile(
     r"(?:[a-z0-9][-a-z0-9.]*/)*([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)"
 )
@@ -517,7 +517,7 @@ def write_target(target: Any, service: Any = "") -> str:
     The runbook check, the binding and the dispatch all call this, so the
     object that was authorized is the object that changes. A target that names
     an object is that object, whichever service the alert came from: a slow
-    dependency is fixed on the dependency. Only prose ("the inventory
+    dependency is fixed on the dependency. Only prose ("the orders
     deployment") falls back to the alerted ``service``, and only when it
     mentions that service; anything else is refused at binding, not guessed.
     """
@@ -528,7 +528,7 @@ def write_target(target: Any, service: Any = "") -> str:
     alerted = live_resource_name(service)
     if not alerted:
         return live_resource_name(text)
-    # "checkout-service:handler-pods", "payment-service pods (canary only)".
+    # "orders-api:handler-pods", "orders-api pods (canary only)".
     lead = _NAMED_OBJECT_RE.fullmatch(re.split(r"[\s:(,]", text, maxsplit=1)[0])
     if lead and (lead.group(1) == alerted or "-" in lead.group(1) or "/" in lead.group(0)):
         return lead.group(1)
@@ -670,9 +670,9 @@ def _live_args(action: Any) -> Dict[str, Any]:
         # Nor a container filter. The server refuses a filter that matches no
         # container, and the whole deployment is a superset of any one of its
         # containers — so the filter can only lose the read, never sharpen it.
-        # 2026-09-29, PaymentFailureSpike: the planner asked for container
-        # `payment-service` in deployment `checkout-service`, and the inspect
-        # came back REFUSED instead of showing what checkout actually runs.
+        # 2026-09-29: the planner asked for one service's container in another
+        # service's deployment, and the inspect came back REFUSED instead of
+        # showing what that deployment actually runs.
     return args
 
 

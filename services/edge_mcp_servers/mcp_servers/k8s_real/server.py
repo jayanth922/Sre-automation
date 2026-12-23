@@ -568,6 +568,13 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
         "name": deployment.metadata.name,
         "namespace": deployment.metadata.namespace,
         "replicas": deployment.spec.replicas,
+        # What list_pods needs to find this deployment's pods.
+        "pod_label_selector": ",".join(
+            f"{key}={value}"
+            for key, value in sorted(
+                (getattr(deployment.spec.selector, "match_labels", None) or {}).items()
+            )
+        ),
         "revision": annotations.get("deployment.kubernetes.io/revision"),
         "last_rollout": last_rollout,
         "containers": containers,

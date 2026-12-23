@@ -245,6 +245,9 @@ def _fake_deployment():
         ),
         spec=SimpleNamespace(
             replicas=2,
+            selector=SimpleNamespace(
+                match_labels={"part-of": "shop", "name": "inventory"}
+            ),
             template=SimpleNamespace(
                 spec=SimpleNamespace(containers=[], init_containers=[])
             ),
@@ -266,6 +269,11 @@ def _deployment_spec():
                 )
             )
         )
+
+
+def test_deployment_spec_says_how_to_find_its_pods():
+    """Not every app labels its pods `app=<name>`."""
+    assert _deployment_spec()["pod_label_selector"] == "name=inventory,part-of=shop"
 
 
 def test_deployment_spec_states_what_it_read():

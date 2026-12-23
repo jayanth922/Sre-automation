@@ -4,7 +4,7 @@ An alert on a service that already has an open incident is folded into that
 incident (`api/v1/alerts.py::_fold_alert_into_incident`) instead of opening a
 second paid investigation. The fold promised that the work in progress covers
 it, but nothing told that work the alert existed. On 2026-12-20 (incident
-76366c5b) `CheckoutHighLatency` was folded nine seconds before the first
+76366c5b) a latency alert was folded nine seconds before the first
 finding; the specialists measured a 4.9s p99, and the diagnosis still filed it
 under "cause or effect unknown" and proposed a fix for the error rate alone.
 

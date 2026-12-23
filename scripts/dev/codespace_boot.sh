@@ -19,7 +19,6 @@ set -uo pipefail
 LOG_PREFIX="[codespace-boot]"
 log() { echo "$LOG_PREFIX $(date -Is) $*"; }
 
-NAMESPACE="${MERIDIAN_NAMESPACE:-meridian}"
 SRE_AGENT_PORT="${SRE_AGENT_PORT:-8080}"
 
 # --node-ip is not optional here. k3s persists the node's InternalIP in its
@@ -104,14 +103,19 @@ else
   if [ -z "$NODE_IP" ]; then
     log "could not determine node IP — skipping alertmanager webhook patch"
   else
+    # Whichever namespace the target keeps its Alertmanager in.
+    NAMESPACE=$(sudo k3s kubectl get configmap -A \
+      --field-selector metadata.name=alertmanager-config \
+      -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null || true)
     WEBHOOK_URL="http://${NODE_IP}:${SRE_AGENT_PORT}/api/v1/alerts/webhook"
     CURRENT_URL=$(
+      [ -n "$NAMESPACE" ] || exit 0
       sudo k3s kubectl get configmap alertmanager-config -n "$NAMESPACE" \
         -o jsonpath='{.data.alertmanager\.yml}' 2>/dev/null \
         | grep -o 'url: "[^"]*"' | head -1 | sed 's/url: "//;s/"//'
     )
     if [ -z "$CURRENT_URL" ]; then
-      log "alertmanager-config not found in namespace $NAMESPACE — skipping"
+      log "no alertmanager-config ConfigMap in any namespace — skipping"
     elif [ "$CURRENT_URL" = "$WEBHOOK_URL" ]; then
       log "alertmanager webhook already points at $WEBHOOK_URL"
     else

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import crud, database, models, schemas
 from sre_agent import job_store
 from sre_agent.alert_resolution import reconcile_resolved_alert
+from sre_agent.metrics_profile import alert_service, service_label
 from sre_agent.self_slis import SELF_ALERT_LABEL
 from sre_agent.workload_crash_probe import CrashProbe, probe_workload_crash
 from sre_agent.incident_correlation import (
@@ -71,17 +72,27 @@ _SEVERITY_MAP = {
 }
 
 
-def _parse_alertmanager_payload(body: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Extract a flat list of alert dicts from the Alertmanager webhook body."""
+def _parse_alertmanager_payload(
+    body: Dict[str, Any], service_label: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """Extract a flat list of alert dicts from the Alertmanager webhook body.
+
+    `service_label` is the label this cluster names its services with. Its
+    value is also written to `labels["service"]`, the one place the rest of the
+    agent reads the service from.
+    """
     parsed: List[Dict[str, Any]] = []
     for alert in body.get("alerts", []):
-        labels = alert.get("labels", {})
+        labels = dict(alert.get("labels") or {})
+        service = alert_service(labels, service_label)
+        if service:
+            labels["service"] = service
         annotations = alert.get("annotations", {})
         parsed.append({
             "status":      alert.get("status", "firing"),
             "alertname":   labels.get("alertname", "UnknownAlert"),
             "severity":    labels.get("severity", "warning"),
-            "service":     labels.get("service", "unknown"),
+            "service":     service or "unknown",
             "summary":     annotations.get("summary", ""),
             "description": annotations.get("description", ""),
             "starts_at":   alert.get("startsAt", ""),
@@ -123,7 +134,7 @@ def _plain(text: str) -> str:
 # nobody has been asked anything, so no future event will move it: the alert is
 # swallowed, and it will be swallowed again every group interval, forever.
 #
-# Observed live on 2026-09-14T11:08:00Z. `d3ca5138` investigated a checkout
+# Observed live on 2026-09-14T11:08:00Z. `d3ca5138` investigated a
 # memory leak, asked for approval, and got no reply; the lapse sweep retired
 # the request, moved it to `investigated`, and told the thread — accurately —
 # "the problem is still open ... to act on it now, a human has to take it from
@@ -260,8 +271,8 @@ def refire_message(
     """The Slack notice for an alert that re-fired onto a parked incident.
 
     `title` is `[service] AlertName`, so it already contains the alert name —
-    naming both reads as a stutter ("`CheckoutMemoryApproachingLimit` fired
-    again. It belongs to *[checkout-service] CheckoutMemoryApproachingLimit*"),
+    naming both reads as a stutter ("`HighMemory` fired
+    again. It belongs to *[service] HighMemory*"),
     which is how the first live notice read. The title alone carries both.
 
     `meaning` comes from `_parked_meaning` rather than from `status`, because
@@ -580,7 +591,7 @@ async def _find_fold_target(
        when its run starts — so it is a target only while that job is live,
        and the notice waits for the thread (`_fold_alert_into_incident`).
        Declining those opened one paid investigation per sibling alert: live
-       on 2026-09-29 one provider outage became three payment-service
+       on 2026-09-29 one provider outage became three
        incidents because the first was queued behind another run.
     """
     open_incidents = await crud.list_active_incidents_for_cluster(db, cluster.id)
@@ -1080,7 +1091,9 @@ async def receive_alertmanager_webhook(
     }
     """
     body = await request.json()
-    alerts = _parse_alertmanager_payload(body)
+    alerts = _parse_alertmanager_payload(
+        body, service_label(getattr(cluster, "metrics_config", None))
+    )
     # Sentinel's own SLO alerts belong on the operator's pager. Investigating
     # them here would spend the budget they report on, and an intake outage
     # would page into the intake that is down. 200, so Alertmanager does not
@@ -1124,7 +1137,7 @@ async def receive_alertmanager_webhook(
     reconciliations: List[Dict[str, Any]] = []
 
     # An Alertmanager group is delivered whole, and a rule that emits one series
-    # per label value (InventorySlowQueries emits seven, one per `query`) clears
+    # per label value (a slow-query alert emits seven, one per `query`) clears
     # those series a few scrape intervals apart. The notification that carries
     # the first resolved series therefore still carries the ones that are
     # firing, and both kinds land in this single loop.

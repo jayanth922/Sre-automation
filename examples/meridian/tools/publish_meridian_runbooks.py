@@ -2,7 +2,7 @@
 """Publish the rewritten Meridian runbooks into the live Notion pages.
 
 The four pages in `examples/meridian/runbooks/` score 22/22 on
-`scripts/tools/audit_runbook_coverage.py` against the v2 scenarios, where the live
+`examples/meridian/tools/audit_runbook_coverage.py` against the v2 scenarios, where the live
 Notion bodies score 0/22. Until they are published, none of that is in effect:
 the agent retrieves the live pages at run time.
 
@@ -28,14 +28,14 @@ scores against properties this script does not know about.
 
 After a real publish, verify what Notion actually serves:
 
-    python scripts/tools/dump_notion_runbook_corpus.py --cluster-id <uuid> --out /tmp/after.json
-    python scripts/tools/audit_runbook_coverage.py --corpus /tmp/after.json
+    python examples/meridian/tools/dump_notion_runbook_corpus.py --cluster-id <uuid> --out /tmp/after.json
+    python examples/meridian/tools/audit_runbook_coverage.py --corpus /tmp/after.json
 
 That, not the local 22/22, is the number that says Phase B is live.
 
 Usage:
-    python scripts/tools/publish_meridian_runbooks.py --cluster-id <uuid>
-    python scripts/tools/publish_meridian_runbooks.py --cluster-id <uuid> --confirm
+    python examples/meridian/tools/publish_meridian_runbooks.py --cluster-id <uuid>
+    python examples/meridian/tools/publish_meridian_runbooks.py --cluster-id <uuid> --confirm
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 
 from sre_agent.notion_runbooks import (  # noqa: E402
@@ -59,7 +59,7 @@ from sre_agent.notion_runbooks import (  # noqa: E402
     replace_notion_page_body,
 )
 
-sys.path.insert(0, str(REPO / "scripts" / "tools"))
+sys.path.insert(0, str(REPO / "examples" / "meridian" / "tools"))
 from dump_notion_runbook_corpus import _resolve_creds  # noqa: E402
 
 DEFAULT_DRAFTS = REPO / "examples" / "meridian" / "runbooks"
@@ -125,7 +125,7 @@ def _audit(corpus: Path, drafts: Path) -> Tuple[int, int, str]:
     proc = subprocess.run(
         [
             sys.executable,
-            str(REPO / "scripts" / "tools" / "audit_runbook_coverage.py"),
+            str(REPO / "examples" / "meridian" / "tools" / "audit_runbook_coverage.py"),
             "--corpus", str(corpus),
             "--proposed", str(drafts),
             "--format", "json",
@@ -195,8 +195,8 @@ async def run(args: argparse.Namespace) -> int:
         print(
             "\nDry run. Nothing was written.\n"
             "Re-run with --confirm to replace these page bodies, then verify with:\n"
-            "  python scripts/tools/dump_notion_runbook_corpus.py --out /tmp/after.json ...\n"
-            "  python scripts/tools/audit_runbook_coverage.py --corpus /tmp/after.json"
+            "  python examples/meridian/tools/dump_notion_runbook_corpus.py --out /tmp/after.json ...\n"
+            "  python examples/meridian/tools/audit_runbook_coverage.py --corpus /tmp/after.json"
         )
         return 0
 

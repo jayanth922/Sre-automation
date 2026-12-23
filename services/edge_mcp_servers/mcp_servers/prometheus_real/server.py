@@ -115,7 +115,7 @@ NO_DATA_NOTE = (
     "NO DATA: no series matched this query. That is not a reading of zero and "
     "not evidence that the signal was normal: the metric or its labels may not "
     "exist here (list_metric_names shows what does), or the service may have "
-    "stopped being scraped (up{job=\"<service>\"} reads 0). Report this signal "
+    "stopped being scraped (its `up` series reads 0). Report this signal "
     "as not measured."
 )
 

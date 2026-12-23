@@ -141,7 +141,7 @@ export default function IncidentsPage() {
           <input
             id="trigger-title"
             className="sx-input"
-            placeholder="Checkout p99 latency above 2s"
+            placeholder="Slow responses since the last deploy"
             value={trigger.title}
             onChange={(e) => setTrigger({ ...trigger, title: e.target.value })}
           />
@@ -182,7 +182,7 @@ export default function IncidentsPage() {
           />
           <p className="sx-help">
             To point the agent at a service, add a line such as{" "}
-            <code className="sx-mono">{'Labels: {"service": "checkout-service"}'}</code>
+            <code className="sx-mono">{'Labels: {"service": "your-service"}'}</code>
           </p>
         </div>
         {triggerError && <div className="sx-help crit" role="alert">{triggerError}</div>}

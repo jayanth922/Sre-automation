@@ -35,16 +35,13 @@ variable "chart_path" {
 }
 
 variable "llm_provider" {
-  description = "LLM provider accepted by the chart: anthropic | gemini."
+  description = "LLM provider accepted by the chart. Only anthropic."
   type        = string
   default     = "anthropic"
 
   validation {
-    condition = contains(
-      ["anthropic", "gemini"],
-      var.llm_provider
-    )
-    error_message = "llm_provider must be one of: anthropic, gemini."
+    condition     = var.llm_provider == "anthropic"
+    error_message = "llm_provider must be anthropic."
   }
 }
 

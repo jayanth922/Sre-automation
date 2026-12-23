@@ -481,7 +481,7 @@ class AuditEvent(Base):
     actor_id: Mapped[str] = mapped_column(String) # "sre-agent" or user_uuid
     
     action_type: Mapped[str] = mapped_column(String) # RESTART, SCALE, etc.
-    resource_target: Mapped[str] = mapped_column(String) # e.g., "deployment/payment-service"
+    resource_target: Mapped[str] = mapped_column(String) # e.g., "deployment/orders-api"
     outcome: Mapped[str] = mapped_column(String) # SUCCESS, FAILED
     details: Mapped[Optional[str]] = mapped_column(Text) # JSON details or error message
     

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump a tenant's live Notion runbook corpus to the JSON the audit reads.
 
-`scripts/tools/audit_runbook_coverage.py` grades a corpus dump, not Notion itself,
+`examples/meridian/tools/audit_runbook_coverage.py` grades a corpus dump, not Notion itself,
 so the dump has to come from the same read path the agent uses — otherwise
 the score describes a corpus nobody reads. This uses
 `sre_agent.notion_runbooks`, which is the paginated reader the MCP server
@@ -19,8 +19,8 @@ Credentials, in order of preference:
   Meridian cluster's credentials live.
 
 Usage:
-    python scripts/tools/dump_notion_runbook_corpus.py --out /tmp/corpus.json
-    python scripts/tools/dump_notion_runbook_corpus.py --cluster-id <uuid> --out /tmp/corpus.json
+    python examples/meridian/tools/dump_notion_runbook_corpus.py --out /tmp/corpus.json
+    python examples/meridian/tools/dump_notion_runbook_corpus.py --cluster-id <uuid> --out /tmp/corpus.json
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 
 from sre_agent.notion_runbooks import (  # noqa: E402
