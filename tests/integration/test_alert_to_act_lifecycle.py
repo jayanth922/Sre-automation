@@ -25,12 +25,23 @@ for k, v in {
 try:
     from backend.models import IncidentStatus
     from sre_agent.agent_state import AlertContext, RemediationAction, RemediationPlan
+    from sre_agent.execution_context import ExecutionContext
     from sre_agent.graph_builder import _act_gate_node
     from sre_agent.rollback_binding import bind_rollbacks
     from sre_agent.write_preconditions import bind_preconditions
     from sre_agent.incident_status import compute_incident_status
 except Exception as exc:  # pragma: no cover
     pytest.skip(f"runtime stack unavailable: {exc}", allow_module_level=True)
+
+# What the cluster saved. Without it there is nowhere to write, so the gate blocks.
+CONTEXT = ExecutionContext(
+    organization_id="00000000-0000-0000-0000-000000000001",
+    cluster_id="00000000-0000-0000-0000-000000000002",
+    namespace="demo-app",
+    allowlist=("demo-app",),
+    environment="production",
+    credentials={"k8s_api_server": "https://k8s.example:6443", "k8s_token": "k8s-token"},
+)
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +137,7 @@ def test_alert_to_oracle_autonomous_path_can_resolve(monkeypatch):
     state.update(asyncio.run(bind_preconditions(state, tool_caller=live_template)))
     assert state["remediation_plan"].actions[0].parameters["precondition"]["expected_template_hash"] == "ccc333"
     report = asyncio.run(
-        _act_gate_node(state)
+        _act_gate_node(state, CONTEXT)
     )["metadata"]["act_report"]
 
     assert report["aggregate_decision"] == "autonomous"
@@ -165,7 +176,7 @@ def test_critical_alert_maps_to_awaiting_approval():
     # The graph binds the rollback to that history before the approval gate.
     state = _state(plan, alert)
     state.update(asyncio.run(bind_rollbacks(state, tool_caller=rollout_history)))
-    report = asyncio.run(_act_gate_node(state))["metadata"]["act_report"]
+    report = asyncio.run(_act_gate_node(state, CONTEXT))["metadata"]["act_report"]
 
     # Was "blocked", which contradicted this test's own name and its
     # AWAITING_APPROVAL assertion below: `compute_incident_status` mapped the

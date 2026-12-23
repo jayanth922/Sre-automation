@@ -337,7 +337,7 @@ def saved_cluster(h, monkeypatch, engine, open_session):
 
     # A fresh cache, and MCP servers that answer from the dry run's world.
     monkeypatch.setattr(agent_runtime, "_runtime_cache", runtime_cache.AgentRuntimeCache())
-    for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS"):
+    for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS", "GITHUB"):
         monkeypatch.setenv(f"MCP_{name}_URI", f"http://mcp.dry-run/{name.lower()}")
     monkeypatch.setenv("MCP_SERVICE_TOKEN", "dry-run-service-token")
 

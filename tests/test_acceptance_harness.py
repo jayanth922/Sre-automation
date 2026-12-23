@@ -65,7 +65,11 @@ REAL_LOOKUP = socket.getaddrinfo
 
 
 # What the connections page asks GitHub and Slack. Any other call stays refused.
-CONNECTION_READS = {("GET", "/repos/before/repo"), ("POST", "/api/auth.test")}
+CONNECTION_READS = {
+    ("GET", "/repos/before/repo"),
+    ("GET", "/before/repo.git/info/refs"),
+    ("POST", "/api/auth.test"),
+}
 
 
 # -- a scratch Postgres -------------------------------------------------------

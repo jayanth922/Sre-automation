@@ -1120,6 +1120,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
     h.network = NetworkGuard()
     h.network.install(monkeypatch)
 
+    import relay_credentials
     from temporalio import workflow as temporal_workflow
 
     from sre_agent import (
@@ -1139,6 +1140,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
         supervisor,
         temporal_client,
     )
+    from sre_agent.multitenant import relay_auth
     from sre_agent import metrics_profile as mp
     from sre_agent.model_accounting import get_model_accounting_recorder
     from sre_agent.verification import verify_alert_cleared
@@ -1196,7 +1198,16 @@ def dry_run(request, monkeypatch, tmp_path, server):
     # The cluster and Prometheus, as the ACT path reaches them.
     async def executor_caller(context):
         assert (str(context.organization_id), str(context.cluster_id)) == (ORG, CLUSTER)
-        return h.edge
+        headers = relay_auth.relay_headers("executor", context)
+
+        async def call(tool, args):
+            # Read per request, as the server does, whichever thread is calling.
+            relay_credentials.capture_relay_credentials(
+                (name.lower().encode(), value.encode()) for name, value in headers.items()
+            )
+            return await h.edge(tool, args)
+
+        return call
 
     async def metrics_caller(tool, args):
         h.metric_calls.append(tool)
