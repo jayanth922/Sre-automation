@@ -180,7 +180,7 @@ def test_a_call_the_runtime_made_before_the_first_turn_is_a_recorded_call():
         wrap_untrusted(
             GOLDEN_SIGNALS_PROBE_SOURCE,
             'get_golden_signals(service="checkout-service", time="now")\n'
-            "  traffic_rps=2.322; errors_5xx_rps=1.115",
+            "  traffic_rps=2.322; errors_rps=1.115",
         )
     )
     case = _case(

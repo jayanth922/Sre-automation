@@ -562,28 +562,32 @@ async def get_cluster_trends(
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
     """The cluster-wide signals of `/metrics` over the last hours. One signal
-    that cannot be read is empty; it does not take the others with it."""
+    that cannot be read is empty; it does not take the others with it. CPU is
+    left out when this cluster saved no query for it."""
     cluster = await _load_cluster(cluster_id, user, db)
     base = _prom_base(cluster)
     if not base:
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     cfg = _profile(cluster)
     stamps = _trend_window(hours)
-    queries = (mp.q_error_rate(cfg), mp.q_latency_p95(cfg), mp.q_cpu(cfg))
+    queries = {"errors": mp.q_error_rate(cfg), "latency": mp.q_latency_p95(cfg)}
+    if cpu_query := mp.q_cpu(cfg):
+        queries["cpu"] = cpu_query
     async with tenant_client(10.0) as client:
         found = await asyncio.gather(
-            *(_query_range(client, base, q, stamps) for q in queries), return_exceptions=True
+            *(_query_range(client, base, q, stamps) for q in queries.values()), return_exceptions=True
         )
     if all(isinstance(f, BaseException) for f in found):
         raise HTTPException(status_code=502, detail=f"Couldn't read the cluster's history: {_failure_reason(found[0])}.")
-    errors, latency, cpu = ({} if isinstance(f, BaseException) else f for f in found)
+    digits = {"errors": 2, "latency": 0, "cpu": 2}
     return {
         "start": stamps[0],
         "end": stamps[-1],
         "step_seconds": stamps.step,
-        "errors": _trend_series(errors, stamps, 2),
-        "latency": _trend_series(latency, stamps, 0),
-        "cpu": _trend_series(cpu, stamps, 2),
+        **{
+            name: _trend_series({} if isinstance(f, BaseException) else f, stamps, digits[name])
+            for name, f in zip(queries, found)
+        },
     }
 
 
@@ -790,7 +794,8 @@ async def get_cluster_metrics(
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
-    """Cluster-wide golden signals (error %, p95 latency, CPU, memory)."""
+    """Cluster-wide golden signals (error %, p95 latency), and CPU and memory
+    when this cluster saved a query for them."""
     cluster = await _load_cluster(cluster_id, user, db)
     base = _prom_base(cluster)
     if not base:
@@ -806,13 +811,16 @@ async def get_cluster_metrics(
     async with tenant_client(6.0) as client:
         errors = await _query_scalar(client, base, mp.q_error_rate(cfg))
         latency = await _query_scalar(client, base, mp.q_latency_p95(cfg))
-        cpu = await _query_scalar(client, base, mp.q_cpu(cfg))
-        mem = await _query_scalar(client, base, mp.q_mem(cfg))
+        usage = {
+            name: await _query_scalar(client, base, query)
+            for name, query in (("cpu", mp.q_cpu(cfg)), ("mem", mp.q_mem(cfg)))
+            if query
+        }
 
     def r(v: Optional[float], dp: int = 2) -> Optional[float]:
         return None if v is None or v != v else round(v, dp)
 
-    return {"errors": r(errors), "latency": r(latency, 0), "cpu": r(cpu), "mem": r(mem)}
+    return {"errors": r(errors), "latency": r(latency, 0), **{k: r(v) for k, v in usage.items()}}
 
 
 def _window_seconds(window: Optional[str]) -> int:

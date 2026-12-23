@@ -243,10 +243,29 @@ async def get_awaiting_approval(
 
     pending: list[str] = []
     unchecked = 0
+    if not open_incidents:
+        return {
+            "incident_ids": [], "count": 0, "checked": 0, "unchecked": 0,
+            "degraded": False,
+        }
     try:
         from sre_agent.api.v1.mission_control import get_agent_graph
         graph = await get_agent_graph(cluster_id)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc.__cause__, UnauthorizedLLMConfigError):
+            # No usable model, so no graph can be built to read a pause from.
+            # The incident row records the same pause, and answers instead.
+            waiting = [
+                str(i.id) for i in open_incidents
+                if i.status == models.IncidentStatus.AWAITING_APPROVAL
+            ]
+            return {
+                "incident_ids": waiting,
+                "count": len(waiting),
+                "checked": len(open_incidents),
+                "unchecked": 0,
+                "degraded": False,
+            }
         # The checkpointer is *where* "paused for approval" lives, so without it
         # this endpoint has no answer. Returning 0 was indistinguishable from a
         # real "nothing is waiting", which dropped the rail cue on incidents

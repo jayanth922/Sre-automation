@@ -133,9 +133,8 @@ def authorize_llm(
     resolved_provider = (provider or "").strip().lower()
     if not resolved_provider:
         raise UnauthorizedLLMConfigError(
-            "No LLM provider configured for this cluster. Set one explicitly "
-            "in cluster Settings (or LLM_PROVIDER for local/self-hosted mode "
-            "with no bound cluster) — there is no silent platform default."
+            "No model is set up for this cluster. Choose one and enter its key "
+            "in the cluster's settings, then investigate again."
         )
     if resolved_provider not in SUPPORTED_LLM_PROVIDERS:
         raise UnauthorizedLLMConfigError(

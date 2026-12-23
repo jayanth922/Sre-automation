@@ -20,10 +20,11 @@ interface ConnCheck {
 }
 
 // Mirrors backend examples (src/sre_agent/metrics_profile.EXAMPLES and
-// SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The first 7
-// fields are required: Prometheus-backed queries refuse to run for this
-// cluster until every one is set explicitly. The rest are optional and
-// feed the severity engine. Leaving the saturation query or the availability
+// SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The fields
+// not marked optional are required: Prometheus-backed queries refuse to run for this
+// cluster until every one is set explicitly. The usage
+// fields answer questions on Ask the metrics; the other optional ones feed the
+// severity engine. Leaving the saturation query or the availability
 // target unset is safe, it just means every remediation plan needs a human.
 // The two latency fields are set together or not at all.
 const METRIC_FIELDS: {
@@ -32,6 +33,7 @@ const METRIC_FIELDS: {
   def: string
   kind: "select" | "input"
   optional?: boolean
+  usage?: boolean
   help?: string
 }[] = [
   { key: "service_label", label: "Service label", def: "service", kind: "select" },
@@ -39,8 +41,8 @@ const METRIC_FIELDS: {
   { key: "status_label", label: "Status label", def: "status", kind: "select" },
   { key: "error_regex", label: "Error status selector", def: "5..", kind: "input" },
   { key: "latency_histogram", label: "Latency histogram metric", def: "http_request_duration_seconds", kind: "select" },
-  { key: "cpu_query", label: "CPU saturation query", def: "avg(rate(container_cpu_usage_seconds_total[5m])) * 100", kind: "input" },
-  { key: "mem_query", label: "Memory query", def: "sum(container_memory_usage_bytes) / (1024*1024*1024)", kind: "input" },
+  { key: "cpu_query", label: "CPU query (optional)", def: "avg(rate(container_cpu_usage_seconds_total[5m])) * 100", kind: "input", optional: true, usage: true, help: "Answers CPU questions on Ask the metrics. Leave it empty if your Prometheus has no CPU metrics." },
+  { key: "mem_query", label: "Memory query (optional)", def: "sum(container_memory_usage_bytes) / (1024*1024*1024)", kind: "input", optional: true, usage: true, help: "The same, for memory questions." },
   {
     key: "saturation_query",
     label: "Saturation ratio query",
@@ -332,7 +334,8 @@ export default function SettingsPage() {
   const failing = conns?.filter((c) => c.ok === false) ?? []
   const working = conns?.filter((c) => c.ok === true).length ?? 0
   const required = METRIC_FIELDS.filter((f) => !f.optional)
-  const optional = METRIC_FIELDS.filter((f) => f.optional)
+  const optional = METRIC_FIELDS.filter((f) => f.optional && !f.usage)
+  const usage = METRIC_FIELDS.filter((f) => f.usage)
   const marked = new Set(splitNames(critical ?? ""))
   const suggestedServices = (discovery?.[CRITICAL]?.by_label?.[metrics.service_label ?? ""] ?? []).filter((n) => !marked.has(n))
 
@@ -512,7 +515,7 @@ export default function SettingsPage() {
                   }
                 />
                 <p className="sx-lede">
-                  All {required.length} are required: until they are set, the agent and the Services page cannot read this
+                  The first {required.length} are required: until they are set, the agent and the Services page cannot read this
                   cluster&apos;s metrics. The grey text is only an example. Suggestions are not applied until you pick them
                   and save.
                 </p>
@@ -520,6 +523,7 @@ export default function SettingsPage() {
                 {discoveryError && <ErrorNote>{discoveryError}</ErrorNote>}
               </div>
               {required.map(metricField)}
+              {usage.map(metricField)}
 
               <div>
                 <SectionTitle title="How severity is judged" meta="optional" />

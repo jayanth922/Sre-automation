@@ -222,7 +222,7 @@ export default function OverviewPage() {
           <div className={trends ? "sx-trends three" : "sx-signals"}>
             {signal("Requests that failed", metrics?.errors, "%", 2, LEVELS.errors.warn, LEVELS.errors.crit, trends?.errors)}
             {signal("Response time, slowest 5%", metrics?.latency, " ms", 0, LEVELS.latency.warn, LEVELS.latency.crit, trends?.latency)}
-            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, trends?.cpu)}
+            {(metrics?.cpu !== undefined || trends?.cpu) && signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, trends?.cpu)}
           </div>
           {failNote(failed.services, services !== null)}
           {services === null ? null : services.length === 0 ? (

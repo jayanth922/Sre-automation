@@ -482,7 +482,7 @@ async def probe_golden_signals(
         intro = (
             "get_golden_signals has already been called for you for the "
             "alerting service at the current time, so this overview cost "
-            "you no turn: p99 latency, traffic, 5xx errors, and CPU and "
+            "you no turn: p99 latency, traffic, errors, and CPU and "
             "memory against their limits. Do not call it again for this "
             "service this round unless you need a different instant, such "
             "as the alert's start; spend your turns on the runbook's queries "

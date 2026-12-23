@@ -167,6 +167,7 @@ export interface ServiceBudgets {
 }
 
 const spanOf = (hours: number) => {
+  if (hours < 1) return "first hour"
   const n = Math.round(hours >= 48 ? hours / 24 : hours)
   return `${n} ${hours >= 48 ? "day" : "hour"}${n === 1 ? "" : "s"}`
 }
@@ -215,8 +216,9 @@ export function budgetHistory(b: ServiceBudgets): string | null {
 export interface MetricsSnapshot {
   latency: number | null
   errors: number | null
-  cpu: number | null
-  mem: number | null
+  /** Absent when the cluster saved no query for it. */
+  cpu?: number | null
+  mem?: number | null
 }
 
 export interface Analytics {
@@ -306,7 +308,7 @@ export interface ClusterTrends {
   step_seconds: number
   errors: (number | null)[]
   latency: (number | null)[]
-  cpu: (number | null)[]
+  cpu?: (number | null)[]
 }
 
 /** Failure and p95 levels at which the API calls a service degraded or critical. */

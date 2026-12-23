@@ -22,9 +22,12 @@ REQUIRED_KEYS: List[str] = [
     "status_label",
     "error_regex",
     "latency_histogram",  # `_bucket` appended
-    "cpu_query",
-    "mem_query",
 ]
+
+# Whole queries that answer CPU and memory questions on Ask the metrics.
+# and draw the Overview's CPU chart. Optional: not every Prometheus collects
+# container metrics.
+USAGE_KEYS: List[str] = ["cpu_query", "mem_query"]
 
 EXAMPLES: Dict[str, str] = {
     "service_label": "service",
@@ -173,6 +176,12 @@ def resolve(raw: Optional[str], namespace: Optional[str] = None) -> Dict[str, st
     if missing:
         raise MetricsProfileNotConfigured(missing)
 
+    if isinstance(data, dict):
+        for key in USAGE_KEYS:
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                cfg[key] = val.strip()
+
     # Severity fields are optional, so an absent one is not an error — but a
     # present one that will not parse is. Dropping a malformed `slo_target`
     # silently would leave the burn rate unmeasured with no indication why.
@@ -287,12 +296,12 @@ def q_latency_p95(c: Dict[str, str]) -> str:
     return f"histogram_quantile(0.95, sum(rate({c['latency_histogram']}_bucket{_sel(c)}[5m])) by (le)) * 1000"
 
 
-def q_cpu(c: Dict[str, str]) -> str:
-    return c["cpu_query"]
+def q_cpu(c: Dict[str, str]) -> Optional[str]:
+    return c.get("cpu_query")
 
 
-def q_mem(c: Dict[str, str]) -> str:
-    return c["mem_query"]
+def q_mem(c: Dict[str, str]) -> Optional[str]:
+    return c.get("mem_query")
 
 
 # ── Severity inputs, scoped to the incident's own service ────────────────────

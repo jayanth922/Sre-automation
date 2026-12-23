@@ -26,7 +26,7 @@ from sre_agent.approval_flow import (
     resume_remediation_config,
     validate_pending_approval,
 )
-from sre_agent.cluster_context import cluster_llm
+from sre_agent.cluster_context import UnauthorizedLLMConfigError, cluster_llm
 from sre_agent.checkpointer import durable_checkpointer_configured
 from sre_agent.narration_grounding import ground_narration
 # agent_graph will be imported lazily to avoid circular dependency
@@ -826,7 +826,17 @@ async def get_incident_status(
     """
     Get the current status of the LangGraph execution for this incident.
     """
-    graph = await get_agent_graph(owned_incident.cluster_id)
+    try:
+        graph = await get_agent_graph(owned_incident.cluster_id)
+    except HTTPException as exc:
+        # Without a usable model no run can have started or go on. A recorded
+        # pause is still a pause this endpoint could not read, so that one fails.
+        if (
+            isinstance(exc.__cause__, UnauthorizedLLMConfigError)
+            and owned_incident.status != models.IncidentStatus.AWAITING_APPROVAL
+        ):
+            return {"status": "NOT_STARTED", "error": str(exc.__cause__)}
+        raise
     config = {"configurable": {"thread_id": incident_id}}
 
     try:

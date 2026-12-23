@@ -27,9 +27,9 @@ def _checkout(hours=1, **who):
     return services.get_service_trends(uuid.uuid4(), "checkout", hours=hours, **who)
 
 
-def _trends(monkeypatch, answer, call=None):
+def _trends(monkeypatch, answer, call=None, config=None):
     """The endpoint against a stub Prometheus; `answer(query)` -> httpx.Response."""
-    config = json.dumps(mp.EXAMPLES)
+    config = json.dumps(config or mp.EXAMPLES)
     cluster = SimpleNamespace(
         org_id=ORG, metrics_config=config, namespace="shop", prometheus_url="http://prom.test"
     )
@@ -119,6 +119,15 @@ def test_one_unreadable_cluster_signal_leaves_the_others(monkeypatch):
 
     body, _ = _trends(monkeypatch, answer, lambda **who: services.get_cluster_trends(uuid.uuid4(), **who))
     assert (body["errors"][-1], body["latency"][-1], body["cpu"][-1]) == (7.0, 7.0, None)
+
+
+def test_a_cluster_without_a_cpu_query_has_no_cpu_and_keeps_the_rest(monkeypatch):
+    saved = {k: mp.EXAMPLES[k] for k in mp.REQUIRED_KEYS}
+    good = httpx.Response(200, json={"status": "success", "data": {"result": [
+        {"metric": {}, "value": [_END, "7"], "values": [[_END, "7"]]}]}})
+    for call in (services.get_cluster_trends, services.get_cluster_metrics):
+        body, _ = _trends(monkeypatch, lambda _q: good, lambda **who: call(uuid.uuid4(), **who), config=saved)
+        assert body["errors"] and "cpu" not in body and "mem" not in body
 
 
 def test_a_rule_names_its_service_only_when_it_is_fixed(monkeypatch):

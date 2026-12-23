@@ -35,6 +35,23 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _why(error: Exception) -> str:
+    """The API server's own sentence, without the HTTP headers around it.
+
+    A token for one namespace may not list nodes or namespaces. That is a
+    limit on what can be read, not a fault in the cluster, and "forbidden:
+    ... cannot list resource nodes" says so.
+    """
+    status = getattr(error, "status", None)
+    if status is None:
+        return str(error)
+    try:
+        message = json.loads(getattr(error, "body", None) or "").get("message")
+    except (ValueError, TypeError, AttributeError):
+        message = None
+    return f"({status}) {message or getattr(error, 'reason', None) or 'no reason given'}"
+
+
 def _saved(api_class: Any) -> Any:
     """The API of this request's own cluster, or None (see ``k8s_target``)."""
     try:
@@ -426,7 +443,7 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
     loop = asyncio.get_event_loop()
     try:
         pod = await loop.run_in_executor(
-            None, api.read_namespaced_pod_status, params.pod_name, params.namespace
+            None, api.read_namespaced_pod, params.pod_name, params.namespace
         )
 
         # Format response
@@ -475,7 +492,7 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting pod status: {e}")
-        return f"Error getting pod status: {e}"
+        return f"Error getting pod status: {_why(e)}"
 
 
 async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str:
@@ -493,7 +510,7 @@ async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str
     try:
         deployment = await loop.run_in_executor(
             None,
-            apps_v1.read_namespaced_deployment_status,
+            apps_v1.read_namespaced_deployment,
             params.deployment_name,
             params.namespace,
         )
@@ -520,7 +537,7 @@ async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting deployment status: {e}")
-        return f"Error getting deployment status: {e}"
+        return f"Error getting deployment status: {_why(e)}"
 
 
 async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
@@ -541,7 +558,7 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error getting deployment spec: {e}")
-        return f"Error getting deployment spec: {e}"
+        return f"Error getting deployment spec: {_why(e)}"
 
     template_spec = deployment.spec.template.spec
     containers = [
@@ -648,7 +665,7 @@ async def handle_get_rollout_history(params: GetRolloutHistoryParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error getting rollout history: {e}")
-        return f"Error getting rollout history: {e}"
+        return f"Error getting rollout history: {_why(e)}"
 
     result = format_rollout_history(deployment, replica_sets, params.limit)
     return json.dumps(result, separators=(",", ":"), default=str)
@@ -665,7 +682,7 @@ async def handle_get_node_status(params: GetNodeStatusParams) -> str:
     try:
         if params.node_name:
             logger.info(f"Getting node status: {params.node_name}")
-            node = await loop.run_in_executor(None, api.read_node_status, params.node_name)
+            node = await loop.run_in_executor(None, api.read_node, params.node_name)
             nodes = [node]
         else:
             logger.info("Getting status of all nodes")
@@ -697,7 +714,7 @@ async def handle_get_node_status(params: GetNodeStatusParams) -> str:
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting node status: {e}")
-        return f"Error getting node status: {e}"
+        return f"Error getting node status: {_why(e)}"
 
 
 async def handle_list_namespaces(params: ListNamespacesParams) -> str:
@@ -714,7 +731,7 @@ async def handle_list_namespaces(params: ListNamespacesParams) -> str:
         return json.dumps({"count": len(namespaces), "namespaces": namespaces}, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error listing namespaces: {e}")
-        return f"Error listing namespaces: {e}"
+        return f"Error listing namespaces: {_why(e)}"
 
 
 async def handle_list_pods(params: ListPodsParams) -> str:
@@ -749,7 +766,7 @@ async def handle_list_pods(params: ListPodsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing pods: {e}")
-        return f"Error listing pods: {e}"
+        return f"Error listing pods: {_why(e)}"
 
 
 async def handle_list_services(params: ListServicesParams) -> str:
@@ -783,7 +800,7 @@ async def handle_list_services(params: ListServicesParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing services: {e}")
-        return f"Error listing services: {e}"
+        return f"Error listing services: {_why(e)}"
 
 
 async def handle_list_deployments(params: ListDeploymentsParams) -> str:
@@ -808,7 +825,7 @@ async def handle_list_deployments(params: ListDeploymentsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing deployments: {e}")
-        return f"Error listing deployments: {e}"
+        return f"Error listing deployments: {_why(e)}"
 
 
 async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str:
@@ -842,7 +859,7 @@ async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str
         )
     except Exception as e:
         logger.error(f"Error listing network policies: {e}")
-        return f"Error listing network policies: {e}"
+        return f"Error listing network policies: {_why(e)}"
 
 
 async def _replica_sets_named_for(
@@ -903,7 +920,7 @@ async def handle_list_events(params: ListEventsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing events: {e}")
-        return f"Error listing events: {e}"
+        return f"Error listing events: {_why(e)}"
 
 
 async def handle_get_service_endpoints(params: GetServiceEndpointsParams) -> str:
@@ -919,7 +936,7 @@ async def handle_get_service_endpoints(params: GetServiceEndpointsParams) -> str
         return json.dumps(_format_endpoints_entry(endpoints), separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting service endpoints: {e}")
-        return f"Error getting service endpoints: {e}"
+        return f"Error getting service endpoints: {_why(e)}"
 
 
 async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
@@ -954,7 +971,7 @@ async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error reading pod logs: {e}")
-        return f"Error reading pod logs: {e}"
+        return f"Error reading pod logs: {_why(e)}"
 
 
 # fastmcp Tools
@@ -968,9 +985,10 @@ async def check_k8s_health() -> str:
     api = get_k8s_api()
     if api:
         try:
-            # Quick check
-            await asyncio.to_thread(api.list_node, limit=1)
-            
+            # Any token may ask the version; listing nodes needs more access
+            # than a token for one namespace has.
+            await asyncio.to_thread(client.VersionApi(api.api_client).get_code)
+
             return json.dumps({
                 "status": "healthy",
                 "message": "Connected to Kubernetes Cluster",
@@ -978,7 +996,7 @@ async def check_k8s_health() -> str:
         except Exception as e:
              return json.dumps({
                 "status": "unhealthy",
-                "error": str(e),
+                "error": _why(e),
                 "message": "Client initialized but API unreachable"
             }, separators=(",", ":"))
     else:

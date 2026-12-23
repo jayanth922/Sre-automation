@@ -1,0 +1,186 @@
+# A small app that shares no service, metric or label name with Sentinel's
+# defaults. Its services are named by the label `unit`, everywhere.
+apiVersion: v1
+kind: Service
+metadata: {name: desk, namespace: library}
+spec:
+  selector: {unit: desk}
+  ports: [{port: 9000}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: shelf, namespace: library}
+spec:
+  selector: {unit: shelf}
+  ports: [{port: 9000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: desk, namespace: library}
+spec:
+  replicas: 1
+  selector: {matchLabels: {unit: desk}}
+  template:
+    metadata: {labels: {unit: desk}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: main
+          image: python:3.12-alpine
+          command: [python, /app/app.py]
+          env:
+            - {name: UNIT, value: desk}
+            - {name: NAMESPACE, value: library}
+            - {name: LOKI_URL, value: "http://loki:3100"}
+            - {name: CALLS, value: "http://shelf:9000/"}
+          readinessProbe: {httpGet: {path: /ready, port: 9000}, periodSeconds: 2}
+          resources: {limits: {cpu: 200m, memory: 64Mi}}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: app}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shelf, namespace: library}
+spec:
+  replicas: 1
+  selector: {matchLabels: {unit: shelf}}
+  template:
+    metadata: {labels: {unit: shelf}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: main
+          image: python:3.12-alpine
+          command: [python, /app/app.py]
+          env:
+            - {name: UNIT, value: shelf}
+            - {name: NAMESPACE, value: library}
+            - {name: LOKI_URL, value: "http://loki:3100"}
+            - {name: FAIL_RATE, value: "0"}
+          readinessProbe: {httpGet: {path: /ready, port: 9000}, periodSeconds: 2}
+          resources: {limits: {cpu: 200m, memory: 64Mi}}
+          volumeMounts: [{name: app, mountPath: /app}]
+      volumes: [{name: app, configMap: {name: app}}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: prometheus, namespace: library}
+data:
+  prometheus.yml: |
+    global: {scrape_interval: 5s, evaluation_interval: 5s}
+    rule_files: [/etc/prometheus/rules.yml]
+    alerting:
+      alertmanagers: [{static_configs: [{targets: ["alertmanager:9093"]}]}]
+    scrape_configs:
+      - job_name: library-units
+        static_configs:
+          - {targets: ["desk:9000"], labels: {unit: desk, namespace: library}}
+          - {targets: ["shelf:9000"], labels: {unit: shelf, namespace: library}}
+  rules.yml: |
+    groups:
+      - name: library
+        rules:
+          - alert: LookupsFailing
+            expr: >
+              sum by (unit, namespace) (rate(library_calls_total{outcome="crashed"}[1m]))
+              / sum by (unit, namespace) (rate(library_calls_total[1m])) > 0.2
+            for: 15s
+            labels: {severity: critical}
+            annotations:
+              summary: "{{ $labels.unit }} is failing lookups"
+              description: "More than 20% of calls to {{ $labels.unit }} crash."
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: prometheus, namespace: library}
+spec:
+  selector: {matchLabels: {unit: prometheus}}
+  template:
+    metadata: {labels: {unit: prometheus}}
+    spec:
+      containers:
+        - name: main
+          image: prom/prometheus:v3.1.0
+          ports: [{containerPort: 9090}]
+          volumeMounts: [{name: config, mountPath: /etc/prometheus}]
+      volumes: [{name: config, configMap: {name: prometheus}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: prometheus, namespace: library}
+spec:
+  selector: {unit: prometheus}
+  ports: [{port: 9090}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loki, namespace: library}
+spec:
+  selector: {matchLabels: {unit: loki}}
+  template:
+    metadata: {labels: {unit: loki}}
+    spec:
+      containers:
+        - name: main
+          image: grafana/loki:3.3.2
+          ports: [{containerPort: 3100}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: loki, namespace: library}
+spec:
+  selector: {unit: loki}
+  ports: [{port: 3100}]
+---
+# connect.sh writes this deployment's configuration: it holds the address and
+# the token Sentinel gave when the cluster was connected.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alertmanager, namespace: library}
+spec:
+  selector: {matchLabels: {unit: alertmanager}}
+  template:
+    metadata: {labels: {unit: alertmanager}}
+    spec:
+      containers:
+        - name: main
+          image: prom/alertmanager:v0.28.0
+          args: [--config.file=/etc/alertmanager/alertmanager.yml]
+          ports: [{containerPort: 9093}]
+          volumeMounts: [{name: config, mountPath: /etc/alertmanager}]
+      volumes: [{name: config, secret: {secretName: alertmanager}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alertmanager, namespace: library}
+spec:
+  selector: {unit: alertmanager}
+  ports: [{port: 9093}]
+---
+# What Sentinel may do here, and nowhere else.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: sentinel, namespace: library}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: sentinel, namespace: library}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, services, events, configmaps, endpoints]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, deployments/scale]
+    verbs: [get, list, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: sentinel, namespace: library}
+subjects: [{kind: ServiceAccount, name: sentinel, namespace: library}]
+roleRef: {kind: Role, name: sentinel, apiGroup: rbac.authorization.k8s.io}

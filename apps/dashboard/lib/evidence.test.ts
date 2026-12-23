@@ -73,4 +73,8 @@ test("golden signals are read in words, and an unmeasured one keeps its own", ()
     "saturation NOT MEASURED",
     "Its metrics were being collected",
   ])
+  assert.deepEqual(answered("get_golden_signals", JSON.stringify({ summary: "errors_rps=0.8022; saturation_ratio=0.2" })).points, [
+    "0.802 failed requests a second",
+    "Using 20% of its capacity",
+  ])
 })

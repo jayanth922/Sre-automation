@@ -85,6 +85,7 @@ test("a budget says how many hours it rests on, and needs at least one", () => {
   assert.equal(demo.why, "0.2% of requests failed in the 5 hours on record, 1% allowed. None failed in the last hour")
   const early = serviceBudgetView({ ...row, measured_hours: 0.5 }, 99, 1)
   assert.deepEqual([early.remaining, early.tone, early.left], [null, "unknown", "Too little history"])
+  assert.match(early.why, /failed in the first hour on record, 1% allowed/)
   const note = (measured_hours: number) => budgetHistory({ target_percent: 99, window_days: 1, services: [{ ...row, measured_hours }] })
   assert.match(note(0.5) ?? "", /too early/)
   assert.equal(note(5), "Prometheus has 5 hours of readings for the last 24 hours, and the budgets cover only those.")

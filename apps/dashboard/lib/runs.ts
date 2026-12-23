@@ -94,6 +94,7 @@ function resultOf(run: Pick<Run, "result">): Result {
 /** Why the agent itself broke, without the raw record. */
 export function errorText(run: Pick<Run, "result" | "last_error">): string {
   const raw = String(resultOf(run).error ?? run.last_error ?? "").trim()
+  if (/no model is set up/i.test(raw)) return "No model is set up for this cluster, so the agent could not start. An admin can choose one in Settings."
   if (/spend is halted/i.test(raw)) return "Spending on the model had been paused, so the agent could not go on."
   if (/spend|budget/i.test(raw) && /cap|limit|exceed/i.test(raw)) return "The spending limit was reached, so the agent could not go on."
   if (/time[d ]*\s?out/i.test(raw)) return "The agent ran out of time."

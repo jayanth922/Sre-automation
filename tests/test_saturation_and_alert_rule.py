@@ -403,7 +403,7 @@ def test_the_summary_is_the_first_key_and_names_every_reading():
     summary = payload["summary"]
     assert "latency_p99_seconds=0.0985" in summary
     assert "traffic_rps=2.2" in summary
-    assert "errors_5xx_rps=1.363" in summary
+    assert "errors_rps=1.363" in summary
     assert "saturation MEASURED: cpu_cores=0.031 of limit 0.5" in summary
     assert "memory_bytes=6.1e+07 of limit 2.684e+08" in summary
     # Rehearsal 5's cut-short digest kept ~600 characters of this answer.
@@ -416,7 +416,7 @@ def test_the_summary_says_unmeasured_and_never_prints_a_number_for_no_data():
 
     assert "saturation NOT MEASURED" in summary
     assert "latency_p99_seconds=no data" in summary
-    assert "errors_5xx_rps=no data" in summary
+    assert "errors_rps=no data" in summary
 
 
 def test_a_healthy_service_reads_zero_errors_not_unmeasured():
@@ -431,7 +431,7 @@ def test_a_healthy_service_reads_zero_errors_not_unmeasured():
 
     payload, queries = _golden(answer, namespace="meridian")
 
-    assert "errors_5xx_rps=0;" in payload["summary"]
+    assert "errors_rps=0;" in payload["summary"]
     assert "no_data" not in payload["errors"]
     errors = next(q for q in queries if "5.." in q)
     fallback = errors.split(" or ", 1)[1]
@@ -524,3 +524,13 @@ def test_range_samples_carry_utc_times_not_epoch_seconds():
         ["2026-12-20T04:12:40Z", "1.06"],
         ["2026-12-20T04:13:10Z", "NaN"],
     ]
+
+
+def test_the_clusters_own_saturation_query_is_read_when_no_usual_metric_exists():
+    names = {**SAVED_NAMES, "saturation_query": 'max(busy{unit="$service"})'}
+    payload, queries = _golden(
+        lambda q: _sample(0.2) if q.startswith("max(busy") else [], names=names
+    )
+    assert 'max(busy{unit="checkout-service"})' in queries
+    assert payload["saturation"]["measured"] is True
+    assert "saturation_ratio=0.2" in payload["summary"]

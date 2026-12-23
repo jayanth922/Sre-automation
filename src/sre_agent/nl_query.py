@@ -315,11 +315,18 @@ def plan_for_profile(
         # The profile's CPU and memory queries are whole expressions the admin
         # wrote, cluster-wide by construction; they run as saved, and may use
         # only the identifiers they already contain.
-        promql = history = cfg["cpu_query" if kind == "cpu" else "mem_query"]
+        name = "CPU" if kind == "cpu" else "memory"
+        saved = cfg.get("cpu_query" if kind == "cpu" else "mem_query")
+        if not saved:
+            return refuse(
+                f"This cluster has no {name} query saved, so it cannot read {name} use. "
+                "An admin can add one in Settings, under AI & metrics."
+            )
+        promql = history = saved
         allowed = set(_identifiers_to_check(promql))
         unit = None
         if named or by_service:
-            note = f"The saved {'CPU' if kind == 'cpu' else 'memory'} query covers the whole cluster, so this is not split by service."
+            note = f"The saved {name} query covers the whole cluster, so this is not split by service."
         service, by_service, window = None, False, None
     else:
         history = render("5m")

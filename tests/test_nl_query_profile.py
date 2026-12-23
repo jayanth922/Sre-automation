@@ -5,6 +5,8 @@ It used to plan from templates naming the demo application's metrics
 cluster a well-formed question produced a query for metrics that cluster does
 not have."""
 
+import json
+
 import pytest
 
 from sre_agent import metrics_profile as mp
@@ -176,3 +178,14 @@ def test_plain_wording_is_not_mistaken_for_a_subject(question):
     plan = plan_for_profile(question, PROFILE, SERVICES)
 
     assert plan.valid, plan.reason
+
+
+def test_a_cluster_without_cpu_or_memory_queries_still_answers_the_rest():
+    cfg = {k: v for k, v in PROFILE.items() if k not in mp.USAGE_KEYS}
+    saved = {k: cfg[k] for k in mp.REQUIRED_KEYS}
+    assert mp.resolve(json.dumps(saved), namespace="shop") == cfg
+
+    plan = plan_for_profile("cpu usage", cfg, SERVICES)
+    assert not plan.valid
+    assert "no CPU query saved" in plan.reason
+    assert plan_for_profile("traffic", cfg, SERVICES).valid

@@ -207,6 +207,9 @@ SATURATION_MEASURED_NOTE = (
     "cpu_cores with cpu_limit_cores and memory_bytes with memory_limit_bytes. A "
     "process_* reading covers the process the scrape reached, not every replica."
 )
+SATURATION_RATIO_NOTE = (
+    "`ratio` is this cluster's own saturation query: 0 is idle, 1.0 is at the limit."
+)
 SATURATION_UNMEASURED_NOTE = (
     "NOT MEASURED: no CPU or memory usage series exists for this service under "
     "any query tried. Saturation is unknown; it was not observed to be normal."
@@ -251,9 +254,11 @@ def _golden_signals_summary(results: Dict[str, Any]) -> str:
     parts = [
         f"latency_p99_seconds={_reading_text(results.get('latency', {}))}",
         f"traffic_rps={_reading_text(results.get('traffic', {}))}",
-        f"errors_5xx_rps={_reading_text(results.get('errors', {}))}",
+        f"errors_rps={_reading_text(results.get('errors', {}))}",
     ]
-    if saturation.get("measured"):
+    if saturation.get("measured") and "ratio" in saturation:
+        parts.append(f"saturation_ratio={_reading_text(saturation['ratio'])}")
+    elif saturation.get("measured"):
         parts.append(
             "saturation MEASURED: "
             f"cpu_cores={_reading_text(saturation.get('cpu_cores', {}))} "
@@ -628,7 +633,8 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     Saturation is reported as readings, not a verdict: `cpu_cores`,
     `memory_bytes` and, where kube-state-metrics runs, the limits they are
     measured against. When the container metrics do not exist, the service's
-    own process metrics are tried. `saturation.measured` is false when no
+    own process metrics are tried, then the saturation query saved in this
+    cluster's settings (`ratio`, where 1.0 is at the limit). `saturation.measured` is false when no
     usage series exists at all, which means saturation is unknown, not normal.
     A signal whose query matched nothing carries `no_data: true`.
     `scrape` is Prometheus's own `up` for the service: 0 means its metrics have
@@ -656,11 +662,11 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     # it matched) and on a cluster without cAdvisor matched nothing, which the
     # agent then read as "saturation normal". It is measured below.
     #
-    # Errors carry a fallback because a counter has no 5xx series until the
-    # first 5xx: rehearsal 8 (2026-12-20) read a healthy service as "errors not
-    # measured". Requests that were counted with a status, none of them 5xx,
-    # are a measured zero. `status!=""` keeps the fallback honest: a metric
-    # without that label cannot show a 5xx, so it still answers "no data".
+    # Errors carry a fallback because a counter has no failure series until the
+    # first failure: rehearsal 8 (2026-12-20) read a healthy service as "errors
+    # not measured". Requests that were counted with a status, none of them a
+    # failure, are a measured zero. `status!=""` keeps the fallback honest: a
+    # metric without that label cannot show one, so it still answers "no data".
     target = f'{service_label}="{service}"{namespace_filter}'
     requests_metric = names.get("request_metric")
     status_label = names.get("status_label")
@@ -751,9 +757,19 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     measured = any(
         "value" in saturation.get(reading, {}) for reading in ("cpu_cores", "memory_bytes")
     )
+    note = SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE
+    saved_query = names.get("saturation_query")
+    if not measured and saved_query:
+        # No standard container metrics here, so read the cluster's own.
+        entry = await first_answer(
+            "saturation ratio", [saved_query.replace("$service", service)]
+        )
+        saturation["ratio"] = entry
+        if "value" in entry:
+            measured, note = True, SATURATION_RATIO_NOTE
     results["saturation"] = {
         "measured": measured,
-        "note": SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE,
+        "note": note,
         **saturation,
     }
 
