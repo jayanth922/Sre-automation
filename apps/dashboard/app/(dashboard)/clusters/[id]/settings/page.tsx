@@ -489,7 +489,7 @@ export default function SettingsPage() {
                     ) : (
                       <input id="set-llm-model" className="sx-input" placeholder="claude-sonnet-5" value={endpoints.llm_model} onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })} />
                     )}
-                    <button type="button" className="sx-btn" onClick={loadModels} disabled={modelsLoading}>{modelsLoading ? "Loading" : "List models"}</button>
+                    <button type="button" className="sx-btn" onClick={loadModels} disabled={!isAdmin || modelsLoading}>{modelsLoading ? "Loading" : "List models"}</button>
                   </div>
                   {modelsError && <ErrorNote>{modelsError}</ErrorNote>}
                 </Field>
@@ -499,7 +499,7 @@ export default function SettingsPage() {
                 <SectionTitle
                   title="Your metric names"
                   action={
-                    <button type="button" className="sx-btn small" onClick={discoverMetrics} disabled={discovering || !cluster?.prometheus_url}>
+                    <button type="button" className="sx-btn small" onClick={discoverMetrics} disabled={!isAdmin || discovering || !cluster?.prometheus_url}>
                       {discovering ? "Looking" : "Suggest from Prometheus"}
                     </button>
                   }

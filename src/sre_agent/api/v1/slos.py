@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import schemas, crud, models, database
-from sre_agent.api.v1.auth_deps import get_current_user_and_org
+from sre_agent.api.v1.auth_deps import get_current_user_and_org, require_admin
 from sre_agent.api.v1.ownership import get_owned_cluster, get_owned_slo
 from sre_agent.tenant_http import tenant_client
 
@@ -119,7 +119,7 @@ async def _window_budget(
     return consumed, coverage
 
 
-@router.post("", response_model=schemas.SLOResponse, status_code=201)
+@router.post("", response_model=schemas.SLOResponse, status_code=201, dependencies=[Depends(require_admin)])
 async def create_slo(
     cluster_id: uuid.UUID,
     slo: schemas.SLOCreate,
@@ -130,7 +130,7 @@ async def create_slo(
     """Define a new SLO for a cluster."""
     return await crud.create_slo(db, cluster_id, slo)
 
-@router.patch("/{slo_id}", response_model=schemas.SLOResponse)
+@router.patch("/{slo_id}", response_model=schemas.SLOResponse, dependencies=[Depends(require_admin)])
 async def update_slo_endpoint(
     cluster_id: uuid.UUID,
     slo_id: uuid.UUID,
@@ -208,7 +208,7 @@ async def get_slo_status(
         is_breaching=None if consumed is None else consumed > 100.0,
     )
 
-@router.delete("/{slo_id}", status_code=204)
+@router.delete("/{slo_id}", status_code=204, dependencies=[Depends(require_admin)])
 async def delete_slo_endpoint(
     cluster_id: uuid.UUID,
     slo_id: uuid.UUID,

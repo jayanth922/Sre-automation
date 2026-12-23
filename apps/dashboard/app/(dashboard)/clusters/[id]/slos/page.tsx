@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { api } from "@/lib/auth-context"
+import { api, useAuth } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
@@ -18,6 +18,7 @@ interface Row extends BudgetView {
 
 export default function SlosPage() {
   const { id } = useParams<{ id: string }>()
+  const { isAdmin } = useAuth()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [rows, setRows] = useState<Row[]>([])
   const [budgets, setBudgets] = useState<ServiceBudgets | null>(null)
@@ -168,7 +169,7 @@ export default function SlosPage() {
     setCreateError(null)
     setShowForm(true)
   }
-  const newSloButton = !showForm && <button type="button" className="sx-btn small" onClick={openForm}>Add an SLO</button>
+  const newSloButton = isAdmin && !showForm && <button type="button" className="sx-btn small" onClick={openForm}>Add an SLO</button>
 
   const form_panel = showForm && (
     <div className="sx-card" style={{ marginTop: 16 }}>
@@ -245,8 +246,14 @@ export default function SlosPage() {
           {rows.length === 0 ? (
             form_panel || (
               <Empty>
-                <p style={{ margin: "0 0 14px" }}>You have not added any. Add one to track something the target above does not cover, such as one endpoint.</p>
-                <button type="button" className="sx-btn" onClick={openForm}>Add an SLO</button>
+                {isAdmin ? (
+                  <>
+                    <p style={{ margin: "0 0 14px" }}>You have not added any. Add one to track something the target above does not cover, such as one endpoint.</p>
+                    <button type="button" className="sx-btn" onClick={openForm}>Add an SLO</button>
+                  </>
+                ) : (
+                  "None have been added. Only admins can add one."
+                )}
               </Empty>
             )
           ) : (
@@ -278,7 +285,7 @@ export default function SlosPage() {
                       <span className={`sx-badge ${r.breaching ? "crit" : r.tone === "unknown" ? "neutral" : r.tone}`}>
                         {r.breaching ? "Breaching" : r.tone === "unknown" ? "Unknown" : r.tone === "ok" ? "Healthy" : "At risk"}
                       </span>
-                      {confirmDelete !== r.slo.id && (
+                      {isAdmin && confirmDelete !== r.slo.id && (
                         <div className="sx-row" style={{ marginTop: 8 }}>
                           <button type="button" className="sx-btn small" aria-label={`Edit ${r.slo.name}`} onClick={() => startEdit(r.slo)}>Edit</button>
                           <button

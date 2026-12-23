@@ -45,7 +45,16 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: formData,
       })
-      if (!res.ok) throw new Error("That email and password do not match an account.")
+      if (!res.ok) {
+        const detail = (await res.json().catch(() => ({}))).detail
+        throw new Error(
+          res.status === 401
+            ? "That email and password do not match an account."
+            : res.status === 429
+              ? "Too many attempts. Wait a minute and try again."
+              : typeof detail === "string" ? detail : "Sign-in failed. Try again.",
+        )
+      }
       const data = await res.json()
       login(data.access_token)
     } catch (err) {

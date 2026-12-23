@@ -25,7 +25,7 @@ function alertmanagerReceiver(url: string, token: string): string {
 
 export default function HomeGate() {
   const router = useRouter()
-  const { user } = useAuth()
+  const { user, isAdmin } = useAuth()
   const [clusters, setClusters] = useState<Cluster[] | null>(null)
   const paged = usePaged(clusters ?? [])
   const [creating, setCreating] = useState(false)
@@ -147,9 +147,11 @@ export default function HomeGate() {
           ))}
         </div>
         <Pager {...paged} what="clusters" />
-        <div className="sx-btnrow">
-          <button className="sx-btn" onClick={() => setAdding(true)}>Connect another cluster</button>
-        </div>
+        {isAdmin && (
+          <div className="sx-btnrow">
+            <button className="sx-btn" onClick={() => setAdding(true)}>Connect another cluster</button>
+          </div>
+        )}
       </>,
     )
   }
@@ -180,6 +182,13 @@ export default function HomeGate() {
   }
 
   // No clusters, or adding one
+  if (!isAdmin) {
+    return shell(
+      "No cluster is connected yet",
+      <p className="sx-lede">Only admins can connect one. It appears here once an admin of your organization has.</p>,
+    )
+  }
+
   return shell(
     "Connect a cluster",
     <>

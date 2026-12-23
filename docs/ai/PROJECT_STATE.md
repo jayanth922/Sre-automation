@@ -57,8 +57,8 @@ Rule: batch fixes, verify offline, then spend.
 - **Preflight at $0, 2026-12-22** on `a0b59e3`: all eight scenarios pass and
   the edge servers use and reach the saved Prometheus/Loki URLs. Checkout
   traffic was 2.20/s; the leak needs 2. Rehearsal: nothing failed.
-- **Owner flags 1-14** (PR #88) deployed, migration `a4b5c6d7e8f9`; audit and
-  runbook flags are in PR #89. Deferred work: `docs/ai/LATER.md`.
+- **Owner flags 1-14** (PR #88) and PR #89 deployed, migration `a4b5c6d7e8f9`.
+  Writes are admin only, `test_member_permissions.py`. Deferred: `docs/ai/LATER.md`.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,

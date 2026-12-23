@@ -231,6 +231,9 @@
 .sx-rec .when{font-size:13px;color:var(--ink3);display:flex;flex-direction:column;align-items:flex-end;gap:5px;white-space:nowrap}
 .sx-rec .acts{display:flex;gap:4px 18px;flex-wrap:wrap;margin-top:8px;font-size:13.5px}
 .sx-rec .sx-raw[open]{width:100%}
+.sx-roles{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px;margin:18px 0 0;font-size:14px;line-height:1.55}
+.sx-roles dt{font-weight:600}
+.sx-roles dd{margin:0;max-width:72ch;color:var(--ink2)}
 .sx-record{margin-top:10px;padding:4px 0 2px;border-top:1px solid var(--rule);font-size:14px}
 .sx-record dl>div{display:grid;grid-template-columns:120px minmax(0,1fr);gap:2px 18px;padding:8px 0}
 .sx-record dt{color:var(--ink3)}
