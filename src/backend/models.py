@@ -214,14 +214,8 @@ class Cluster(Base):
         Boolean, nullable=False, server_default=text("false")
     )
 
-    # Operational policy for this cluster. Both are nullable: null means the
-    # cautious default (production, and the built-in approval window).
-    #
-    # environment labels traces, run manifests and the context fingerprint.
-    # It is per-cluster because one server looks after staging and production
-    # clusters side by side.
-    environment: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # How long a proposed remediation stays approvable before it goes stale.
+    # Null means the built-in approval window.
     approval_ttl_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Whether allowed fixes are really carried out. Off = the agent
     # investigates and proposes, and nothing in the cluster changes.

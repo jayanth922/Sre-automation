@@ -149,7 +149,6 @@ export default function SettingsPage() {
     llm_base_url: "",
     llm_api_key: "",
     llm_router_enabled: false,
-    environment: "",
     approval_ttl_minutes: "",
   })
   const [models, setModels] = useState<{ id: string; display_name: string }[]>([])
@@ -208,7 +207,6 @@ export default function SettingsPage() {
     if (!cluster) return
     setEndpoints({
       name: cluster.name ?? "",
-      environment: cluster.environment ?? "",
       approval_ttl_minutes:
         cluster.approval_ttl_minutes == null ? "" : String(cluster.approval_ttl_minutes),
       prometheus_url: cluster.prometheus_url ?? "",
@@ -314,9 +312,8 @@ export default function SettingsPage() {
         llm_base_url: endpoints.llm_base_url,
         llm_api_key: endpoints.llm_api_key || undefined,
         llm_router_enabled: endpoints.llm_router_enabled,
-        // Blank means "use the built-in default", so these go as null
-        // rather than being dropped -- omitting them could never clear one.
-        environment: endpoints.environment || null,
+        // Blank means "use the built-in default", so this goes as null
+        // rather than being dropped -- omitting it could never clear one.
         approval_ttl_minutes: endpoints.approval_ttl_minutes.trim()
           ? Number(endpoints.approval_ttl_minutes)
           : null,
@@ -390,15 +387,6 @@ export default function SettingsPage() {
               </Field>
               <Field id="set-ns" label="Namespace" help="Required. The agent reads and changes only this Kubernetes namespace. Connect each app or tenant as its own cluster.">
                 <input id="set-ns" className="sx-input" placeholder="production" value={endpoints.namespace} onChange={(e) => setEndpoints({ ...endpoints, namespace: e.target.value })} />
-              </Field>
-              <Field id="set-env" label="Environment" help="Labels this cluster's traces and run records.">
-                <select id="set-env" className="sx-input" value={endpoints.environment} onChange={(e) => setEndpoints({ ...endpoints, environment: e.target.value })}>
-                  <option value="">Not set, treated as production</option>
-                  <option value="production">Production</option>
-                  <option value="staging">Staging</option>
-                  <option value="development">Development</option>
-                  <option value="testing">Testing</option>
-                </select>
               </Field>
               <Field id="set-ttl" label="Minutes to approve a fix" help="After this long without an answer in Slack, a proposed fix expires.">
                 <input id="set-ttl" className="sx-input" placeholder="30 if left blank" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />

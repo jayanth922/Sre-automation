@@ -309,7 +309,6 @@ def saved_cluster(h, monkeypatch, engine, open_session):
                 llm_model=dry.ANCHOR,
                 llm_api_key=dry.API_KEY,
                 live_fixes_enabled=True,
-                environment="production",
                 k8s_api_server="https://k8s.before",
                 k8s_token="k8s-before",
                 github_repo="before/repo",
@@ -673,19 +672,15 @@ def test_llm_provider_is_refused_at_the_next_run_once_cleared(platform):
 # -- what may be done, and for how long ---------------------------------------
 
 
-@pytest.mark.parametrize(
-    "environment, decision", [("production", "blocked"), ("staging", "requires_approval")]
-)
-def test_environment_decides_what_policy_blocks(
-    platform, monkeypatch, tmp_path, environment, decision
-):
+def test_every_cluster_gets_the_production_rules(platform, monkeypatch, tmp_path):
+    """No setting relaxes them: scaling to zero is blocked, not offered for approval."""
     scale = {"namespace": dry.NAMESPACE, "replicas": 0}
     _plan(monkeypatch, tmp_path, "scale", "scale_deployment", scale)
 
     async def body():
-        await platform.after(environment=environment)
+        await platform.after(environment="staging")
         [action] = (await platform.act_report())["action_reports"]
-        assert action["decision"] == decision
+        assert action["decision"] == "blocked"
 
     run(body())
 

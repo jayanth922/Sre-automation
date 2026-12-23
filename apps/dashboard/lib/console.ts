@@ -25,7 +25,6 @@ export interface Cluster {
   // Whether approved fixes are carried out, or only rehearsed.
   live_fixes_enabled?: boolean
   // null = not set: production, and 30 minutes.
-  environment: string | null
   approval_ttl_minutes: number | null
 }
 
