@@ -7,6 +7,7 @@ import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
+import { LiveFixesControl } from "@/components/console/LiveFixes"
 import { RemoveClusterControl } from "@/components/console/RemoveCluster"
 import { ErrorNote, SectionTitle } from "@/components/console/ui"
 import { apiErrorDetail } from "@/lib/console"
@@ -137,6 +138,7 @@ export default function SettingsPage() {
     github_token: "",
     k8s_api_server: "",
     k8s_token: "",
+    k8s_ca_cert: "",
     notion_database_id: "",
     notion_api_key: "",
     namespace: "",
@@ -213,6 +215,7 @@ export default function SettingsPage() {
       github_token: "",
       k8s_api_server: cluster.k8s_api_server ?? "",
       k8s_token: "",
+      k8s_ca_cert: cluster.k8s_ca_cert ?? "",
       notion_database_id: cluster.notion_database_id ?? "",
       notion_api_key: "",
       namespace: cluster.namespace ?? "",
@@ -285,6 +288,7 @@ export default function SettingsPage() {
         github_token: endpoints.github_token || undefined,
         k8s_api_server: endpoints.k8s_api_server || undefined,
         k8s_token: endpoints.k8s_token || undefined,
+        k8s_ca_cert: cluster ? endpoints.k8s_ca_cert : undefined,
         // Sent blank so it can be cleared, but only once the saved value has
         // loaded: before that, blank means "not read yet".
         notion_database_id: cluster ? endpoints.notion_database_id.trim() : undefined,
@@ -308,7 +312,7 @@ export default function SettingsPage() {
         llm_base_url: endpoints.llm_base_url,
         llm_api_key: endpoints.llm_api_key || undefined,
         llm_router_enabled: endpoints.llm_router_enabled,
-        // Blank means "inherit the deployment default", so these go as null
+        // Blank means "use the built-in default", so these go as null
         // rather than being dropped -- omitting them could never clear one.
         environment: endpoints.environment || null,
         approval_ttl_minutes: endpoints.approval_ttl_minutes.trim()
@@ -386,7 +390,7 @@ export default function SettingsPage() {
               </Field>
               <Field id="set-env" label="Environment" help="Labels this cluster's traces and run records.">
                 <select id="set-env" className="sx-input" value={endpoints.environment} onChange={(e) => setEndpoints({ ...endpoints, environment: e.target.value })}>
-                  <option value="">Use the deployment default</option>
+                  <option value="">Not set, treated as production</option>
                   <option value="production">Production</option>
                   <option value="staging">Staging</option>
                   <option value="development">Development</option>
@@ -394,7 +398,7 @@ export default function SettingsPage() {
                 </select>
               </Field>
               <Field id="set-ttl" label="Minutes to approve a fix" help="After this long without an answer in Slack, a proposed fix expires.">
-                <input id="set-ttl" className="sx-input" placeholder="30, the deployment default" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />
+                <input id="set-ttl" className="sx-input" placeholder="30 if left blank" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />
               </Field>
 
               <SectionTitle title="Where the agent looks" />
@@ -409,6 +413,9 @@ export default function SettingsPage() {
               </Field>
               <Field id="set-k8s-token" label="Kubernetes token" help="The agent reads this cluster and runs approved fixes with this token, so it can do only what the token allows. A saved token is never shown.">
                 <input id="set-k8s-token" className="sx-input" placeholder={cluster?.k8s_api_server ? KEEP : "Service account token"} value={endpoints.k8s_token} onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
+              <Field id="set-k8s-ca" label="Kubernetes CA certificate" help="Needed when the API server's certificate is self-signed, as on most private clusters. Paste the PEM text, or the certificate-authority-data value from a kubeconfig. Without it, a self-signed server is refused.">
+                <textarea id="set-k8s-ca" className="sx-input sx-mono" rows={4} placeholder="-----BEGIN CERTIFICATE-----" value={endpoints.k8s_ca_cert} onChange={(e) => setEndpoints({ ...endpoints, k8s_ca_cert: e.target.value })} autoComplete="off" spellCheck={false} />
               </Field>
               <Field id="set-repo" label="GitHub repository">
                 <input id="set-repo" className="sx-input" placeholder="org/repo" value={endpoints.github_repo} onChange={(e) => setEndpoints({ ...endpoints, github_repo: e.target.value })} />
@@ -453,16 +460,14 @@ export default function SettingsPage() {
             <div className="sx-form" style={{ maxWidth: 620 }}>
               <div>
                 <SectionTitle title="Model" />
-                <p className="sx-lede">{cluster?.llm_key_source === "cluster"
+                <p className="sx-lede">{cluster?.llm_key_saved
                     ? "The agent runs on Claude, using the Anthropic key saved here."
-                    : cluster?.llm_key_source === "server"
-                      ? "The agent runs on Claude, using this server's Anthropic key. Save one here to use your own instead."
-                      : cluster
-                        ? "The agent runs on Claude. There is no Anthropic key yet, so it cannot investigate anything until you save one."
-                        : "The agent runs on Claude."}</p>
+                    : cluster
+                      ? "The agent runs on Claude. There is no Anthropic key yet, so it cannot investigate anything until you save one."
+                      : "The agent runs on Claude."}</p>
               </div>
               <Field id="set-llm-key" label="Anthropic API key" help="A saved key is never shown.">
-                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_key_source === "cluster" ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
+                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_key_saved ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
               <Field id="set-llm-url" label="API address (optional)" help="Only for a proxy or self-hosted gateway. If you change it, enter the key again: a saved key is never sent to a new address.">
                 <input id="set-llm-url" className="sx-input" placeholder="api.anthropic.com" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
@@ -567,6 +572,7 @@ export default function SettingsPage() {
 
         {tab === "safety" && (
           <>
+            <LiveFixesControl clusterId={id} saved={cluster?.live_fixes_enabled} />
             <BreakGlassControl clusterId={id} />
             <RemoveClusterControl clusterId={id} clusterName={cluster?.name ?? ""} />
           </>

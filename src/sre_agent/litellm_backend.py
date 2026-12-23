@@ -118,9 +118,8 @@ def build_litellm_llm(
 
     ``api_key`` is the caller's already-decrypted per-cluster credential.
     Without it, LiteLLM/the provider SDK falls back to whatever is in the
-    process's own ``ANTHROPIC_API_KEY`` env var — which on this platform is
-    just a startup-validation placeholder, not a real usable key — so every
-    LiteLLM-backed call must pass this explicitly rather than relying on env.
+    process's own ``ANTHROPIC_API_KEY`` env var, which belongs to no cluster,
+    so every LiteLLM-backed call must pass this explicitly.
 
     ``base_url`` is the cluster's own model endpoint. It is tenant input, so
     calls to it go through the guarded clients in ``tenant_http``.

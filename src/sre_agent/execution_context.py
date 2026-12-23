@@ -123,6 +123,8 @@ class ExecutionContext:
     llm_base_url: Optional[str] = None
     llm_router_enabled: bool = False
     environment: str = "production"
+    # Whether allowed fixes are really carried out on this cluster.
+    live_fixes: bool = False
     key_version: int = 1
     context_version: int = 1
 
@@ -179,6 +181,7 @@ class ExecutionContext:
             llm_base_url=llm["base_url"],
             llm_router_enabled=bool(getattr(cluster, "llm_router_enabled", False)),
             environment=cluster_environment(cluster),
+            live_fixes=getattr(cluster, "live_fixes_enabled", False) is True,
             key_version=int(getattr(cluster, "key_version", 1) or 1),
             context_version=int(getattr(cluster, "execution_context_version", 1) or 1),
         )
@@ -212,7 +215,7 @@ class ExecutionContext:
             credentials={
                 name: value
                 for name, value in {
-                    "llm_api_key": llm.get("api_key") or os.getenv("LLM_API_KEY"),
+                    "llm_api_key": llm.get("api_key"),
                 }.items()
                 if value
             },
@@ -266,6 +269,7 @@ class ExecutionContext:
             "llm_base_url": self.llm_base_url,
             "llm_router_enabled": self.llm_router_enabled,
             "environment": self.environment,
+            "live_fixes": self.live_fixes,
             "key_version": self.key_version,
             "context_version": self.context_version,
         }

@@ -17,12 +17,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import sys
 import time
 import uuid
 from collections import Counter
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -84,9 +84,12 @@ async def slack(args: dict[str, Any]) -> dict[str, Any]:
     registry = WarRoomRegistry()
     registry.open(str(args["incident_id"]), thread)
     async with _slack_api(args["email"]) as (base_url, posts):
-        # Only while the app is built: posts to the real thread keep the real token.
-        with mock.patch.dict(os.environ, {"SLACK_BOT_TOKEN": "xoxb-acceptance"}):
-            app = build_slack_app(registry, decided_by="harness")
+        # A stand-in organization: posts to the real thread keep the real token.
+        app = build_slack_app(
+            registry,
+            organization=SimpleNamespace(id=None, slack_bot_token="xoxb-acceptance"),
+            decided_by="harness",
+        )
         app.client.base_url = base_url
         # Wait for the listener: approving runs the remediation inside it.
         app._async_listener_runner.process_before_response = True

@@ -1,4 +1,3 @@
-import os
 import uuid
 from datetime import datetime
 from typing import List, Optional
@@ -224,6 +223,11 @@ class Cluster(Base):
     environment: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # How long a proposed remediation stays approvable before it goes stale.
     approval_ttl_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Whether allowed fixes are really carried out. Off = the agent
+    # investigates and proposes, and nothing in the cluster changes.
+    live_fixes_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     # Relationships
     organization: Mapped["Organization"] = relationship(back_populates="clusters")
@@ -236,13 +240,9 @@ class Cluster(Base):
         return f"<Cluster(name='{self.name}', status='{self.status}')>"
 
     @property
-    def llm_key_source(self) -> Optional[str]:
-        """Whose key model calls use. The server's never goes to a saved address."""
-        if self.llm_api_key:
-            return "cluster"
-        if not (self.llm_base_url or "").strip() and os.getenv("ANTHROPIC_API_KEY", "").strip():
-            return "server"
-        return None
+    def llm_key_saved(self) -> bool:
+        """Whether this cluster has a model key. The server never lends one."""
+        return bool((self.llm_api_key or "").strip())
 
 
 class Job(Base):

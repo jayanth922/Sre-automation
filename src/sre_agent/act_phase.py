@@ -986,7 +986,7 @@ async def execute_autonomous_live(
 ) -> List[Dict[str, Any]]:
     """Really apply the plan's autonomous actions via the MCP servers.
 
-    Called when ``EXECUTOR_LIVE`` is enabled and the whole plan was autonomous,
+    Called when the cluster carries out fixes (``live_fixes_enabled``) and the whole plan was autonomous,
     or after the graph's exact action hash was approved by an administrator.
     Hard-blocked actions are never applied, including after human approval.
     """

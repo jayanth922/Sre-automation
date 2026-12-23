@@ -265,6 +265,7 @@ async def create_cluster(
         # cluster created as production unlabelled and on the default TTL.
         environment=cluster.environment or None,
         approval_ttl_minutes=cluster.approval_ttl_minutes or None,
+        live_fixes_enabled=bool(cluster.live_fixes_enabled),
     )
     if db_cluster.llm_provider:
         from sre_agent.cluster_context import resolve_authorized_llm
@@ -327,6 +328,7 @@ async def update_cluster(
         "notion_api_key",
         "notion_database_id",
         "llm_router_enabled",
+        "live_fixes_enabled",
     ):
         if field in data and data[field] is not None:
             setattr(cluster, field, data[field])
@@ -379,6 +381,7 @@ async def update_cluster(
         "llm_model",
         "llm_base_url",
         "llm_router_enabled",
+        "live_fixes_enabled",
     }
     if credential_fields.intersection(data):
         cluster.key_version = crypto.current_key_version()

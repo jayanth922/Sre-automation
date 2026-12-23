@@ -4,8 +4,7 @@ from types import SimpleNamespace
 from sre_agent.multitenant import slack_oauth
 
 
-def test_resolve_slack_bot_token_prefers_org_token(monkeypatch):
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-static")
+def test_resolve_slack_bot_token_prefers_org_token():
     org = SimpleNamespace(slack_bot_token="xoxb-org-specific")
     assert slack_oauth.resolve_slack_bot_token(org) == "xoxb-org-specific"
 

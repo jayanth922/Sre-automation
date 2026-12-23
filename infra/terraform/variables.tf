@@ -52,8 +52,8 @@ variable "existing_secret_name" {
   description = <<-EOT
     Name of a Kubernetes Secret that already exists (or will exist before apply)
     in the release namespace. Required keys match the Helm chart:
-    SECRET_KEY, POSTGRES_PASSWORD, CREDENTIAL_ENCRYPTION_KEY, MCP_SERVICE_TOKEN,
-    plus any provider keys you use (GROQ_API_KEY, ANTHROPIC_API_KEY, …).
+    SECRET_KEY, POSTGRES_PASSWORD, CREDENTIAL_ENCRYPTION_KEY, MCP_SERVICE_TOKEN.
+    Model and integration keys are entered in the dashboard, not here.
 
     Create it with kubectl/ExternalSecrets/Sealed Secrets — never via Terraform
     variables — so plaintext credentials are not stored in Terraform state.

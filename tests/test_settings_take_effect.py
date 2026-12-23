@@ -308,6 +308,7 @@ def saved_cluster(h, monkeypatch, engine, open_session):
                 llm_provider="anthropic",
                 llm_model=dry.ANCHOR,
                 llm_api_key=dry.API_KEY,
+                live_fixes_enabled=True,
                 environment="production",
                 k8s_api_server="https://k8s.before",
                 k8s_token="k8s-before",
@@ -729,6 +730,16 @@ def test_emergency_lock_stops_an_approved_write(platform, locked):
         await platform.next_incident()
         await platform.approve()
         assert bool(platform.h.cluster.patches) is not locked
+
+    run(body())
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_live_fixes_decide_whether_an_approved_fix_runs(platform, on):
+    async def body():
+        await platform.after(live_fixes_enabled=on)
+        await platform.approve()
+        assert bool(platform.h.cluster.patches) is on
 
     run(body())
 

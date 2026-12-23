@@ -11,6 +11,7 @@ from sre_agent.api.v1 import services
 from sre_agent.api.v1.services import (
     _executor_verdict,
     _failure_reason,
+    _github_push_verdict,
     _github_verdict,
     _llm_verdict,
 )
@@ -30,6 +31,13 @@ def test_a_missing_repo_without_a_token_might_just_be_private():
     healthy, detail = _github_verdict(404, saved_token=False)
     assert not healthy
     assert "private" in detail
+
+
+def test_a_token_that_can_only_read_is_reported_before_a_pull_request_needs_it():
+    assert _github_push_verdict(200)[0]
+    healthy, detail = _github_push_verdict(403)
+    assert not healthy and "only read" in detail
+    assert not _github_push_verdict(401)[0]
 
 
 # --- why a probe failed -------------------------------------------------------
@@ -176,23 +184,17 @@ async def test_the_write_check_fails_without_an_executor_or_a_namespace(monkeypa
 
 
 def test_an_accepted_key_with_a_retired_model_names_the_replacement():
-    ok, detail = _llm_verdict(200, model="claude-new", replaced="claude-old", routed=False, saved_key=True)
+    ok, detail = _llm_verdict(200, model="claude-new", replaced="claude-old", routed=False)
     assert ok is True
     assert "claude-old is retired" in detail and "claude-new" in detail
     assert "server's own key" not in detail
 
 
-def test_the_detail_says_when_the_servers_own_key_answered():
-    ok, detail = _llm_verdict(200, model=None, replaced=None, routed=True, saved_key=False)
-    assert ok is True
-    assert "router" in detail and "server's own key answered" in detail
-
-
 def test_a_rejected_key_and_an_unavailable_model_fail_with_distinct_reasons():
-    assert "401" in _llm_verdict(401, model="m", replaced=None, routed=False, saved_key=True)[1]
-    ok, detail = _llm_verdict(404, model="claude-x", replaced=None, routed=False, saved_key=True)
+    assert "401" in _llm_verdict(401, model="m", replaced=None, routed=False)[1]
+    ok, detail = _llm_verdict(404, model="claude-x", replaced=None, routed=False)
     assert ok is False and "claude-x is not available" in detail
-    assert _llm_verdict(529, model=None, replaced=None, routed=False, saved_key=True) == (False, "Anthropic responded 529.")
+    assert _llm_verdict(529, model=None, replaced=None, routed=False) == (False, "Anthropic responded 529.")
 
 
 def _llm_client(seen, status=200):
@@ -218,25 +220,12 @@ async def test_the_model_check_asks_for_the_pinned_model_with_the_saved_key(monk
 
 
 @pytest.mark.asyncio
-async def test_the_model_check_falls_back_to_the_servers_key_as_the_runtime_does(monkeypatch):
-    monkeypatch.delenv("ALLOWED_LLM_MODELS", raising=False)
-    monkeypatch.delenv("ALLOWED_LLM_PROVIDERS", raising=False)
+async def test_the_model_check_fails_without_a_provider_or_its_own_key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-host-0123456789abcdef")
     seen = []
-    cluster = _cluster(llm_provider="anthropic", llm_model=None, llm_api_key=None)
     async with _llm_client(seen) as client:
-        row = await services._check_llm(cluster, client)
-    assert row["ok"] is True, row
-    assert seen[0].url.path == "/v1/models"
-    assert seen[0].headers["x-api-key"] == "sk-ant-host-0123456789abcdef"
-    assert "server's own key answered" in row["detail"]
-
-
-@pytest.mark.asyncio
-async def test_the_model_check_fails_without_a_provider_or_any_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    async with _llm_client([]) as client:
         row = await services._check_llm(_cluster(llm_provider=None), client)
         assert row["ok"] is False and row["configured"] is False
         row = await services._check_llm(_cluster(llm_provider="anthropic", llm_api_key=None), client)
         assert row["ok"] is False and "No API key" in row["detail"]
+    assert seen == []  # a key in the environment is never borrowed

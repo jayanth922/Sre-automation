@@ -1,5 +1,4 @@
 import logging
-import os
 import re
 from typing import List, Any, Union
 import uuid
@@ -131,12 +130,24 @@ async def update_cluster_endpoint(
     _require_notion_shapes(update)
     _require_callable_urls(update)
     _normalize_ca(update)
+    was_live = bool(getattr(owned_cluster, "live_fixes_enabled", False))
     try:
         cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
     except UnauthorizedLLMConfigError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
+    if update.live_fixes_enabled is not None and update.live_fixes_enabled != was_live:
+        await crud.create_audit_event(
+            db=db,
+            cluster_id=cluster_id,
+            action_type="LIVE_FIXES_TOGGLE",
+            resource_target="cluster",
+            outcome="SUCCESS",
+            actor_type="USER",
+            actor_id=user.email,
+            details="Turned on" if update.live_fixes_enabled else "Turned off",
+        )
     return cluster
 
 @router.post("/{cluster_id}/llm-models", dependencies=[Depends(require_admin)])
@@ -148,7 +159,7 @@ async def get_cluster_llm_models(
     owned_cluster: models.Cluster = Depends(get_owned_cluster),
 ):
     """List the models this cluster can run on, with the key its runs would use:
-    the one just typed, else the saved one, else this server's own."""
+    the one just typed, else the saved one."""
     from sre_agent.anthropic_models import AnthropicModelsError, fetch_anthropic_models
     from sre_agent.cluster_context import allowed_llm_models
 
@@ -158,16 +169,9 @@ async def get_cluster_llm_models(
         base_url = body.base_url
     api_key = typed or owned_cluster.llm_api_key
     if not api_key:
-        # This server's key only ever goes to Anthropic, never to a saved address.
-        if (base_url or "").strip():
-            raise HTTPException(
-                status_code=400, detail="Enter the API key for your own API address first."
-            )
-        api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
         raise HTTPException(
             status_code=400,
-            detail="Enter an Anthropic API key first: none is saved here and this server has none.",
+            detail="Enter an API key first: none is saved for this cluster.",
         )
     try:
         models_list = await fetch_anthropic_models(api_key, base_url=base_url)

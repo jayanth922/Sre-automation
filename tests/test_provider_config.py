@@ -42,24 +42,23 @@ def test_unsupported_providers_fail_closed(bad):
         assert "anthropic" in msg
 
 
-def test_anthropic_requires_real_key():
-    with pytest.raises(pc.ProviderConfigError, match="ANTHROPIC_API_KEY"):
-        pc.validate_provider_credentials("anthropic", {"ANTHROPIC_API_KEY": "YOUR_KEY"})
-    with pytest.raises(pc.ProviderConfigError, match="ANTHROPIC_API_KEY"):
-        pc.validate_provider_credentials("anthropic", {"ANTHROPIC_API_KEY": ""})
-    pc.validate_provider_credentials("anthropic", {"ANTHROPIC_API_KEY": "sk-ant-api-test-key"})
+def test_anthropic_requires_real_key(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-in-the-environment")
+    for missing in ("YOUR_KEY", "", None):
+        with pytest.raises(pc.ProviderConfigError, match="saved for this cluster"):
+            pc.validate_provider_credentials("anthropic", api_key=missing)
+    pc.validate_provider_credentials("anthropic", api_key="sk-ant-api-test-key")
 
 
 def test_gemini_is_rejected_as_removed():
     with pytest.raises(pc.ProviderConfigError, match="removed"):
-        pc.validate_provider_credentials("gemini", {"GOOGLE_API_KEY": "AIzaSyTestKey"})
+        pc.validate_provider_credentials("gemini", api_key="AIzaSyTestKey")
 
 
 def test_validate_startup_config_happy_path():
     env = {
         "SECRET_KEY": "dev-secret",
         "LLM_PROVIDER": "anthropic",
-        "ANTHROPIC_API_KEY": "sk-ant-test-key",
     }
     assert pc.validate_startup_config(env) == "anthropic"
 
@@ -83,7 +82,6 @@ def test_cli_exits_nonzero_on_invalid(monkeypatch):
 def test_cli_exits_zero_on_valid(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "dev-secret")
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
     assert pc.main([]) == 0
 
 

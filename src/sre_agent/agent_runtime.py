@@ -20,7 +20,7 @@ ensure_secrets()
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, WebSocket
+from fastapi import FastAPI, HTTPException, Depends, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
@@ -484,8 +484,7 @@ async def _build_runtime(context: ExecutionContext) -> RuntimeBundle:
             logger.error(f"LLM Provider Error: {e}")
             print(f"\n❌ {type(e).__name__}:")
             print(str(e))
-            print("\n💡 Check provider credentials for your LLM_PROVIDER setting")
-            print("   anthropic → ANTHROPIC_API_KEY")
+            print("\n💡 Check the model key saved in the cluster's Settings")
         else:
             logger.error(f"Failed to initialize SRE Agent system: {e}")
         raise
@@ -574,9 +573,8 @@ async def startup_event():
         raise SystemExit(f"startup config invalid: {exc}") from exc
 
     agent_mode = os.getenv("AGENT_MODE", "standalone").lower()
-    cluster_token = os.getenv("CLUSTER_TOKEN", "")
 
-    logger.info(f"Startup: AGENT_MODE={agent_mode}, HAS_TOKEN={bool(cluster_token)}")
+    logger.info(f"Startup: AGENT_MODE={agent_mode}")
 
     # Reclassify cluster connectivity from observed evidence only — never fabricate
     # online heartbeats for every cluster.
@@ -597,7 +595,7 @@ async def startup_event():
     # investigates, it does not impose platform-side fixed thresholds. There is
     # deliberately no built-in polling monitor.
 
-    # Slack bot in the on-call channel (no-op unless Slack tokens are set).
+    # Slack bot in the on-call channel (no-op unless an organization connected Slack).
     try:
         from sre_agent.war_room_service import run_slack_bot
         asyncio.create_task(run_slack_bot())
@@ -614,32 +612,9 @@ async def startup_event():
     except Exception as worker_err:
         logger.warning(f"Could not start durable job worker: {worker_err}")
 
-    # Initialize only a tenant-bound graph in API mode. Standalone development
-    # may use the explicit local environment context.
-    if cluster_token:
-        logger.info("🧠 Initializing SRE Agent Graph for automated investigations...")
-        async with database.AsyncSessionLocal() as db:
-            cluster = await crud.get_cluster_by_token(db, cluster_token)
-        if cluster is None:
-            raise RuntimeError("CLUSTER_TOKEN does not identify a cluster")
-        await initialize_agent(cluster.id)
-
-        async def _edge_heartbeat_loop(cluster_id: uuid.UUID):
-            while True:
-                try:
-                    async with database.AsyncSessionLocal() as db:
-                        await crud.update_cluster_heartbeat(
-                            db,
-                            cluster_id,
-                            source="edge",
-                            reason="edge_runtime_alive",
-                        )
-                except Exception as e:
-                    logger.warning(f"Edge heartbeat failed: {e}")
-                await asyncio.sleep(60)
-
-        asyncio.create_task(_edge_heartbeat_loop(cluster.id))
-    elif agent_mode != "api":
+    # The API builds a graph per cluster when that cluster needs one. Standalone
+    # development uses the explicit local environment context.
+    if agent_mode != "api":
         await initialize_agent()
     else:
         logger.info("ℹ️ Running in Control Plane mode without local AI brain.")
@@ -1049,137 +1024,6 @@ async def approve_remediation(session_id: str):
             status_code=500,
             detail=f"Failed to resume execution: {str(e)}",
         )
-
-
-async def run_graph_background(
-    session_id: str, 
-    initial_state: Dict[str, Any], 
-    alert_name: str
-):
-    """
-    Background task to run the agent graph and update Redis state.
-    """
-    logger.info(f"▶️ Starting background graph execution for session: {session_id}")
-    
-    try:
-        cluster_id = (initial_state.get("metadata") or {}).get("cluster_id")
-        runtime = await initialize_agent(cluster_id)
-        agent_graph = runtime.graph
-
-        from .cluster_context import bind_cluster_llm
-        bind_cluster_llm(runtime.context)
-        # Initial status update
-        state_store.set(session_id, {
-            "status": "RUNNING",
-            # "logs" field removed
-            "current_node": "start",
-            "approval_required": False,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        })
-        
-        initial_state = await _maybe_compact(initial_state)
-        current_execution_state = initial_state
-        # Log initial message to Redis list
-        state_store.append_log(session_id, f"[{datetime.now(timezone.utc).isoformat()}] Investigation started...")
-        
-        # Instantiate callback handler
-        from .callbacks import RedisLogCallbackHandler
-        callback_handler = RedisLogCallbackHandler(session_id)
-        
-        from .checkpointer import thread_config, thread_id_from_state
-        from . import tracing
-
-        org_langfuse = runtime.context.org_langfuse_credentials()
-        alert_context = initial_state.get("alert_context")
-        # Same trace name as the SaaS path — it is the same operation, and a
-        # name that varied by deployment mode would split every dashboard and
-        # evaluator in two. The mode is a tag instead, so it stays filterable.
-        graph_config = thread_config(
-            thread_id_from_state(initial_state),
-            {
-                "callbacks": [callback_handler],
-                "metadata": tracing.trace_attributes(
-                    "investigate-incident",
-                    context=runtime.context,
-                    session_id=str(initial_state.get("incident_id") or session_id),
-                    user_id=initial_state.get("user_id"),
-                    trigger="alert",
-                    tags=["mode:local"],
-                    metadata={"session_id": session_id, "alert_name": alert_name},
-                ),
-            },
-            org_langfuse=org_langfuse,
-        )
-        async with tracing.trace_run(
-            "investigate-incident",
-            org_langfuse=org_langfuse,
-            input={
-                "alert": alert_name,
-                "labels": dict(getattr(alert_context, "labels", None) or {}),
-                "annotations": dict(getattr(alert_context, "annotations", None) or {}),
-            },
-            metadata={"session_id": session_id},
-        ) as traced_run:
-            async for event in agent_graph.astream(
-                initial_state,
-                config=graph_config,
-            ):
-                for node_name, node_output in event.items():
-                    logger.info(f"Background processing node: {node_name}")
-
-                    # Add log entry
-                    log_entry = f"[{datetime.now(timezone.utc).isoformat()}] Step completed: {node_name}"
-                    state_store.append_log(session_id, log_entry)
-
-                    # Merge state — guard against None node_output (failed nodes)
-                    if node_output is not None and isinstance(node_output, dict):
-                        current_execution_state = {**current_execution_state, **node_output}
-                    elif node_output is not None:
-                        import logging; logging.getLogger(__name__).warning(f"Node returned non-dict: {type(node_output)} — skipping")
-
-                    # Update Redis State (only structural state, not logs)
-                    update_data = {
-                        "status": "RUNNING",
-                        # "logs" field removed in favor of atomic list
-                        "current_node": node_name,
-                        "approval_required": False,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        # Store partial state in case of pause
-                        "state": current_execution_state
-                    }
-
-                    state_store.set(session_id, update_data, ttl=3600)
-
-            traced_run.set_output(
-                {
-                    "summary": current_execution_state.get("final_response"),
-                    "agents_invoked": current_execution_state.get("agents_invoked"),
-                }
-            )
-
-        # Completion
-        final_response = current_execution_state.get("final_response", "Investigation completed.")
-        state_store.append_log(session_id, f"[{datetime.now(timezone.utc).isoformat()}] ✅ Investigation Complete")
-        
-        state_store.set(session_id, {
-            "status": "COMPLETED",
-            "current_node": "end",
-            "approval_required": False,
-            "final_response": final_response,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "verification_result": current_execution_state.get("verification_result")
-        }, ttl=3600)
-        
-        logger.info(f"Background execution completed: {session_id}")
-
-    except Exception as e:
-        logger.error(f"Background execution failed: {e}")
-        state_store.append_log(session_id, f"[{datetime.now(timezone.utc).isoformat()}] ❌ Error: {str(e)}")
-        state_store.set(session_id, {
-            "status": "ERROR",
-            "error": str(e)
-        })
-
 
 
 async def _maybe_compact(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -2560,169 +2404,6 @@ async def _run_graph_impl(
         if llm_tokens is not None:
             from .cluster_context import reset_cluster_llm
             reset_cluster_llm(llm_tokens)
-
-@app.post(
-    "/webhook/alert",
-    status_code=202,
-    dependencies=[Depends(require_internal_token)],
-)
-async def webhook_alert(
-    alert_payload: Dict[str, Any], 
-    background_tasks: BackgroundTasks
-):
-    """
-    Self-Defense Mode: Prometheus Alertmanager webhook endpoint.
-    
-    When Prometheus fires an alert:
-    1. Create incident record in PostgreSQL (for SaaS Dashboard visibility)
-    2. Start LangGraph investigation immediately
-    3. Stream logs to SaaS via database updates
-    
-    Returns 202 Accepted immediately with incident_id.
-    """
-    logger.info("🚨 [SELF-DEFENSE MODE] Received Prometheus alert webhook")
-
-    try:
-        # Extract alert
-        alerts = alert_payload.get("alerts", [])
-        if not alerts:
-            raise HTTPException(status_code=400, detail="No alerts found")
-        
-        alert = alerts[0]
-        alert_name = alert.get("labels", {}).get("alertname", "UnknownAlert")
-        severity_str = alert.get("labels", {}).get("severity", "warning")
-        description = alert.get("annotations", {}).get("description", "")
-        
-        # Map severity string to enum
-        from backend.models import IncidentSeverity
-        severity_map = {
-            "critical": IncidentSeverity.CRITICAL,
-            "high": IncidentSeverity.HIGH,
-            "warning": IncidentSeverity.MEDIUM,
-            "low": IncidentSeverity.LOW,
-        }
-        severity = severity_map.get(severity_str.lower(), IncidentSeverity.MEDIUM)
-        
-        # Get cluster ID from CLUSTER_TOKEN environment variable
-        cluster_token = os.getenv("CLUSTER_TOKEN", "")
-        cluster_id = None
-        
-        if cluster_token:
-            # Lookup cluster by token to get cluster_id
-            async with database.AsyncSessionLocal() as db:
-                cluster = await crud.get_cluster_by_token(db, cluster_token)
-                if cluster:
-                    cluster_id = cluster.id
-                    logger.info(f"📡 Linked to cluster: {cluster.name} (ID: {cluster_id})")
-        
-        if not cluster_id:
-            # Fallback: Run locally without SaaS tracking
-            logger.warning("⚠️ No CLUSTER_TOKEN set - running in local mode (no SaaS visibility)")
-            
-            # Build context and run old-style background execution
-            runtime = await initialize_agent()
-            tools = runtime.tools
-            from .context_builder import ContextBuilder
-            context_builder = ContextBuilder(tools)
-            enriched_context = await context_builder.enrich_alert_context(alert)
-            
-            session_id = f"alert-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-            incident_id_str = f"incident-{enriched_context.alert_name}-{session_id}"
-            
-            from .agent_state import AgentState, AlertContext
-            llm_provider = os.getenv("LLM_PROVIDER", "anthropic")
-            
-            initial_state: AgentState = {
-                "messages": [HumanMessage(content=f"Alert: {enriched_context.alert_name}")],
-                "ooda_phase": "OBSERVE",
-                "alert_context": enriched_context,
-                "next": "supervisor",
-                "agent_results": {},
-                "current_query": f"Investigate alert: {enriched_context.alert_name}",
-                "metadata": {
-                    "llm_provider": llm_provider,
-                },
-                "requires_collaboration": True,
-                "agents_invoked": [],
-                "final_response": None,
-                "auto_approve_plan": False,
-                "session_id": session_id,
-                "user_id": "alertmanager",
-                "incident_id": incident_id_str,
-                "thought_traces": {},
-            }
-            
-            background_tasks.add_task(
-                run_graph_background, 
-                session_id, 
-                initial_state, 
-                enriched_context.alert_name
-            )
-            
-            return {
-                "status": "accepted",
-                "mode": "local",
-                "session_id": session_id,
-                "message": "Investigation started (local mode - no SaaS visibility)",
-                "poll_url": f"/agent/state/{session_id}"
-            }
-        
-        # =====================================================
-        # SELF-DEFENSE MODE: Create Incident for SaaS Dashboard
-        # =====================================================
-        logger.info("🛡️ Creating incident record for SaaS Dashboard visibility...")
-        
-        async with database.AsyncSessionLocal() as db:
-            # Check for duplicate incident before creating
-            dedup_title = f"[AUTO] {alert_name}"
-            existing = await crud.find_duplicate_incident(db, cluster_id, dedup_title)
-            if existing:
-                logger.info(f"Dedup: alert '{alert_name}' already tracked as incident {existing.id}")
-                return {
-                    "status": "deduplicated",
-                    "mode": "self_defense",
-                    "incident_id": str(existing.id),
-                    "cluster_id": str(cluster_id),
-                    "message": "Duplicate alert — existing incident already open",
-                }
-
-            # Create incident in PostgreSQL
-            from backend import schemas
-            incident_data = schemas.IncidentCreate(
-                title=dedup_title,
-                description=description or f"Automatically triggered by Prometheus alert: {alert_name}",
-                severity=severity
-            )
-            incident = await crud.create_incident(db, incident_data, cluster_id)
-            incident_id = incident.id
-            logger.info(f"✅ Incident created: {incident_id}")
-
-            cluster = await crud.get_cluster_by_id(db, cluster_id)
-            from sre_agent.job_worker import enqueue_and_kick
-
-            await enqueue_and_kick(
-                db=db,
-                cluster_id=cluster_id,
-                organization_id=getattr(cluster, "org_id", None) if cluster else None,
-                incident_id=incident_id,
-                alert_name=alert_name,
-                triggered_by="self_defense",
-            )
-        
-        logger.info(f"🚀 [SELF-DEFENSE MODE] Investigation queued for incident: {incident_id}")
-        
-        return {
-            "status": "accepted",
-            "mode": "self_defense",
-            "incident_id": str(incident_id),
-            "cluster_id": str(cluster_id),
-            "message": "Self-Defense Mode activated - investigation started, SaaS Dashboard notified",
-            "dashboard_url": f"/clusters/{cluster_id}/incidents"
-        }
-
-    except Exception as e:
-        logger.error(f"Alert processing failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 async def invoke_sre_agent_async(prompt: str, provider: str = "anthropic") -> str:

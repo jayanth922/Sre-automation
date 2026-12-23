@@ -59,6 +59,7 @@ const EVENTS: Record<string, string> = {
   ORG_SLACK_CONNECTED: "connected Slack",
   ORG_LANGFUSE_CONNECTED: "connected Langfuse",
   EMERGENCY_LOCK_TOGGLE: "switched the emergency lock",
+  LIVE_FIXES_TOGGLE: "switched whether the agent runs fixes",
 }
 
 const AGENT_ACTIONS = new Set(["rollback", "restart", "scale", "recreate_pod", "patch", "config_change", "revert_commit", "escalate", "inspect"])

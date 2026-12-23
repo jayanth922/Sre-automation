@@ -12,16 +12,19 @@ export interface Cluster {
   prometheus_url: string | null
   loki_url: string | null
   k8s_api_server: string | null
+  k8s_ca_cert?: string | null
   github_repo: string | null
   notion_database_id: string | null
   metrics_config: string | null
   namespace: string | null
   llm_provider: string | null
-  llm_key_source?: "cluster" | "server" | null
+  llm_key_saved?: boolean
   llm_model: string | null
   llm_base_url: string | null
   llm_router_enabled: boolean
-  // null = inheriting the deployment default rather than holding a value.
+  // Whether approved fixes are carried out, or only rehearsed.
+  live_fixes_enabled?: boolean
+  // null = not set: production, and 30 minutes.
   environment: string | null
   approval_ttl_minutes: number | null
 }

@@ -78,8 +78,9 @@ def create_llm_with_error_handling(provider: str = DEFAULT_PROVIDER, **kwargs):
 
 def _create_anthropic_llm(config: Dict[str, Any]):
     """Create an Anthropic (Claude) client. Requires ``langchain-anthropic`` and
-    ANTHROPIC_API_KEY. Claude has first-class tool/function calling, so the
-    structured-output paths (with_structured_output) work natively."""
+    the caller's API key: none is ever read from the environment. Claude has
+    first-class tool/function calling, so the structured-output paths
+    (with_structured_output) work natively."""
     try:
         from langchain_anthropic import ChatAnthropic
     except ImportError:
@@ -93,10 +94,10 @@ def _create_anthropic_llm(config: Dict[str, Any]):
     from .cluster_context import model_endpoint
 
     base_url = model_endpoint(config.get("base_url"), config.get("api_key"))
-    api_key = config.get("api_key") or os.getenv("ANTHROPIC_API_KEY", "")
+    api_key = (config.get("api_key") or "").strip()
     if not api_key:
         raise LLMAuthenticationError(
-            "ANTHROPIC_API_KEY not set. Get a key at https://console.anthropic.com"
+            "No model API key is saved for this cluster. Save one in its Settings."
         )
 
     # Explicit rather than inherited: ChatAnthropic defaults to 2, which is a
@@ -173,7 +174,7 @@ def _get_helpful_error_message(provider: str, error: Exception) -> str:
             return (
                 f"Anthropic authentication failed: {base_error}\n"
                 "Solutions:\n"
-                "  1. Set ANTHROPIC_API_KEY environment variable\n"
+                "  1. Save a valid key in the cluster's Settings\n"
                 "  2. Check if your API key is valid at console.anthropic.com"
             )
         elif _is_access_error(error):

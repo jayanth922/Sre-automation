@@ -352,7 +352,7 @@ async def _prepare_approval_node(
         # escalation is notify-only and autonomous, and holding it behind the
         # held actions meant the human learned of a SEV1 only by being asked
         # to approve its fix. Recorded so the approved run does not page twice.
-        if os.getenv("EXECUTOR_LIVE", "false").lower() in ("true", "1", "yes"):
+        if getattr(execution_context, "live_fixes", False) is True:
             from .act_phase import deliver_notifications_ahead_of_approval
 
             try:
@@ -919,10 +919,10 @@ async def _act_gate_node(
                 DEFERRED_TO_DETERMINISTIC_PIPELINE
             )
 
-        # Live remediation is a separate opt-in. Autonomous plans proceed
+        # Live remediation is a separate opt-in, saved on the cluster. Autonomous plans proceed
         # directly; held actions proceed only when this exact report hash was
         # resumed through the durable approval gate.
-        live_on = os.getenv("EXECUTOR_LIVE", "false").lower() in ("true", "1", "yes")
+        live_on = getattr(execution_context, "live_fixes", False) is True
         if not remediation_suppressed and live_on and (
             execution_report.aggregate_decision == "autonomous" or human_approved
         ) and execution_report.plan_present:
@@ -1100,7 +1100,7 @@ async def _act_gate_node(
         # docs/ai/PHASE5_DETERMINISTIC_PIPELINE_PLAN.md Phase B/C) when
         # Temporal is enabled and sandbox params are complete, or the same
         # INCONCLUSIVE messaging as before otherwise — independent of
-        # EXECUTOR_LIVE, since neither path touches a live cluster directly.
+        # the cluster's live-fixes switch, since neither path touches a live cluster directly.
         if not remediation_suppressed and code_action_report is not None:
             try:
                 params = code_action_report.get("parameters") or {}

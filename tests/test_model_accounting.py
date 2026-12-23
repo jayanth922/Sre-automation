@@ -686,6 +686,7 @@ def test_model_router_attaches_required_accounting(monkeypatch):
         model_router.TaskType.PLANNING,
         provider="anthropic",
         use_fallback=True,
+        api_key="test",
     )
 
     assert routed is model

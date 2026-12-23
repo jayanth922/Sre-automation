@@ -27,6 +27,7 @@ ADMIN, MEMBER = models.UserRole.ADMIN, models.UserRole.MEMBER
 
 def _account(**over):
     return {
+        "id": "U1",
         "team_id": "T1",
         "is_email_confirmed": True,
         "profile": {"email": "admin@example.com"},
@@ -247,7 +248,7 @@ def test_swapped_tokens_are_named():
 def test_the_page_can_say_which_admins_slack_knows(monkeypatch):
     _slack(monkeypatch, {"users.lookupByEmail": {"ok": True, "user": _account()}})
     who = asyncio.run(slack_oauth.who_can_approve("xoxb-1", "T1", ["ADMIN@example.com"]))
-    assert who == [{"email": "ADMIN@example.com", "in_slack": True}]
+    assert who == [{"email": "ADMIN@example.com", "in_slack": True, "slack_id": "U1"}]
     _slack(monkeypatch, {"users.lookupByEmail": {"ok": False, "error": "users_not_found"}})
     who = asyncio.run(slack_oauth.who_can_approve("xoxb-1", "T1", ["a@example.com"]))
     assert who[0]["in_slack"] is False
@@ -352,7 +353,7 @@ def test_reconnecting_replaces_the_old_connection(monkeypatch):
         SimpleNamespace(AsyncSocketModeHandler=Handler),
     )
     monkeypatch.setattr("sre_agent.integrations.slack_bot.build_slack_app", lambda *a, **k: None)
-    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+    monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-never-used")
 
     async def go():
         assert not await service.start_slack_bot(_org(slack_bot_token="xoxb-1"))

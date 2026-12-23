@@ -66,13 +66,6 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- if .Values.qdrant.deploy -}}http://qdrant:6333{{- else -}}{{ .Values.qdrant.external.url }}{{- end -}}
 {{- end -}}
 
-{{/* Langfuse host: explicit override, else Langfuse Cloud default */}}
-{{- define "sentinel.langfuseHost" -}}
-{{- if .Values.tracing.langfuseHost -}}{{ .Values.tracing.langfuseHost }}
-{{- else -}}https://cloud.langfuse.com
-{{- end -}}
-{{- end -}}
-
 {{/* Temporal frontend host:port — in-cluster or external */}}
 {{- define "sentinel.temporalHost" -}}
 {{- if .Values.temporal.deploy -}}temporal:7233{{- else -}}{{ .Values.temporal.external.host }}{{- end -}}

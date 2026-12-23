@@ -210,3 +210,23 @@ async def test_a_failed_deferred_notice_lookup_never_breaks_the_war_room(monkeyp
     assert await war_room_service.post_deferred_fold_notices(
         "00000000-0000-0000-0000-000000000001", post
     ) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_opening_message_names_the_admins_who_can_approve(monkeypatch):
+    async def who(token, team, emails):
+        assert (token, team, emails) == ("xoxb-org", "T1", ["admin@example.com", "away@example.com"])
+        return [
+            {"email": "admin@example.com", "slack_id": "U1"},
+            {"email": "away@example.com", "slack_id": None},
+        ]
+
+    monkeypatch.setattr("sre_agent.multitenant.slack_oauth.who_can_approve", who)
+    org = SimpleNamespace(slack_bot_token="xoxb-org", slack_team_id="T1")
+    admins = await war_room_service._admin_mentions(org, ["admin@example.com", "away@example.com"])
+
+    assert admins == "<@U1>"
+    assert war_room_service._opening_text("checkout is slow", admins).endswith(
+        "\nCan approve a fix: <@U1>"
+    )
+    assert "approve" not in war_room_service._opening_text("checkout is slow")

@@ -16,8 +16,8 @@ kubectl -n sentinel port-forward svc/sentinel-web 3002:3000
 The console forwards `/api`, `/auth` and `/ws` to the API in-cluster, so the
 console's port-forward is all the browser needs.
 
-`install.sh` creates the ignored `infra/k8s/secret.yaml` from the example when
-missing. Replace all example values before a real deployment. Anthropic is the
+`install.sh` generates the ignored `infra/k8s/secret.yaml` when it is missing.
+Back it up with the database. Anthropic is the
 only supported model provider.
 
 The tool servers have no Kubernetes identity of their own; each call uses the API

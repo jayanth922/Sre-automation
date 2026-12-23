@@ -58,7 +58,6 @@ jobs:
       SECRET_KEY: ci-secret-key
       DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel
       LLM_PROVIDER: anthropic
-      ANTHROPIC_API_KEY: ci-test-anthropic-key
       LIVE_BUS_BACKEND: memory
     steps:
       - uses: actions/checkout@v4
@@ -173,7 +172,6 @@ jobs:
       SECRET_KEY: ci-secret-key
       DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel
       LLM_PROVIDER: anthropic
-      ANTHROPIC_API_KEY: ci-test-anthropic-key
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -195,7 +193,6 @@ jobs:
       SECRET_KEY: ci-secret-key
       DATABASE_URL: postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel
       LLM_PROVIDER: anthropic
-      ANTHROPIC_API_KEY: ci-test-anthropic-key
       LIVE_BUS_BACKEND: memory
     steps:
       - uses: actions/checkout@v4

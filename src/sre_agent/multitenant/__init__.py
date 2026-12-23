@@ -1,6 +1,6 @@
 """Multi-tenant secure access (Phase 4).
 
-Replaces single-shared-secret integrations (one static SLACK_BOT_TOKEN, one
+Replaces single-shared-secret integrations (one static Slack bot token, one
 static MCP_SERVICE_TOKEN-authenticated identity for every edge MCP call)
 with per-tenant issued credentials:
 

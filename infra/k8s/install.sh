@@ -41,8 +41,16 @@ if [[ "${1:-}" != "--apply" ]]; then
 fi
 
 if [[ ! -f infra/k8s/secret.yaml ]]; then
-  echo "▶ Creating infra/k8s/secret.yaml from template — EDIT IT before real use."
-  cp infra/k8s/secret.example.yaml infra/k8s/secret.yaml
+  echo "▶ Generating infra/k8s/secret.yaml..."
+  (
+    umask 077
+    sed -e "s|change-me-secret-key|$(openssl rand -hex 32)|" \
+      -e "s|change-me-postgres-password|$(openssl rand -hex 16)|" \
+      -e "s|change-me-encryption-key|$(openssl rand -base64 32 | tr '+/' '-_')|" \
+      -e "s|change-me-service-token|$(openssl rand -hex 32)|" \
+      infra/k8s/secret.example.yaml >infra/k8s/secret.yaml.tmp
+    mv infra/k8s/secret.yaml.tmp infra/k8s/secret.yaml
+  )
 fi
 
 echo "▶ Applying manifests..."

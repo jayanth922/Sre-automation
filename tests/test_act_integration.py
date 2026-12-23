@@ -335,7 +335,6 @@ def test_live_act_hands_the_exact_action_batch_to_temporal(monkeypatch):
     monkeypatch.setattr(approval_flow, "incident_is_resolved", unresolved)
     monkeypatch.setattr(temporal_client, "temporal_enabled", lambda: True)
     monkeypatch.setattr(temporal_client, "execute_or_join_workflow", execute_or_join)
-    monkeypatch.setenv("EXECUTOR_LIVE", "true")
 
     alert = AlertContext(
         alert_name="InventorySlowQueries",
@@ -399,6 +398,7 @@ def test_live_act_hands_the_exact_action_batch_to_temporal(monkeypatch):
         organization_id="org-1",
         cluster_id="cluster-1",
         environment="production",
+        live_fixes=True,
     )
 
     report = asyncio.run(_act_gate_node(state, context))["metadata"]["act_report"]
@@ -571,7 +571,6 @@ def _live_error_rate_run(monkeypatch, started):
     monkeypatch.setattr(temporal_client, "execute_or_join_workflow", execute_or_join)
     monkeypatch.setattr(temporal_client, "workflow_started", workflow_started)
     monkeypatch.setattr(executor, "build_metrics_tool_caller", build_caller)
-    monkeypatch.setenv("EXECUTOR_LIVE", "true")
     monkeypatch.setenv("VERIFICATION_WAIT_SECONDS", "0")
 
     alert = AlertContext(
@@ -615,7 +614,7 @@ def _live_error_rate_run(monkeypatch, started):
     state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
     context = SimpleNamespace(
         credentials=SAVED, organization_id="org-1", cluster_id="cluster-1", environment="production",
-        metrics_profile=lambda: METRIC_NAMES,
+        metrics_profile=lambda: METRIC_NAMES, live_fixes=True,
     )
     report = asyncio.run(_act_gate_node(state, context))["metadata"]["act_report"]
     return report, events

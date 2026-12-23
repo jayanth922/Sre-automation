@@ -190,7 +190,7 @@ class ClusterCreate(BaseModel):
     metrics_config: Optional[Dict[str, str]] = None
     # Scope: namespace this cluster represents. Empty = whole cluster (infra).
     namespace: Optional[str] = None
-    # Per-cluster LLM override (null = platform default).
+    # The model this cluster's agent runs on, with its own key.
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
@@ -199,6 +199,7 @@ class ClusterCreate(BaseModel):
     # Operational policy. Null leaves the cluster on the deployment default.
     environment: Optional[ClusterEnvironment] = None
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    live_fixes_enabled: Optional[bool] = None
 
 class ClusterUpdate(BaseModel):
     name: Optional[str] = None
@@ -220,6 +221,7 @@ class ClusterUpdate(BaseModel):
     llm_router_enabled: Optional[bool] = None
     environment: Optional[ClusterEnvironment] = None
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    live_fixes_enabled: Optional[bool] = None
 
 class ClusterResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -244,12 +246,12 @@ class ClusterResponse(BaseModel):
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_router_enabled: bool = False
-    # Whose key the runs use: "cluster", "server", or null for none.
-    llm_key_source: Optional[str] = None
+    llm_key_saved: bool = False
     # Null here means "inheriting the deployment default", which the settings
     # page shows as such rather than inventing a value the row does not hold.
     environment: Optional[str] = None
     approval_ttl_minutes: Optional[int] = None
+    live_fixes_enabled: bool = False
 
 class LlmModelsRequest(BaseModel):
     # Optional: lets the dashboard list models for a key the admin just typed

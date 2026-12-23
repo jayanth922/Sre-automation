@@ -99,7 +99,7 @@ def compute_incident_status(
     live_results = _get(report_payload, "live_results")
     if human_approved and not live_results:
         # Authorization was consumed, but no live action was applied (for
-        # example EXECUTOR_LIVE is disabled or every action remained blocked).
+        # example live fixes are off for the cluster or every action remained blocked).
         return IncidentStatus.INVESTIGATED
 
     if live_results and not _mutations_executed(live_results):

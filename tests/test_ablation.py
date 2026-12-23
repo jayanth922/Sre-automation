@@ -113,10 +113,9 @@ def _graph_shape(monkeypatch, arm):
     else:
         monkeypatch.setenv(ENV_VAR, arm)
     monkeypatch.setenv("ACT_PHASE_ENABLED", "true")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", os.getenv("ANTHROPIC_API_KEY", "test"))
     from sre_agent.graph_builder import build_multi_agent_graph
 
-    graph = build_multi_agent_graph(tools=[], llm_provider="anthropic").get_graph()
+    graph = build_multi_agent_graph(tools=[], llm_provider="anthropic", api_key="test").get_graph()
     return (
         frozenset(graph.nodes),
         frozenset((edge.source, edge.target) for edge in graph.edges),

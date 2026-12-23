@@ -12,7 +12,7 @@ data:
   # --- Model provider ---
   # Anthropic only. `sre_agent.provider_config` runs before the API starts and
   # refuses any other value, so a config that offered gemini/groq here was
-  # offering a guaranteed CrashLoopBackOff. Set ANTHROPIC_API_KEY in the Secret.
+  # offering a guaranteed CrashLoopBackOff.
   #
   # Keep ANTHROPIC_MODEL in src/sre_agent/model_catalog.py. A retired id is
   # replaced by its successor; CI fails while a shipped one is near retirement.
@@ -50,25 +50,11 @@ data:
   # Set "true" when serving over TLS (production) so the refresh cookie is Secure.
   COOKIE_SECURE: "false"
 
-  # --- Slack war-room (optional) ---
-  # Set SLACK_BOT_TOKEN in the Secret to enable; incidents mirror into this channel.
-  SLACK_WAR_ROOM_CHANNEL: "#incidents"
-
-  # --- Remediation authorization ---
-  # The reasoning + dry-run remediation proposal always runs. This governs
-  # whether Sentinel may EXECUTE a gate-approved, reversible action on the live
-  # cluster autonomously. Read-only by default (industry standard); higher
-  # severities always require human approval regardless.
-  EXECUTOR_LIVE: "false"
+  # --- Remediation ---
+  # Whether approved fixes run at all is switched on per cluster in the dashboard.
   # Which namespaces and repository it may change is saved per cluster in the
   # dashboard.
   EXECUTOR_MIN_REPLICAS: "1"
-
-  # --- Agent observability / tracing ---
-  # Set LANGFUSE_PUBLIC_KEY + LANGFUSE_SECRET_KEY (in the Secret) to export every
-  # LLM/tool/chain span (tokens, cost, latency, reasoning trajectory) to Langfuse
-  # (self-hostable). The always-on in-process recorder is at /agent/metrics.
-  LANGFUSE_HOST: "https://cloud.langfuse.com"
 
   # --- Durability ---
   # On by default: graph state is checkpointed per incident, so human-approval

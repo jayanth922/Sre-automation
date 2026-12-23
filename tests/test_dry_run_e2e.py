@@ -79,6 +79,8 @@ SERVICE = "checkout-service"
 NAMESPACE = "meridian"
 ONSET = datetime(2026, 12, 18, 10, 1, tzinfo=timezone.utc)
 
+API_KEY = "sk-ant-dry-run-not-a-key"
+
 CONTEXT = ExecutionContext(
     organization_id=ORG,
     cluster_id=CLUSTER,
@@ -88,7 +90,9 @@ CONTEXT = ExecutionContext(
     llm_model=ANCHOR,
     llm_router_enabled=True,
     environment="production",
+    live_fixes=True,
     credentials={
+        "llm_api_key": API_KEY,
         # Where a verified recovery's generated runbook is published.
         "notion_api_key": "secret_dry_run_not_a_key",
         "notion_database_id": "dry-run-runbooks",
@@ -447,7 +451,6 @@ LANE_FINDINGS = {
 # ── The Anthropic Messages API, at the wire ──────────────────────────────────
 
 API_HOST = "api.anthropic.com"
-API_KEY = "sk-ant-dry-run-not-a-key"
 TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MAX_CACHE_BREAKPOINTS = 4
 SAMPLING = ("temperature", "top_p", "top_k")
@@ -1172,8 +1175,6 @@ def dry_run(request, monkeypatch, tmp_path, server):
     env = {
         "PYTHON_DOTENV_DISABLED": "1",
         "LLM_PROVIDER": "anthropic",
-        "ANTHROPIC_API_KEY": API_KEY,
-        "EXECUTOR_LIVE": "true",
         "TEMPORAL_ENABLED": "true",
         "CHECKPOINTER_ENABLED": "true",
         "CHECKPOINTER_BACKEND": "postgres",

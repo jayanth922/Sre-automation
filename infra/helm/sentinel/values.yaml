@@ -37,28 +37,17 @@ secrets:
   # create=false: you manage the Secret yourself — set existingSecret to its name.
   create: true
   existingSecret: ""
-  # Used only when create=true. Prefer --set / a sealed secret / external-secrets.
-  secretKey: "change-me-to-a-long-random-string"
-  postgresPassword: "change-me-postgres-password"
+  # All of these are optional. Left empty, the chart generates each value on the
+  # first install and keeps it on every upgrade. Model, Slack, Langfuse, GitHub and
+  # Notion credentials are not set here: each is entered in the dashboard.
+  secretKey: ""
+  postgresPassword: ""
   # URL-safe base64 encoding of exactly 32 random bytes. Historical versions
   # stay in credentialEncryptionKeysJson while rows are rotated.
   credentialEncryptionKey: ""
   credentialEncryptionKeysJson: ""
   # Shared bearer credential used only between the API and MCP services.
   mcpServiceToken: ""
-  # Model provider key. Anthropic is the only supported provider; the groq /
-  # google / nvidia slots that used to sit here were dead config for providers
-  # `provider_config` rejects at startup.
-  llmApiKey: ""
-  anthropicApiKey: ""
-  # Optional Slack war-room (bot token enables incident mirroring; app token for replies)
-  slackBotToken: ""
-  slackAppToken: ""
-  # Langfuse Cloud tracing is wired by default (tracing.enabled=true) — these
-  # keys are required unless you set tracing.enabled=false. Get them from a
-  # https://cloud.langfuse.com project (Cloud-only; no in-cluster option).
-  langfusePublicKey: "change-me-langfuse-public-key"
-  langfuseSecretKey: "change-me-langfuse-secret-key"
 
 # ── Model provider ────────────────────────────────────────────────────────────
 # Anthropic only: `sre_agent.provider_config` refuses every other value before
@@ -68,12 +57,6 @@ secrets:
 llm:
   provider: "anthropic"
   anthropicModel: "claude-sonnet-5"
-  # Single-tenant fallbacks, read only when no cluster is bound (see
-  # src/sre_agent/cluster_context.resolve_llm). A connected cluster's own settings
-  # always win. baseUrl points at an Anthropic-compatible gateway; leave both
-  # empty for the default endpoint and the router's own model choice.
-  baseUrl: ""
-  model: ""
 
 # ── MCP tool servers ──────────────────────────────────────────────────────────
 mcp:
@@ -107,17 +90,11 @@ tenantUrls:
   denyPrivate: false
   allowedHosts: ""   # comma-separated hosts exempt from these checks
 
-# ── Slack war-room (optional) ────────────────────────────────────────────────
-slack:
-  warRoomChannel: "#incidents"
-
-# ── Agent tracing (Langfuse Cloud, wired by default) ───────────────────────────
+# ── Agent tracing (Langfuse) ──────────────────────────────────────────────────
 tracing:
-  # Every LLM/tool call is traced out of the box. Set false to fully disable.
+  # Runs are traced once an admin connects a Langfuse project on the Team page.
+  # Set false to turn tracing off for the whole install.
   enabled: true
-  # "" defaults to https://cloud.langfuse.com. Set explicitly for the US
-  # region (https://us.cloud.langfuse.com) or a different Langfuse project.
-  langfuseHost: ""
 
 # ── Auth / session ─────────────────────────────────────────────────────────
 auth:
@@ -132,15 +109,8 @@ credentialEncryption:
 
 # ── Remediation + feature flags ────────────────────────────────────────────
 features:
-  # Trusted policy environment: production | staging | development | testing.
-  # Unknown values fail closed to production.
-  clusterEnvironment: "production"
-  # Reasoning + dry-run proposal always runs. This only authorizes autonomous
-  # EXECUTION of gate-approved reversible actions on the live cluster. Read-only
-  # by default; high severities always require human approval.
-  executorLive: "false"
-  # Which namespaces and repository it may change is saved per cluster in the
-  # dashboard.
+  # A cluster's environment, whether fixes run on it, and which namespaces and
+  # repository they may change are saved per cluster in the dashboard.
   executorMinReplicas: "1"
   # Durability on by default (enables human-approval resume + interrupted-run
   # continuation). PostgreSQL survives API restarts and uses the same database

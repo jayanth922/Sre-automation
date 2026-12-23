@@ -374,9 +374,8 @@ def test_graph_wires_the_reflector_loop_instead_of_claiming_a_dead_branch(monkey
     # that refactoring the builder cannot break the test while the wiring holds
     # — or, worse, leave it passing on source text after the wiring changes.
     monkeypatch.delenv("SENTINEL_ABLATION_ARM", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", os.getenv("ANTHROPIC_API_KEY", "test"))
     graph = graph_builder.build_multi_agent_graph(
-        tools=[], llm_provider="anthropic"
+        tools=[], llm_provider="anthropic", api_key="test"
     ).get_graph()
     nodes = set(graph.nodes)
     edges = {(edge.source, edge.target) for edge in graph.edges}

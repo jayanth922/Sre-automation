@@ -273,7 +273,7 @@ class SREConstants:
         if provider == "anthropic":
             return {
                 "model_id": kwargs.get("model_id", cls.model.anthropic_model),
-                "api_key": kwargs.get("api_key", os.getenv("ANTHROPIC_API_KEY", "")),
+                "api_key": kwargs.get("api_key") or "",
                 "max_tokens": kwargs.get("max_tokens", cls.model.default_max_tokens),
                 "temperature": kwargs.get("temperature", cls.model.default_temperature),
                 "base_url": kwargs.get("base_url"),

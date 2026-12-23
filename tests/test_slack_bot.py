@@ -48,7 +48,9 @@ def _build_real_app_with_registry(registry):
     from sre_agent.integrations import slack_bot as real_sb
 
     importlib.reload(real_sb)
-    return real_sb.build_slack_app(registry)
+    return real_sb.build_slack_app(
+        registry, organization=types.SimpleNamespace(id=None, slack_bot_token="xoxb-1")
+    )
 
 
 def test_format_reply_modes():

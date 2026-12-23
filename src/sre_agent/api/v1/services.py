@@ -8,7 +8,6 @@ return nulls rather than synthetic data.
 import asyncio
 import logging
 import math
-import os
 import re
 import time
 import uuid
@@ -53,6 +52,19 @@ def _github_verdict(status_code: int, *, saved_token: bool) -> tuple[bool, str]:
         if saved_token:
             return False, "Repo not found — check the name or the token's scope."
         return False, "Repo not found — check the name, or save a token if the repo is private."
+    return False, f"Responded {status_code}."
+
+
+def _github_push_verdict(status_code: int) -> tuple[bool, str]:
+    """(healthy, detail) for whether the saved token may push to the repository."""
+    if status_code == 200:
+        return True, "The saved token may push branches. Opening the pull request also needs its pull request permission."
+    if status_code == 401:
+        return False, "GitHub does not accept the saved token."
+    if status_code == 403:
+        return False, "The saved token can only read. Give it write access to code and pull requests."
+    if status_code == 404:
+        return False, "Repo not found — check the name or the token's scope."
     return False, f"Responded {status_code}."
 
 
@@ -110,14 +122,8 @@ def _llm_verdict(
     model: Optional[str],
     replaced: Optional[str],
     routed: bool,
-    saved_key: bool,
 ) -> tuple[bool, str]:
-    """(healthy, detail) for an Anthropic models probe, naming the key it used.
-
-    Without a key saved for the cluster the agent falls back to this server's
-    own ANTHROPIC_API_KEY, so the detail says which one answered.
-    """
-    whose = "" if saved_key else " This server's own key answered: none is saved for this cluster."
+    """(healthy, detail) for a models probe made with the cluster's key."""
     if status_code == 200:
         if model:
             detail = f"Key accepted, and {model} is available to it."
@@ -127,16 +133,14 @@ def _llm_verdict(
             detail = "Key accepted. The router picks a model for each task."
         else:
             detail = "Key accepted. No model is pinned for this cluster."
-        return True, detail + whose
+        return True, detail
     if status_code == 401:
-        if saved_key:
-            return False, "Key rejected (401). Save a valid key on the AI & metrics tab."
-        return False, "No key is saved for this cluster, and this server's own key was rejected (401)."
+        return False, "Key rejected (401). Save a valid key on the AI & metrics tab."
     if status_code == 403:
-        return False, "The key may not use the API (403)." + whose
+        return False, "The key may not use the API (403)."
     if status_code == 404 and model:
-        return False, f"Key accepted, but {model} is not available to it. Pick another on the AI & metrics tab." + whose
-    return False, f"Anthropic responded {status_code}." + whose
+        return False, f"Key accepted, but {model} is not available to it. Pick another on the AI & metrics tab."
+    return False, f"Anthropic responded {status_code}."
 
 
 _EXECUTOR_PROBE_SECONDS = 8.0
@@ -213,19 +217,18 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
             return _conn_row(name, False, False, "No provider set, so no investigation can start. Choose one on the AI & metrics tab.")
         return _conn_row(name, True, False, str(exc))
 
-    saved_key = llm.get("api_key")
-    key = saved_key or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    key = llm.get("api_key")
     try:
         validate_provider_credentials(llm["provider"], api_key=key)
     except ProviderConfigError:
-        return _conn_row(name, False, False, "No API key: none is saved for this cluster and this server has none. Save one on the AI & metrics tab.")
+        return _conn_row(name, False, False, "No API key saved, so no investigation can start. Save one on the AI & metrics tab.")
 
     model, replaced = llm.get("model"), None
     if model:
         resolution = model_catalog.resolve(model)
         model = resolution.model_id.rsplit("/", 1)[-1]
         replaced = resolution.replaced.rsplit("/", 1)[-1] if resolution.replaced else None
-    base = model_endpoint(llm.get("base_url"), saved_key) or ANTHROPIC_API_BASE
+    base = model_endpoint(llm.get("base_url"), key) or ANTHROPIC_API_BASE
     url = f"{base}/v1/models/{quote(model, safe='')}" if model else f"{base}/v1/models"
     try:
         r = await client.get(
@@ -240,7 +243,6 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
         model=model,
         replaced=replaced,
         routed=bool(getattr(cluster, "llm_router_enabled", False)),
-        saved_key=bool(saved_key),
     )
     return _conn_row(name, True, ok, detail)
 
@@ -693,6 +695,24 @@ async def get_cluster_connections(
         except Exception as e:
             return _row("GitHub", True, False, f"Unreachable: {_failure_reason(e)}.")
 
+    async def check_github_push(client):
+        name = "GitHub (pull requests)"
+        if not repo:
+            return _row(name, False, None, "No repo set — the agent cannot propose code changes.")
+        if not gh_token:
+            return _row(name, False, None, "No token saved — the agent cannot open pull requests.")
+        try:
+            # What `git push` asks first. It answers whether a push would be
+            # allowed and changes nothing.
+            r = await client.get(
+                f"https://github.com/{repo}.git/info/refs",
+                params={"service": "git-receive-pack"},
+                auth=("x-access-token", gh_token),
+            )
+            return _row(name, True, *_github_push_verdict(r.status_code))
+        except Exception as e:
+            return _row(name, True, False, f"Unreachable: {_failure_reason(e)}.")
+
     async def check_notion(client):
         if not (notion_db and notion_key):
             return _row("Notion runbooks", False, None, "Not set — no runbooks, so every remediation escalates.")
@@ -745,18 +765,19 @@ async def get_cluster_connections(
         httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client,
         tenant_client(4.0) as own,
     ):
-        prom_r, loki_r, k8s_r, llm_r, gh_r, notion_r, slack_r = await asyncio.gather(
+        prom_r, loki_r, k8s_r, llm_r, gh_r, push_r, notion_r, slack_r = await asyncio.gather(
             check_prometheus(own),
             check_loki(own),
             _check_kubernetes_writes(cluster),
             _check_llm(cluster, own),
             check_github(client),
+            check_github_push(client),
             check_notion(client),
             check_slack(client),
         )
 
     return {
-        "checks": [prom_r, loki_r, check_alerts(), k8s_r, llm_r, gh_r, notion_r, slack_r],
+        "checks": [prom_r, loki_r, check_alerts(), k8s_r, llm_r, gh_r, push_r, notion_r, slack_r],
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 

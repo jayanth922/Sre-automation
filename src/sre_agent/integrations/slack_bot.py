@@ -30,7 +30,6 @@ on the Team page.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections import OrderedDict
 from functools import partial
@@ -213,12 +212,9 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     memory-backed conversational turn, through one shared body so the two
     entry points cannot answer the same question differently.
 
-    `organization` (Phase 4) is the owning `Organization` row: when it has a
-    manually-pasted, verified bot token (`slack_oauth.resolve_slack_bot_token`),
-    that token is used instead of the static `SLACK_BOT_TOKEN` env var. Bolt's
-    socket-mode `AsyncApp` is bound to one token per process either way, so
-    this only changes *which* token a given process's bot uses — not whether
-    one process can serve many workspaces.
+    `organization` is the owning `Organization` row, whose own bot token the
+    app uses. Without one this refuses: Bolt would otherwise pick up a
+    `SLACK_BOT_TOKEN` from the environment, for a workspace nobody chose.
 
     `decided_by` is written on every approval this app records. The acceptance
     harness passes "harness", so its approvals never read as a person's.
@@ -245,9 +241,11 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     )
     from ..multitenant.slack_oauth import resolve_slack_bot_token
 
-    token = resolve_slack_bot_token(organization) if organization is not None else os.getenv("SLACK_BOT_TOKEN")
+    token = resolve_slack_bot_token(organization)
+    if not token:
+        raise RuntimeError("Slack is not connected for this organization")
     team_id = getattr(organization, "slack_team_id", None)
-    app = AsyncApp(token=token, authorize=_authorize_with(token)) if token else AsyncApp()
+    app = AsyncApp(token=token, authorize=_authorize_with(token))
 
     async def _route_war_room_text(text, thread, event, say):
         """Handle one human message inside a tracked war-room thread.

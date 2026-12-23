@@ -133,7 +133,7 @@ async def who_can_approve(
 ) -> List[Dict[str, Any]]:
     """For each admin, whether a Slack account carries their email.
 
-    ``in_slack`` is None when Slack could not say.
+    ``in_slack`` is None when Slack could not say; ``slack_id`` is their account.
     """
 
     async def look_up(email: str) -> Dict[str, Any]:
@@ -142,8 +142,13 @@ async def who_can_approve(
         except SlackOAuthError:
             return {"email": email, "in_slack": None}
         if payload.get("ok"):
-            found = trusted_slack_email(payload.get("user"), team_id)
-            return {"email": email, "in_slack": (found or "").lower() == email.lower()}
+            account = payload.get("user") or {}
+            known = (trusted_slack_email(account, team_id) or "").lower() == email.lower()
+            return {
+                "email": email,
+                "in_slack": known,
+                "slack_id": account.get("id") if known else None,
+            }
         return {
             "email": email,
             "in_slack": False if payload.get("error") == "users_not_found" else None,

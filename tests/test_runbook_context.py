@@ -644,9 +644,8 @@ def test_empty_findings_are_not_forwarded_as_blank_blocks():
 
 
 def test_the_saas_path_enriches_too():
-    """ContextBuilder runs only in the no-CLUSTER_TOKEN fallback. Without this
-    call the runbook fix would be live in local mode and absent in production
-    — which is exactly the state the validation run measured.
+    """Without this call an investigation starts with no runbook, which is
+    exactly the state the validation run measured.
     """
     import inspect
 
