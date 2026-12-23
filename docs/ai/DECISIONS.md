@@ -3321,6 +3321,12 @@ entry; an approval is now bound to the target its cluster saved.
 - Until a cluster lists its critical services, every service counts as critical.
 - Meridian's tools live in `examples/meridian/tools/`; its test scenarios stay in
   `evals/benchmarks`. `check_no_sample_names.sh` guards the rest in CI.
+- CPU and memory queries are optional: not every Prometheus has them. Pages leave
+  them out and Ask the metrics refuses; nothing is guessed.
+- The API may open any TCP port: a cluster's Prometheus or Kubernetes API is
+  wherever its settings say. `tenant_url.py`, not the network policy, limits where.
+- Proof: `examples/library` shares no name with Meridian. It was connected on a real
+  Kubernetes cluster to installs from `install.sh` and from the Helm chart.
 
 **Reason.** A second cluster must work without a code change (owner).
 

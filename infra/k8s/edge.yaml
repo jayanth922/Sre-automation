@@ -25,6 +25,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -61,6 +63,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: EXECUTOR_MIN_REPLICAS
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: EXECUTOR_MIN_REPLICAS } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
@@ -99,6 +103,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -135,6 +141,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -171,6 +179,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -203,6 +213,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -235,6 +247,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5

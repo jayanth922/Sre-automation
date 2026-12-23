@@ -2,7 +2,7 @@
 
 The base manifests deploy Sentinel into the `sentinel` namespace without a
 bundled target workload or defaults for one. They include the API,
-worker, console, Postgres, Redis, Qdrant, MCP services, network policy, and
+console, Postgres, Redis, Qdrant, MCP services, network policy, and
 separate observer/actuator RBAC.
 
 For a local cluster:

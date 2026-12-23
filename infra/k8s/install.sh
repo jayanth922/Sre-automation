@@ -27,13 +27,12 @@ build_images() {
   echo "▶ Building images..."
   docker build -f infra/local/Dockerfile           -t sentinel/api:latest  .
   docker build -f infra/local/Dockerfile.dashboard -t sentinel/web:latest  apps/dashboard
-  docker build -t sentinel/mcp-k8s:latest         services/edge_mcp_servers/mcp_servers/k8s_real
-  docker build -t sentinel/mcp-executor:latest    services/edge_mcp_servers/mcp_servers/executor_real
-  docker build -t sentinel/mcp-prometheus:latest  services/edge_mcp_servers/mcp_servers/prometheus_real
-  docker build -t sentinel/mcp-loki:latest        services/edge_mcp_servers/mcp_servers/loki_real
-  docker build -t sentinel/mcp-github:latest      services/edge_mcp_servers/mcp_servers/github_real
-  docker build -t sentinel/mcp-github-exec:latest services/edge_mcp_servers/mcp_servers/github_exec
-  docker build -t sentinel/mcp-runbooks:latest    services/edge_mcp_servers/mcp_servers/runbooks_notion
+  # The tool servers share files, so all of them build from the parent folder.
+  local edge=services/edge_mcp_servers pair
+  for pair in k8s:k8s_real executor:executor_real prometheus:prometheus_real \
+    loki:loki_real github:github_real github-exec:github_exec runbooks:runbooks_notion; do
+    docker build -f "$edge/mcp_servers/${pair#*:}/Dockerfile" -t "sentinel/mcp-${pair%%:*}:latest" "$edge"
+  done
 }
 
 if [[ "${1:-}" != "--apply" ]]; then

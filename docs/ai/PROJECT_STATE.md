@@ -9,7 +9,7 @@ approvals, status and operator-facing claims.
 ## Current milestone
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
 2026-12-23), on branch `generalize-clusters` (it contains PR #92, which is on
-hold). Tested offline; nothing on it has run on the Codespace.
+hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespace.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -82,8 +82,7 @@ hold). Tested offline; nothing on it has run on the Codespace.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4328 passed, 2 tests of old wording then updated and passing, 33
-  skipped (2026-12-23); deploy checks pass. Set
+- Full suite: 4339 passed, 0 failed, 33 skipped (2026-12-23); deploy checks pass. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
@@ -94,9 +93,8 @@ hold). Tested offline; nothing on it has run on the Codespace.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
-- Not checked: Settings page changes in a browser, `install.sh`, real Slack,
-  Langfuse or GitHub push, `codespace_boot.sh` namespace lookup.
-- `paid_run.sh` still expects env settings; adapt it.
+- Not checked: real Slack, Langfuse or GitHub push, `codespace_boot.sh`
+  namespace lookup.
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
@@ -105,8 +103,7 @@ hold). Tested offline; nothing on it has run on the Codespace.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Connect a small dummy app with different service, metric and label names at $0.
-Then:
+Merge and deploy `generalize-clusters` (ask first). Then:
 1. List everything to be cleared, accounts included, and **ask before deleting**.
 2. Set Meridian up again using only the dashboard.
 3. Check every component at $0, then ask approval for 1-2 full paid runs

@@ -247,6 +247,12 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
     return _conn_row(name, True, ok, detail)
 
 
+_METRICS_NOT_CHOSEN = (
+    "This cluster's metric names are not chosen yet. In Settings, open AI & metrics "
+    "and choose Suggest from Prometheus, then save."
+)
+
+
 def _conn_row(name: str, configured: bool, ok: Optional[bool], detail: str) -> Dict[str, Any]:
     return {"name": name, "configured": configured, "ok": ok, "detail": detail}
 
@@ -358,10 +364,10 @@ async def get_cluster_services(
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     try:
         mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     return await fetch_service_health(cluster)
 
@@ -407,10 +413,10 @@ async def get_service_budgets(
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     try:
         cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     target = mp.slo_target(cfg)
     if target is None or not 0 < target < 1:
@@ -473,10 +479,10 @@ def _trend_series(points: Dict[int, float], stamps: range, dp: int) -> List[Opti
 def _profile(cluster: models.Cluster) -> Dict[str, str]:
     try:
         return mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
 
 
@@ -803,10 +809,10 @@ async def get_cluster_metrics(
 
     try:
         cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     async with tenant_client(6.0) as client:
         errors = await _query_scalar(client, base, mp.q_error_rate(cfg))

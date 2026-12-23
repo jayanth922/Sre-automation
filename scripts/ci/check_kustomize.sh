@@ -49,4 +49,16 @@ grep -Eq 'name: redis-data' "$render"
 grep -Eq 'LIVE_BUS_BACKEND: redis' "$render" || grep -Eq 'LIVE_BUS_BACKEND: "redis"' "$render"
 grep -Eq 'replicas: 2' "$render"
 
+# A tool server without the shared token exits at start.
+servers="$(grep -Ec '^        image: sentinel/mcp-' "$render")"
+tokens="$(grep -Ec 'name: MCP_SERVICE_TOKEN' "$render")"
+[[ "$servers" -gt 0 && "$tokens" -eq "$servers" ]] ||
+  { echo "$servers tool servers, $tokens with MCP_SERVICE_TOKEN" >&2; exit 1; }
+# Every image the manifests name is one install.sh builds from an existing file.
+for name in $(grep -Eo 'image: sentinel/mcp-[a-z0-9-]+' "$render" | sed 's|.*/mcp-||' | sort -u); do
+  dir="$(grep -Eo "(^|[ (])$name:[a-z0-9_]+" "$root/infra/k8s/install.sh" | sed 's/.*://')"
+  [[ -n "$dir" && -f "$root/services/edge_mcp_servers/mcp_servers/$dir/Dockerfile" ]] ||
+    { echo "install.sh does not build sentinel/mcp-$name" >&2; exit 1; }
+done
+
 echo "Kustomize validation checks passed"

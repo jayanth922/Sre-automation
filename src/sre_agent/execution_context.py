@@ -232,7 +232,8 @@ class ExecutionContext:
         from . import metrics_profile as mp
 
         try:
-            return mp.resolve(self.credentials.get("metrics_config"), self.namespace)
+            saved = self.credentials.get("metrics_config")
+            return cast(Dict[str, str], mp.resolve(saved, self.namespace))
         except (mp.MetricsProfileNotConfigured, mp.MetricsProfileMalformed):
             return None
 
