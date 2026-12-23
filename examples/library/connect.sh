@@ -24,7 +24,7 @@ python3 - > "$work/cluster.json" <<'P'
 import json, os
 e = os.environ
 print(json.dumps({
-    "name": "library", "namespace": "library", "environment": "development",
+    "name": "library", "namespace": "library",
     "prometheus_url": e["PROM"], "loki_url": e["LOKI"],
     "k8s_api_server": e["SERVER"], "k8s_token": e["SA_TOKEN"], "k8s_ca_cert": e["CA"],
 }))

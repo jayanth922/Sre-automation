@@ -64,15 +64,6 @@ def _value(source: Any, name: str) -> Optional[str]:
     return str(value).strip()
 
 
-def cluster_environment(cluster: Any) -> str:
-    """This cluster's own environment label.
-
-    An unset or unrecognised value resolves to "production": a typo cannot
-    quietly relabel a production cluster as staging.
-    """
-    return _normalized_environment(_value(cluster, "environment"))
-
-
 # Cluster columns that name, open or describe one of its systems.
 _CLUSTER_CREDENTIALS = (
     "k8s_api_server",
@@ -180,7 +171,6 @@ class ExecutionContext:
             llm_model=llm["model"],
             llm_base_url=llm["base_url"],
             llm_router_enabled=bool(getattr(cluster, "llm_router_enabled", False)),
-            environment=cluster_environment(cluster),
             live_fixes=getattr(cluster, "live_fixes_enabled", False) is True,
             key_version=int(getattr(cluster, "key_version", 1) or 1),
             context_version=int(getattr(cluster, "execution_context_version", 1) or 1),
