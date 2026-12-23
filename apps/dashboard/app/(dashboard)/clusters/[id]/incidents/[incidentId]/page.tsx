@@ -9,6 +9,9 @@ import { ConsolePage } from "@/components/console/ConsolePage"
 import { ErrorNote, SectionTitle, Spinner, useFreshness } from "@/components/console/ui"
 import { Account } from "@/components/console/Account"
 import { Markdown } from "@/components/console/Markdown"
+import { Points, Report } from "@/components/console/Report"
+import { type AuditRow, CallLog, type LangfuseRun } from "@/components/console/Evidence"
+import { Ran } from "@/components/console/Ran"
 import { WhyPanel } from "@/components/console/WhyPanel"
 import {
   type Transcript,
@@ -25,13 +28,13 @@ import {
 } from "@/lib/console"
 import { accountSentence, accountSpans, actionText, executedActions, totalText } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
+import { reportParts, sentences, symptom } from "@/lib/plain"
 import {
   type AgentMetrics,
   type ApprovalRecord,
   type EvidenceArtifact,
   type GraphStatusLite,
   type JobLite,
-  type LiveResult,
   approvalLink,
   approvalsWhy,
   hypothesesWhy,
@@ -39,8 +42,6 @@ import {
   reportSource,
   timelineReports,
 } from "@/lib/why"
-
-type LiveResultItem = LiveResult
 
 interface GraphStatus extends GraphStatusLite {
   status: string
@@ -89,28 +90,43 @@ const GATE_LABEL: Record<GateApproval["gate"], string> = {
   close_incident: "Hand off to manual review",
 }
 
-/** One flight-recorder row. The endpoint folds Redis step logs into the same
- *  shape as `agent_audit_logs`, so a row may carry a prose line in `tool_args`
- *  and nothing else; every field past the id is therefore optional. */
-interface AuditRow {
-  id: string
-  timestamp?: string | null
-  agent_name?: string | null
-  tool_name?: string | null
-  tool_args?: string | null
-  status?: string | null
-  result?: string | null
-  error_message?: string | null
-}
-
 function pretty(s: string): string {
   return s.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+/** The specialists sign their findings with another name than the supervisor
+ *  calls them by; one name each is enough. */
+const ANSWERED: Record<string, string> = {
+  "Kubernetes Infrastructure Agent": "Kubernetes Specialist answered",
+  "Performance Metrics Agent": "Prometheus Specialist answered",
+  "Application Logs Agent": "Loki Specialist answered",
+  "Code Change Intelligence Agent": "GitHub Specialist answered",
+  "Operational Runbooks Agent": "Runbooks Specialist answered",
 }
 
 const LONG = 320
 
 /** What the agent wrote at one step: its opening, with the rest one click away. */
 function StepText({ text }: { text: string }) {
+  // Prose goes one sentence to a line; a laid-out document keeps its layout.
+  if (!/(^|\s)#{2,}\s|^\s*([-*+]|\d+[.)]|\||```)\s?/m.test(text)) {
+    const points = text.split("\n").map((l) => l.replace(/^[\s↳•🔒⏸️✅⚠️]+/u, "")).filter(Boolean).flatMap(sentences)
+    if (points.length > 1) return <div className="ed" style={{ whiteSpace: "normal" }}><Points points={points} /></div>
+  }
+  // A report squeezed onto one line and cut short reads as noise; the calls
+  // behind it are laid out under the evidence.
+  if (/\S #{2,} /.test(text) && !text.includes("\n")) {
+    const lines = text.replace(/\s(#{2,} )/g, "\n\n$1").replace(/ - (?=\*\*|[A-Z`])/g, "\n- ")
+    return (
+      <>
+        <div className="ed" style={{ whiteSpace: "normal" }}>What it checked and what came back is under <a href="#evidence">Evidence it read</a>.</div>
+        <details>
+          <summary className="sx-tracesum">Show the start of its report</summary>
+          <div style={{ marginTop: 10 }}><Markdown text={lines} /></div>
+        </details>
+      </>
+    )
+  }
   if (text.length <= LONG) return <div className="ed" style={{ whiteSpace: "normal" }}><Markdown text={text} /></div>
   return (
     <>
@@ -229,6 +245,9 @@ export default function IncidentConsolePage() {
   // The specialists' stored transcripts, listed here and read one at a time.
   const [artifacts, setArtifacts] = useState<EvidenceArtifact[] | null>(null)
   const [artifactsErr, setArtifactsErr] = useState<string | null>(null)
+  // The full recording of the run, when the organization keeps one.
+  const [langfuse, setLangfuse] = useState<LangfuseRun | null>(null)
+  const [langfuseErr, setLangfuseErr] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [gates, setGates] = useState<GateApproval[]>([])
   const [updatedAt, setUpdatedAt] = useState(0)
@@ -302,6 +321,17 @@ export default function IncidentConsolePage() {
     }
   }, [incidentId])
 
+  const loadLangfuse = useCallback(async () => {
+    try {
+      const { data } = await api.get<LangfuseRun>(`/incidents/${incidentId}/langfuse`)
+      setLangfuse(data)
+      setLangfuseErr(null)
+    } catch (e) {
+      const missing = (e as { response?: { status?: number } }).response?.status === 404
+      setLangfuseErr(missing ? "This server is too old to read Langfuse." : `Couldn’t read Langfuse: ${apiErrorDetail(e, "the request failed")}`)
+    }
+  }, [incidentId])
+
   const loadGates = useCallback(async () => {
     try {
       const { data } = await api.get<GateApproval[]>(`/incidents/${incidentId}/remediation-gates`)
@@ -338,10 +368,14 @@ export default function IncidentConsolePage() {
     loadEvidence()
   }, [loadTranscript, loadStatus, loadAgent, loadGates, loadJobs, loadApprovals, loadEvidence])
 
+  // Read again when the incident closes, not on every step: it is another
+  // service, and it only has the whole run once the run is over.
+  const resolved = tx?.incident.status === "resolved"
+  useEffect(() => { loadLangfuse() }, [loadLangfuse, resolved])
+
   // Graph state and gates can change without a stream frame (an interrupt
   // waiting on a person), so they are polled while the incident is live. A
   // resolved incident has nothing left to wait on; a reopen arrives as a frame.
-  const resolved = tx?.incident.status === "resolved"
   useEffect(() => {
     if (resolved) return
     const t = setInterval(() => {
@@ -426,32 +460,24 @@ export default function IncidentConsolePage() {
   // `values.act_report`, which no writer sets, left the live copy unused.
   const whySource = reportSource(status, statusErr, timelineReports(events))
   const actReport = isMissing(whySource) ? null : whySource.value.report
-  const liveResults: LiveResultItem[] = actReport?.live_results ?? []
-  const normalizedTranscript: LiveResultItem[] = (actReport?.executed ?? []).map((a) => ({
-    action_type: a.action_type,
-    target: a.target,
-    command: a.command,
-    status: a.decision === "autonomous" ? "EXECUTED" : a.decision ? "MANUAL_REQUIRED" : undefined,
-    detail: a.rollback_command ? `rollback: ${a.rollback_command}` : undefined,
-  }))
-  // What the act step ran wins over the plan's dry-run preview.
-  const actions: LiveResultItem[] = liveResults.length > 0 ? liveResults : normalizedTranscript
-  const aggregateDecision = actReport?.aggregate_decision
-  // The act report's own summary says how many actions were dry-run first; only
-  // autonomous actions are, so the page must not claim it for every decision.
-  const actSummary = actReport?.summary
   const verification = actReport?.verification
   const pendingGates = gates.filter((g) => g.status === "pending")
 
   // The three answers at the top. Each falls back to why it has none.
   const service = incidentService(inc.title)
-  const hyp = hypothesesWhy(events)
+  const hyp = hypothesesWhy(events, status)
   const lastRanked = isMissing(hyp) ? undefined : [...hyp.value].reverse().find((r) => !isMissing(r.ranking) && r.ranking.value.length > 0)
   const topCause = lastRanked && !isMissing(lastRanked.ranking) ? lastRanked.ranking.value[0].hypothesis : null
+  const short = tx.summary ? reportParts(tx.summary)?.short : undefined
+  const cause = short?.replace(/\s+/g, " ") ?? topCause ?? (tx.summary ? plainText(tx.summary) : "")
   const executed = executedActions(actReport)
   const planned = actReport?.action_reports ?? []
   const approvalView = approvalsWhy(approvals, approvalsErr, approvalLink(whySource, events))
   const closedBy = isMissing(approvalView.rows) ? null : (approvalView.rows.value.find((r) => r.link) ?? approvalView.rows.value[0])
+  // Runs from before the supervisor opened its own timeline start with the
+  // automatic cluster check, which reads as if a specialist took the lead.
+  const unannounced = events[0]?.event_type === "finding" && events.some((e) => e.event_type === "decision")
+  const recorded = langfuse?.state === "ready" && !!langfuse.session_url
   const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
   const now = updatedAt || new Date(inc.created_at).getTime()
   const opened = new Date(inc.created_at).getTime()
@@ -470,7 +496,7 @@ export default function IncidentConsolePage() {
       updated={freshness}
     >
       <Account
-        sentence={accountSentence(inc, actReport, awaitingApproval)}
+        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, awaitingApproval)].filter(Boolean).join(" ")}
         context={
           <>
             <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
@@ -483,8 +509,8 @@ export default function IncidentConsolePage() {
         answers={[
           {
             q: "Cause",
-            a: topCause ? opening(topCause, 230) : tx.summary ? opening(plainText(tx.summary), 230) : "The agent has not named a cause.",
-            note: topCause ? "The agent’s own ranking, not independently confirmed" : undefined,
+            a: cause ? <Points points={sentences(cause)} /> : "The agent has not named a cause.",
+            note: short || topCause ? "This is the agent’s diagnosis, not a confirmed fact." : undefined,
           },
           {
             q: executed.length > 0 ? "Fix" : planned.length > 0 ? "Proposed fix" : "Fix",
@@ -511,8 +537,8 @@ export default function IncidentConsolePage() {
         <div>
           {tx.summary && (
             <>
-              <SectionTitle title="What the agent reported" />
-              <div style={{ marginTop: 12 }}><Markdown text={tx.summary} /></div>
+              <SectionTitle title="The agent’s report" />
+              <Report text={tx.summary} />
             </>
           )}
 
@@ -530,6 +556,9 @@ export default function IncidentConsolePage() {
             events={events}
             artifacts={artifacts}
             artifactsError={artifactsErr}
+            status={status}
+            langfuse={langfuse}
+            langfuseError={langfuseErr}
           >
           <div id="steps" className="sx-secttl" style={{ marginBottom: 14 }}>
             <h2>The investigation, step by step</h2>
@@ -539,7 +568,20 @@ export default function IncidentConsolePage() {
           {events.length === 0 ? (
             <div className="sx-empty">The agent has not recorded a step yet. Steps appear here as it works.</div>
           ) : (
-            events.map((ev, idx) => {
+            <>
+            {unannounced && (
+              <div className="sx-ev">
+                <div className="rl"><div className="node" /><div className="ln" /></div>
+                <div className="c2">
+                  <div className="et">The alert came in</div>
+                  <div className="ed" style={{ whiteSpace: "normal" }}>
+                    Sentinel always reads the state of the cluster first, before the supervisor plans anything. That way the
+                    plan starts from facts. The supervisor takes over right after.
+                  </div>
+                </div>
+              </div>
+            )}
+            {events.map((ev, idx) => {
               if (ev.event_type === "trace_step") {
                 const step = String(ev.payload?.step ?? ev.title ?? "step")
                 const status = String(ev.payload?.status ?? "")
@@ -608,8 +650,9 @@ export default function IncidentConsolePage() {
                     <div className="et">
                       {ev.event_type === "decision" && typeof ev.payload?.next_label === "string"
                         ? ev.payload.next_agent === "aggregate" ? "Pulled the findings together" : `Asked the ${ev.payload.next_label}`
+                        : idx === 0 && unannounced ? "First look at the cluster"
                         : ev.event_type === "summary" ? "Wrote the report above"
-                        : ev.title || pretty(ev.event_type)}
+                        : ANSWERED[ev.title ?? ""] ?? ev.title ?? pretty(ev.event_type)}
                       {conf !== null && (
                         <span className="sx-conf">
                           {confidenceLabel}
@@ -628,13 +671,15 @@ export default function IncidentConsolePage() {
                   </div>
                 </div>
               )
-            })
+            })}
+            </>
           )}
 
           </WhyPanel>
 
-          <details id="calls" className="sx-fold" style={{ marginTop: 0 }} onToggle={(e) => { if (e.currentTarget.open && audit === null && !auditBusy) loadAudit() }}>
-            <summary>Every tool call <span className="meta">arguments, results and errors, as recorded</span></summary>
+          {/* Langfuse has every call, laid out better than a list can. */}
+          {!recorded && <details id="calls" className="sx-fold" style={{ marginTop: 0 }} onToggle={(e) => { if (e.currentTarget.open && audit === null && !auditBusy) loadAudit() }}>
+            <summary>Every tool call <span className="meta">what was asked and what came back</span></summary>
             {auditBusy && <div className="sx-help">Loading the tool calls.</div>}
             {auditErr && (
               <div className="sx-empty err" role="alert">
@@ -647,56 +692,13 @@ export default function IncidentConsolePage() {
             )}
             {audit && audit.length > 0 && (
               <>
-                {audit.map((row) => (
-                  <div className="sx-action" key={row.id}>
-                    <div className="at">
-                      <span className={`sx-badge ${liveStatusTone(row.status ?? undefined)}`}>
-                        {(row.status ?? "info").toLowerCase()}
-                      </span>
-                      {row.tool_name || "—"}
-                      <span
-                        style={{
-                          marginLeft: "auto",
-                          fontWeight: 400,
-                          fontSize: 13,
-                          color: "var(--ink3)",
-                        }}
-                      >
-                        {row.agent_name || "agent"}
-                        {row.timestamp ? ` at ${fmtTimeUTC(row.timestamp)}` : ""}
-                      </span>
-                    </div>
-                    {row.error_message && (
-                      <div className="gate" style={{ color: "var(--crit)" }}>
-                        {row.error_message}
-                      </div>
-                    )}
-                    {(row.tool_args || row.result) && (
-                      <details>
-                        <summary className="sx-tracesum">
-                          Arguments and result
-                        </summary>
-                        {row.tool_args && (
-                          <div className="sx-logbox" style={{ maxHeight: 240, overflow: "auto" }}>
-                            {row.tool_args}
-                          </div>
-                        )}
-                        {row.result && (
-                          <div className="sx-logbox" style={{ maxHeight: 240, overflow: "auto" }}>
-                            {row.result}
-                          </div>
-                        )}
-                      </details>
-                    )}
-                  </div>
-                ))}
+                <CallLog rows={audit} />
                 <div className="sx-dry">
-                  {audit.length} {audit.length === 1 ? "entry" : "entries"}, newest first.
-                  Arguments and results are redacted where they are written, not here.
+                  {audit.length} {audit.length === 1 ? "call" : "calls"}, in the order they ran. Secrets are removed before anything is stored.
                 </div>
               </>
             )}
-          </details>
+          </details>}
         </div>
 
         <aside className="sx-side">
@@ -741,45 +743,11 @@ export default function IncidentConsolePage() {
             </div>
           )}
 
-          {(actions.length > 0 || awaitingApproval) && (
-            <div className="sx-remedy">
-              <div className="h">{liveResults.length > 0 ? "What it ran" : "Proposed fix"}</div>
-              {actions.length === 0 ? (
-                <div className="sx-action">
-                  <div className="at">
-                    Sentinel has a fix ready
-                  </div>
-                  <div className="ad">Severity {sv.label}. Execution is paused pending approval.</div>
-                </div>
-              ) : (
-                actions.map((a, i) => {
-                  const tone = liveStatusTone(a.status)
-                  return (
-                    <div className="sx-action" key={i}>
-                      <div className="at">
-                        <span className={`sx-badge ${tone}`}>{upper((a.status || "pending").toLowerCase().replace(/_/g, " "))}</span>
-                        {upper((a.action_type || "action").replace(/_/g, " "))}
-                        {a.target && <span style={{ fontWeight: 400 }}>{a.target}</span>}
-                      </div>
-                      {a.command && <div className="sx-logbox">{a.command}</div>}
-                      {a.detail && (a.detail.startsWith("{")
-                        ? <details><summary className="sx-tracesum">Full result</summary><div className="sx-logbox">{a.detail}</div></details>
-                        : <div className="ad">{a.detail}</div>)}
-                    </div>
-                  )
-                })
-              )}
-              {aggregateDecision && (
-                <div className="sx-dry">
-                  Plan decision: {aggregateDecision.replace(/_/g, " ")}.
-                  {actSummary ? ` ${actSummary}` : ""}
-                </div>
-              )}
-              {awaitingApproval && (
-                <div className="sx-dry">{`Reply "approve fix" in the incident's Slack thread to run it.`}</div>
-              )}
-            </div>
-          )}
+          <Ran
+            report={actReport}
+            approved={closedBy ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}.` : undefined}
+            awaiting={awaitingApproval}
+          />
 
           {agent && agent.total_runs > 0 && (
             <div className="sx-remedy">
@@ -803,7 +771,7 @@ export default function IncidentConsolePage() {
 
           <nav className="sx-remedy" aria-label="On this page">
             <div className="h">On this page</div>
-            {[["why", "Why it chose this"], ["evidence", "Evidence it read"], ["steps", "Step by step"], ["learned", "What it learned"], ["run", "Run record"], ["calls", "Every tool call"]].map(([to, label]) => (
+            {[["why", "Why it chose this"], ["evidence", "Evidence it read"], ["steps", "Step by step"], ["learned", "What it learned"], ["run", "Run record"], ...(recorded ? [] : [["calls", "Every tool call"]])].map(([to, label]) => (
               <a key={to} href={`#${to}`} className="sx-link" style={{ display: "block", padding: "4px 0", textDecoration: "none", width: "fit-content" }}
                 onClick={() => { const el = document.getElementById(to); if (el instanceof HTMLDetailsElement) el.open = true }}>
                 {label}

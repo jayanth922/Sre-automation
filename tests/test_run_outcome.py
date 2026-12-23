@@ -1,0 +1,127 @@
+"""What a run came to, which is not the same as its process having ended."""
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as Row
+
+import pytest
+
+from backend.models import ApprovalStatus, IncidentStatus, JobStatus
+from backend.schemas import RunOutcome
+from sre_agent.run_outcome import classify
+
+T0 = datetime(2026, 12, 20, 5, 0, tzinfo=timezone.utc)
+
+
+def at(minutes):
+    return T0 + timedelta(minutes=minutes)
+
+
+def job(status=JobStatus.COMPLETED, stop=None):
+    return Row(id="run-1", status=status, cancel_requested_at=stop)
+
+
+def offer(status, decided=None):
+    return Row(
+        status=status, decided_by="human", created_at=at(3), decided_at=decided, expires_at=at(33)
+    )
+
+
+def event(kind, minute=6, **payload):
+    return Row(event_type=kind, payload_json=json.dumps(payload), created_at=at(minute))
+
+
+def act(action="rollback", status="EXECUTED", verdict=None, detail="", minute=6):
+    row = {"action_type": action, "target": "checkout", "status": status, "detail": detail}
+    check = {"status": verdict} if verdict else None
+    return event("act", minute, act_report={"live_results": [row], "verification": check})
+
+
+def outcome(run=None, *, incident=IncidentStatus.INVESTIGATED, offers=(), events=(), now=at(10)):
+    result = classify(
+        run or job(), incident_status=incident, approvals=offers, events=events, now=now
+    )
+    RunOutcome(**result)  # what the API will send
+    return result
+
+
+YES = offer(ApprovalStatus.APPROVED, at(5))
+
+
+@pytest.mark.parametrize(
+    ("report", "state"),
+    [
+        (act(verdict="RESOLVED"), "fixed"),
+        (act(verdict="FAILED"), "fix_failed"),
+        (act(status="ERROR"), "fix_failed"),
+        (act(verdict="INCONCLUSIVE"), "fix_unconfirmed"),
+        (act(), "fix_unconfirmed"),
+        (act(detail="no write: already at target"), "nothing_ran"),
+        (act(status="BLOCKED"), "nothing_ran"),
+    ],
+)
+def test_an_approved_run_is_judged_by_what_ran_and_what_the_check_found(report, state):
+    assert outcome(offers=[YES], events=[report])["state"] == state
+
+
+def test_an_approved_fix_is_being_applied_until_its_report_lands():
+    busy = IncidentStatus.REMEDIATION_IN_PROGRESS
+    assert outcome(incident=busy, offers=[YES])["state"] == "applying"
+    # A report written before the yes is about the plan, not about the fix.
+    assert outcome(incident=busy, offers=[YES], events=[act(minute=4)])["state"] == "applying"
+    cut = [event("remediation_interrupted")]
+    assert outcome(incident=busy, offers=[YES], events=cut)["state"] == "fix_unconfirmed"
+
+
+def test_waiting_declined_and_lapsed_are_told_apart():
+    waiting = IncidentStatus.AWAITING_APPROVAL
+    pending = [offer(ApprovalStatus.PENDING)]
+    assert outcome(incident=waiting, offers=pending)["state"] == "waiting_approval"
+    assert outcome(incident=waiting, offers=pending, now=at(40))["state"] == "approval_expired"
+    assert outcome(offers=[offer(ApprovalStatus.REJECTED, at(5))])["state"] == "declined"
+    assert outcome(offers=[offer(ApprovalStatus.EXPIRED, at(34))])["state"] == "approval_expired"
+    # Closed by someone while the offer was still open.
+    assert outcome(offers=[offer(ApprovalStatus.EXPIRED, at(9))])["state"] == "withdrawn"
+
+
+def test_a_run_that_asked_for_nothing_is_not_called_a_fix():
+    assert outcome(events=[act(action="escalate")])["state"] == "handed_over"
+    assert outcome(events=[act(action="inspect")])["state"] == "no_fix"
+    assert outcome()["state"] == "no_fix"
+
+
+@pytest.mark.parametrize(
+    ("events", "stop", "who"),
+    [
+        (
+            [event("incident_resolved", resolution="harness_teardown", cancelled_jobs=["run-1"])],
+            None,
+            "harness",
+        ),
+        ([event("incident_resolved", cancelled_jobs=["run-1"])], None, "incident_closed"),
+        ([event("alert_resolved"), event("investigation_cancelled")], None, "already_closed"),
+        ([event("alert_resolved", mark_resolved=True)], None, "alert_cleared"),
+        ([], T0, "person"),
+        ([], None, "unknown"),
+    ],
+)
+def test_a_stopped_run_says_who_stopped_it(events, stop, who):
+    result = outcome(job(JobStatus.CANCELLED, stop), events=events)
+    assert (result["state"], result["stopped_by"]) == ("stopped", who)
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (JobStatus.PENDING, "queued"),
+        (JobStatus.RUNNING, "running"),
+        (JobStatus.FAILED, "error"),
+    ],
+)
+def test_an_unfinished_or_broken_process_is_reported_as_that(status, state):
+    assert outcome(job(status))["state"] == state
+
+
+def test_a_damaged_payload_is_skipped():
+    broken = Row(event_type="act", payload_json="{not json", created_at=at(6))
+    assert outcome(offers=[YES], events=[broken])["state"] == "fix_unconfirmed"

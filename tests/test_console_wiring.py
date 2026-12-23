@@ -190,7 +190,9 @@ def test_the_console_reaches_every_jobs_endpoint_it_should():
     page = _JOBS_PAGE.read_text()
     assert "api.get<Job[]>(`/clusters/${id}/jobs`)" in page
     assert "api.post(`/clusters/${id}/jobs/${jobId}/cancel`)" in page
-    assert "/manifest/compare/${against}" in page
+    assert "<RunCompare" in page
+    detail = (_DASH / "components" / "console" / "RunDetail.tsx").read_text()
+    assert "/jobs/${job.id}/manifest/compare/${other.id}" in detail
     assert "/jobs/trigger" not in page
     router = _ROOT / "src" / "sre_agent" / "api" / "v1" / "jobs.py"
     assert "/jobs/trigger" not in router.read_text()
@@ -436,11 +438,12 @@ def test_the_incident_page_does_not_claim_an_origin_it_cannot_know():
 
 
 def test_the_gate_line_does_not_claim_every_action_was_dry_run():
-    """Only autonomous actions are dry-run first; the act report's own summary
-    says how many were."""
-    src = _INCIDENT_PAGE.read_text()
-    assert "dry-run verified" not in src
-    assert "const actSummary = actReport?.summary" in src
+    """Only autonomous actions are dry-run first, so neither the page nor its
+    list of actions may say it of all of them."""
+    ran = _CONSOLE_LIB.parents[1] / "components" / "console" / "Ran.tsx"
+    assert "<Ran" in _INCIDENT_PAGE.read_text()
+    for page in (_INCIDENT_PAGE, ran):
+        assert "dry-run verified" not in page.read_text(), page
 
 
 def test_a_budget_that_was_not_measured_is_never_drawn_as_full():
@@ -560,6 +563,7 @@ def test_auth_routes_are_not_called_under_the_api_v1_base():
 # ---------------------------------------------------------------- why panel
 
 _WHY_PANEL = _DASH / "components" / "console" / "WhyPanel.tsx"
+_EVIDENCE_VIEW = _DASH / "components" / "console" / "Evidence.tsx"
 _WHY_LIB = _DASH / "lib" / "why.ts"
 
 
@@ -592,8 +596,8 @@ def test_why_panel_shows_every_field_or_says_it_is_missing():
     lib = _WHY_LIB.read_text()
     assert 'className="na"' in panel
     assert "export type Field<T> = { value: T } | { missing: string }" in lib
-    for label in ("Probability", "Reversibility", "Write binding", "Before", "After", "Threshold",
-                  "Manifest", "Models", "Spend ledger", "Tokens", "Trace"):
+    for label in ("Chance it is right", "Can it be undone", "Safety lock", "Before", "After",
+                  "Threshold", "Run version", "Models", "Most it could have cost", "Tokens", "Trace"):
         assert f">{label}<" in panel, label
     # The run strip links the manifest to its comparison on the Jobs page.
     assert "/jobs?job=${m.jobId}" in panel
@@ -613,7 +617,7 @@ def test_why_panel_reads_the_approval_binding_from_its_route():
     poll = src.split("const t = setInterval(", 1)[1].split("}, 8000)", 1)[0]
     assert "loadApprovals()" in poll
     panel = _WHY_PANEL.read_text()
-    for label in ("Plan hash", "Approver", "Requested", "Expires", "Closed"):
+    for label in ("Plan fingerprint", "Approver", "Requested", "Expires", "Closed"):
         assert f">{label}<" in panel, label
     assert "approvalsWhy(approvals, approvalsError, approvalLink)" in panel
     route = (_ROOT / "src" / "sre_agent" / "api" / "v1" / "mission_control.py").read_text()
@@ -627,12 +631,13 @@ def test_why_panel_shows_evidence_hypotheses_and_learning():
         assert prop in src, prop
     panel = _WHY_PANEL.read_text()
     # One transcript is read when opened, never with the list.
-    assert "`/incidents/${incidentId}/evidence/${row.id}`" in panel
-    for call in ("severityEvidenceWhy(report)", "hypothesesWhy(events)", "learningWhy(source)"):
+    evidence = _EVIDENCE_VIEW.read_text()
+    assert "`/incidents/${incidentId}/evidence/${row.id}`" in evidence
+    for call in ("severityEvidenceWhy(report)", "hypothesesWhy(events, status)", "learningWhy(source)"):
         assert call in panel, call
     # A model's own confidence must not read as a measured one.
     assert "are not calibrated" in panel
-    assert "omitted_chars" in panel and "omitted_messages" in panel
+    assert "omitted_chars" in evidence and "omitted_messages" in evidence
     # The event type and report key the panel reads are the ones written.
     graph = (_ROOT / "src" / "sre_agent" / "graph_builder.py").read_text()
     assert 'event_type="hypotheses"' in graph
@@ -655,7 +660,7 @@ def test_jobs_page_opens_the_job_named_in_the_url():
     src = _JOBS_PAGE.read_text()
     assert 'new URLSearchParams(window.location.search).get("job")' in src
     assert "ref={detailRef}" in src
-    assert "is not in this cluster&apos;s job list" in src
+    assert "is not one of this cluster&apos;s runs" in src
 
 
 def test_lib_unit_tests_pass():
@@ -691,6 +696,9 @@ def test_a_failed_sign_out_does_not_look_like_one():
     # Every sign-out control goes through the one that shows the reason.
     callers = [p.name for d in ("app", "components") for p in (_DASH / d).rglob("*.tsx") if "logout" in p.read_text()]
     assert callers == ["SignOut.tsx"]
+    # The sidebar is taller than a laptop window; its footer must not scroll away.
+    who = re.search(r"^\.sx-who\{([^}]*)\}", (_DASH / "app" / "console.css").read_text(), re.M).group(1)
+    assert "position:sticky" in who and "bottom:0" in who
     # A stream left to its idle grace would ask for a ticket it cannot have.
     assert "onSessionEnd(" in (_DASH / "lib" / "useLiveStream.ts").read_text()
 

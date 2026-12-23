@@ -23,7 +23,11 @@ _NOW = 1_800_000_030
 _END = 1_800_000_000
 
 
-def _trends(monkeypatch, answer):
+def _checkout(hours=1, **who):
+    return services.get_service_trends(uuid.uuid4(), "checkout", hours=hours, **who)
+
+
+def _trends(monkeypatch, answer, call=None):
     """The endpoint against a stub Prometheus; `answer(query)` -> httpx.Response."""
     config = json.dumps(mp.EXAMPLES)
     cluster = SimpleNamespace(
@@ -33,7 +37,7 @@ def _trends(monkeypatch, answer):
 
     def handle(request):
         asked.append(request.url)
-        return answer(request.url.params["query"])
+        return answer(request.url.params.get("query", request.url.path))
 
     async def load(*_args):
         return cluster
@@ -43,7 +47,7 @@ def _trends(monkeypatch, answer):
     monkeypatch.setattr(
         services, "tenant_client", lambda _timeout: httpx.AsyncClient(transport=httpx.MockTransport(handle))
     )
-    body = asyncio.run(services.get_service_trends(uuid.uuid4(), "checkout", user=None, db=None))
+    body = asyncio.run((call or _checkout)(user=None, db=None))
     return body, asked
 
 
@@ -57,6 +61,16 @@ def _matrix(label, **series):
     )
 
 
+def _vector(label, **values):
+    return httpx.Response(
+        200,
+        json={
+            "status": "success",
+            "data": {"result": [{"metric": {label: n}, "value": [_END, v]} for n, v in values.items()]},
+        },
+    )
+
+
 def test_a_minute_without_a_reading_is_a_gap_not_a_zero(monkeypatch):
     cfg = mp.resolve(json.dumps(mp.EXAMPLES), "shop")
     label = cfg["service_label"]
@@ -65,6 +79,8 @@ def test_a_minute_without_a_reading_is_a_gap_not_a_zero(monkeypatch):
         mp.q_service_total(cfg): _matrix(label, checkout=[[_END - 60, "2"], [_END, "4"]]),
         mp.q_service_errors(cfg): _matrix(label, checkout=[[_END, "1"]]),
         mp.q_service_latency(cfg, 0.95): _matrix(label, checkout=[[_END - 60, "NaN"], [_END, "120"]]),
+        mp.q_service_requests(cfg, "1h"): _vector(label, checkout="180.4", cart="9"),
+        mp.q_service_requests(cfg, "1h", errors_only=True): _vector(label, checkout="2.02"),
     }
     body, asked = _trends(monkeypatch, lambda query: answers[query])
 
@@ -74,7 +90,46 @@ def test_a_minute_without_a_reading_is_a_gap_not_a_zero(monkeypatch):
     # Traffic with no error series is a real 0%; no traffic is no reading.
     assert body["error_pct"][-3:] == [None, 0.0, 25.0]
     assert body["p95_ms"][-3:] == [None, None, 120.0]
-    assert {url.path for url in asked} == {"/api/v1/query_range"}
+    assert (body["requests"], body["failed"]) == (180, 2)
+    assert {url.path for url in asked} == {"/api/v1/query_range", "/api/v1/query"}
+
+
+@pytest.mark.parametrize(("hours", "points"), [(6, 181), (24, 289), (72, 865)])
+def test_a_longer_range_never_steps_over_a_reading(monkeypatch, hours, points):
+    empty = httpx.Response(200, json={"status": "success", "data": {"result": []}})
+    body, _ = _trends(monkeypatch, lambda _q: empty, lambda **who: _checkout(hours, **who))
+    assert len(body["rps"]) == points
+    assert body["step_seconds"] <= 300  # every query averages five minutes
+    # Nothing served is not the same as nothing failed.
+    assert body["requests"] is None and body["failed"] is None
+
+
+def test_an_unknown_range_is_refused(monkeypatch):
+    with pytest.raises(HTTPException) as refused:
+        _trends(monkeypatch, lambda _q: None, lambda **who: _checkout(5, **who))
+    assert refused.value.status_code == 400
+
+
+def test_one_unreadable_cluster_signal_leaves_the_others(monkeypatch):
+    cfg = mp.resolve(json.dumps(mp.EXAMPLES), "shop")
+    good = httpx.Response(200, json={"status": "success", "data": {"result": [{"metric": {}, "values": [[_END, "7"]]}]}})
+
+    def answer(query):
+        return httpx.Response(500, text="no") if query == mp.q_cpu(cfg) else good
+
+    body, _ = _trends(monkeypatch, answer, lambda **who: services.get_cluster_trends(uuid.uuid4(), **who))
+    assert (body["errors"][-1], body["latency"][-1], body["cpu"][-1]) == (7.0, 7.0, None)
+
+
+def test_a_rule_names_its_service_only_when_it_is_fixed(monkeypatch):
+    def rule(name, **labels):
+        return {"type": "alerting", "name": name, "state": "inactive", "duration": 60, "query": "up == 0", "labels": labels}
+
+    groups = [{"rules": [rule("Down", service="cart", severity="critical"), rule("Crash", service="{{ $labels.container }}"), rule("Disk")]}]
+    answer = httpx.Response(200, json={"status": "success", "data": {"groups": groups}})
+    rows, _ = _trends(monkeypatch, lambda _p: answer, lambda **who: services.get_alert_rules(uuid.uuid4(), **who))
+    assert [(r["name"], r["service"]) for r in rows] == [("Down", "cart"), ("Crash", None), ("Disk", None)]
+    assert rows[0] | {"severity": "critical", "for_seconds": 60, "state": "inactive"} == rows[0]
 
 
 @pytest.mark.parametrize(

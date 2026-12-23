@@ -350,6 +350,9 @@ async def _decide_gate_for_incident(
 
 
 FIX_APPROVAL_COMMAND_RE = re.compile(r"^approve\s+fix$", re.IGNORECASE)
+FIX_DECLINE_COMMAND_RE = re.compile(
+    r"^(?:cancel|decline|deny|reject)\s+(?:the\s+)?fix$", re.IGNORECASE
+)
 
 # Fixed, exact-match set of common ways an on-call engineer signals approval
 # intent without typing the literal command — "approved", "go ahead", "lgtm",
@@ -371,6 +374,24 @@ def is_fix_approval_command(text: str) -> bool:
     return bool(FIX_APPROVAL_COMMAND_RE.match(_normalize_command_text(text)))
 
 
+# A no that is not the exact phrase. Same rule as above: ask, never guess.
+_DECLINE_INTENT_NEAR_MISSES = {
+    "cancel", "cancel it", "cancel this", "cancel plan", "cancel the plan",
+    "decline", "declined", "deny", "denied", "reject", "rejected", "reject it",
+    "do not approve", "don't approve", "do not run it", "don't run it", "don't do it",
+}
+
+
+def is_fix_decline_command(text: str) -> bool:
+    return bool(FIX_DECLINE_COMMAND_RE.match(_normalize_command_text(text)))
+
+
+def is_decline_intent_near_miss(text: str) -> bool:
+    """True for a reply that means no to the pending fix but is not the command."""
+    text = _normalize_command_text(text).lower().replace("\u2019", "'")
+    return text in _DECLINE_INTENT_NEAR_MISSES
+
+
 def is_approval_intent_near_miss(text: str) -> bool:
     """True for a reply that clearly means to approve the pending fix but
     isn't the exact required command — see _APPROVAL_INTENT_NEAR_MISSES."""
@@ -387,10 +408,9 @@ async def route_fix_approval_command(
 ) -> Optional[Dict[str, Any]]:
     """Approve the pending high-risk remediation — the LangGraph Act-phase
     interrupt gate — from an in-thread "approve fix" reply. This is the Slack
-    equivalent of the dashboard's former "Approve & run" button; there is no
-    "deny fix" because the button it replaces never had one either (denying a
-    high-risk plan just means leaving the incident paused). Returns None
-    (caller falls back to route_thread_reply) if `text` isn't this command.
+    equivalent of the dashboard's former "Approve & run" button; the no is
+    `route_fix_decline_command`. Returns None (caller falls back to
+    route_thread_reply) if `text` isn't this command.
     """
     if not is_fix_approval_command(text):
         return None
@@ -425,27 +445,22 @@ async def route_fix_approval_command(
     return result
 
 
-async def _decide_action_approval_for_incident(
-    incident_id: str,
-    approver_email: Optional[str],
-    on_authorized: Optional[Callable[[], Awaitable[None]]] = None,
-    decided_by: str = "human",
-) -> Dict[str, Any]:
+async def _action_decider(
+    incident_id: str, email: Optional[str], verb: str
+) -> Any:
+    """(incident, cluster, admin) when this Slack user may decide the pending
+    fix, otherwise the reply that says why not. Yes and no share one rule."""
     import uuid as _uuid
 
     from sqlalchemy import select
 
     from backend import crud, database, models
 
-    from .approval_flow import (
-        ApprovalValidationError,
-        decide_action_approval,
-        find_latest_pending_action_approval,
-    )
+    def denied(message: str) -> Dict[str, Any]:
+        return {"mode": "action_decision", "status": "denied", "message": message}
 
-    if not approver_email:
-        return {"mode": "action_decision", "status": "denied", "message": "Couldn't verify your Slack identity — no email on file."}
-
+    if not email:
+        return denied("Couldn't verify your Slack identity — no email on file.")
     async with database.AsyncSessionLocal() as db:
         incident = await db.get(models.Incident, _uuid.UUID(incident_id))
         if incident is None:
@@ -453,24 +468,91 @@ async def _decide_action_approval_for_incident(
         cluster = await crud.get_cluster_by_id(db, incident.cluster_id)
         if cluster is None:
             return {"mode": "ignored"}
-
         user_result = await db.execute(
-            select(models.User).where(models.User.email == approver_email)
+            select(models.User).where(models.User.email == email)
         )
-        approver = user_result.scalar_one_or_none()
+        user = user_result.scalar_one_or_none()
+    if user is None or str(user.org_id) != str(cluster.org_id):
+        return denied(f"{email} isn't a member of this organization — can't {verb} this here.")
+    if user.role != models.UserRole.ADMIN:
+        return denied(f"Only admins can {verb} remediations.")
+    return incident, cluster, user
 
-    if approver is None or str(approver.org_id) != str(cluster.org_id):
-        return {
-            "mode": "action_decision",
-            "status": "denied",
-            "message": f"{approver_email} isn't a member of this organization — can't approve this here.",
-        }
-    if approver.role != models.UserRole.ADMIN:
-        return {
-            "mode": "action_decision",
-            "status": "denied",
-            "message": "Only admins can approve remediations.",
-        }
+
+async def route_fix_decline_command(
+    text: str,
+    thread: ThreadRef,
+    registry: WarRoomRegistry,
+    approver_email: Optional[str],
+    poster: Callable[[Optional[ThreadRef], str], Awaitable[Any]],
+    decided_by: str = "human",
+) -> Optional[Dict[str, Any]]:
+    """Turn the pending fix down from an in-thread "cancel fix" reply.
+
+    Without this the only no was silence: the offer lapsed after its window,
+    and a considered refusal read the same as nobody being there.
+    """
+    if not is_fix_decline_command(text):
+        return None
+    incident_id = registry.incident_for(thread)
+    if not incident_id:
+        return {"mode": "ignored"}
+    result = await _decline_action_for_incident(incident_id, approver_email, decided_by)
+    if result.get("message"):
+        await poster(thread, result["message"])
+    return result
+
+
+async def _decline_action_for_incident(
+    incident_id: str, approver_email: Optional[str], decided_by: str
+) -> Dict[str, Any]:
+    from .approval_flow import ApprovalValidationError, decline_action_approval
+
+    who = await _action_decider(incident_id, approver_email, "decline")
+    if isinstance(who, dict):
+        return who
+    incident, _cluster, user = who
+
+    def answer(status: str, message: str) -> Dict[str, Any]:
+        return {"mode": "action_decision", "status": status, "message": message}
+
+    try:
+        declined = await decline_action_approval(
+            incident_id=incident_id,
+            cluster_id=str(incident.cluster_id),
+            approver_user_id=str(user.id),
+            decided_by=decided_by,
+        )
+    except ApprovalValidationError as exc:
+        return answer(exc.reason, "This incident is already closed, so there is no fix to cancel.")
+    except Exception:
+        logger.exception("cancel fix: not recorded for incident %s", incident_id)
+        return answer("error", "The fix could not be cancelled just now. Please send `cancel fix` again.")
+    if not declined:
+        return answer("not_found", "No fix is waiting for approval on this incident right now.")
+    return answer(
+        "ok",
+        f"🛑 Fix cancelled by {user.email}. Nothing was run and the problem is still open. "
+        "Fix it by hand, then reply `mark resolved` to close the incident.",
+    )
+
+
+async def _decide_action_approval_for_incident(
+    incident_id: str,
+    approver_email: Optional[str],
+    on_authorized: Optional[Callable[[], Awaitable[None]]] = None,
+    decided_by: str = "human",
+) -> Dict[str, Any]:
+    from .approval_flow import (
+        ApprovalValidationError,
+        decide_action_approval,
+        find_latest_pending_action_approval,
+    )
+
+    who = await _action_decider(incident_id, approver_email, "approve")
+    if isinstance(who, dict):
+        return who
+    incident, cluster, approver = who
 
     approval_request_id = await find_latest_pending_action_approval(incident_id=incident_id)
     if approval_request_id is None:

@@ -6,6 +6,7 @@ not one demo's. Services with no samples simply don't appear; missing metrics
 return nulls rather than synthetic data.
 """
 import asyncio
+import logging
 import math
 import os
 import re
@@ -23,6 +24,7 @@ from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.multitenant.slack_oauth import resolve_slack_bot_token
 from sre_agent.tenant_http import tenant_client
 
+logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/clusters",
     tags=["services"],
@@ -373,41 +375,41 @@ async def get_cluster_services(
     return await fetch_service_health(cluster)
 
 
-_TREND_SECONDS = 3600
-_TREND_STEP_SECONDS = 60
+# One day, because demo sessions are too short for Prometheus to hold 30. The
+# agent's severity uses burn rate, which does not depend on this window.
+_BUDGET_DAYS = 1
+_BUDGET_STEP_MINUTES = 5
 
 
-async def _query_range(client: httpx.AsyncClient, base: str, promql: str, label: str, name: str, end: int) -> Dict[int, float]:
-    """One service's points from a range query, by timestamp. Raises on failure."""
-    resp = await client.get(
-        f"{base}/api/v1/query_range",
-        params={"query": promql, "start": end - _TREND_SECONDS, "end": end, "step": _TREND_STEP_SECONDS},
-    )
+async def _query_strict(client: httpx.AsyncClient, base: str, promql: str, label: str) -> Dict[str, float]:
+    """An instant query by label that raises on failure. A failed read of the
+    error count must never pass for "no errors", which would be a full budget."""
+    resp = await client.get(f"{base}/api/v1/query", params={"query": promql})
     try:
         data = resp.json()
     except ValueError:
         raise ValueError(f"Prometheus responded {resp.status_code}") from None
     if data.get("status") != "success":
         raise ValueError(f"Prometheus rejected the query: {data.get('error') or 'no reason given'}")
-    for row in data["data"]["result"]:
-        if row.get("metric", {}).get(label) == name:
-            points = {int(float(ts)): float(value) for ts, value in row["values"]}
-            return {ts: value for ts, value in points.items() if math.isfinite(value)}
-    return {}
+    found = {
+        row["metric"][label]: float(row["value"][1])
+        for row in data["data"]["result"]
+        if row.get("metric", {}).get(label)
+    }
+    return {name: value for name, value in found.items() if math.isfinite(value)}
 
 
-@router.get("/{cluster_id}/services/{service}/trends")
-async def get_service_trends(
+@router.get("/{cluster_id}/budgets")
+async def get_service_budgets(
     cluster_id: uuid.UUID,
-    service: str,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
-    """One service's golden signals over the last hour, a point a minute.
+    """Each service's error budget against the cluster's availability target,
+    the same target the agent measures burn rate against when it sets severity.
 
-    A minute with no reading is null, never zero: "no traffic" and "no errors"
-    are different facts.
-    """
+    ``target_percent`` is null when the cluster set none. ``measured_hours`` is
+    how much of the window Prometheus holds for that service."""
     cluster = await _load_cluster(cluster_id, user, db)
     base = _prom_base(cluster)
     if not base:
@@ -419,38 +421,224 @@ async def get_service_trends(
             status_code=503,
             detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
         )
+    target = mp.slo_target(cfg)
+    if target is None or not 0 < target < 1:
+        return {"target_percent": None, "window_days": _BUDGET_DAYS, "services": []}
 
-    end = int(time.time()) // _TREND_STEP_SECONDS * _TREND_STEP_SECONDS
+    window = f"{_BUDGET_DAYS}d"
+    queries = (
+        mp.q_service_requests(cfg, window),
+        mp.q_service_requests(cfg, window, errors_only=True),
+        mp.q_service_requests(cfg, "1h"),
+        mp.q_service_requests(cfg, "1h", errors_only=True),
+        f"count_over_time(({mp.q_service_total(cfg)})[{window}:{_BUDGET_STEP_MINUTES}m])",
+    )
+    try:
+        async with tenant_client(10.0) as client:
+            total, failed, hour_total, hour_failed, steps = await asyncio.gather(
+                *(_query_strict(client, base, q, cfg["service_label"]) for q in queries)
+            )
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Error budgets could not be read. {_failure_reason(exc)}")
+
+    allowed = 1.0 - target
+
+    def ratio(bad: Dict[str, float], every: Dict[str, float], name: str) -> Optional[float]:
+        # No requests is no reading; requests with no error series is a real 0.
+        return min(1.0, bad.get(name, 0.0) / every[name]) if every.get(name, 0.0) > 0 else None
+
+    rows: List[Dict[str, Any]] = []
+    for name in sorted(total):
+        window_ratio, hour = ratio(failed, total, name), ratio(hour_failed, hour_total, name)
+        rows.append(
+            {
+                "name": name,
+                "failed_percent": None if window_ratio is None else round(window_ratio * 100, 3),
+                "consumed_percent": None if window_ratio is None else round(window_ratio / allowed * 100, 1),
+                "burn_rate_1h": None if hour is None else round(hour / allowed, 2),
+                "measured_hours": round(steps.get(name, 0.0) * _BUDGET_STEP_MINUTES / 60, 1),
+            }
+        )
+    return {"target_percent": round(target * 100, 4), "window_days": _BUDGET_DAYS, "services": rows}
+
+
+# Hours on offer, and the seconds between points. Every query averages five
+# minutes, so a wider step than that would skip over readings.
+_TREND_STEPS = {1: 60, 6: 120, 24: 300, 72: 300}
+
+
+def _trend_window(hours: int) -> range:
+    step = _TREND_STEPS.get(hours)
+    if step is None:
+        raise HTTPException(status_code=400, detail=f"hours must be one of {', '.join(map(str, _TREND_STEPS))}.")
+    end = int(time.time()) // step * step
+    return range(end - hours * 3600, end + 1, step)
+
+
+def _trend_series(points: Dict[int, float], stamps: range, dp: int) -> List[Optional[float]]:
+    return [round(points[ts], dp) if ts in points else None for ts in stamps]
+
+
+def _profile(cluster: models.Cluster) -> Dict[str, str]:
+    try:
+        return mp.resolve(cluster.metrics_config, cluster.namespace)
+    except mp.MetricsProfileNotConfigured as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+        )
+
+
+async def _query_range(
+    client: httpx.AsyncClient, base: str, promql: str, stamps: range, label: str = "", name: str = ""
+) -> Dict[int, float]:
+    """Points from a range query, by timestamp: one service's, or without a
+    label the only series there is. Raises on failure."""
+    resp = await client.get(
+        f"{base}/api/v1/query_range",
+        params={"query": promql, "start": stamps[0], "end": stamps[-1], "step": stamps.step},
+    )
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ValueError(f"Prometheus responded {resp.status_code}") from None
+    if data.get("status") != "success":
+        raise ValueError(f"Prometheus rejected the query: {data.get('error') or 'no reason given'}")
+    for row in data["data"]["result"]:
+        if not label or row.get("metric", {}).get(label) == name:
+            points = {int(float(ts)): float(value) for ts, value in row["values"]}
+            return {ts: value for ts, value in points.items() if math.isfinite(value)}
+    return {}
+
+
+@router.get("/{cluster_id}/services/{service}/trends")
+async def get_service_trends(
+    cluster_id: uuid.UUID,
+    service: str,
+    hours: int = 1,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """One service's golden signals over the last hours, and how many requests
+    it served and failed in them.
+
+    A step with no reading is null, never zero: "no traffic" and "no errors"
+    are different facts.
+    """
+    cluster = await _load_cluster(cluster_id, user, db)
+    base = _prom_base(cluster)
+    if not base:
+        raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
+    cfg = _profile(cluster)
+    stamps, label, window = _trend_window(hours), cfg["service_label"], f"{hours}h"
     queries = (
         mp.q_service_rps(cfg),
         mp.q_service_total(cfg),
         mp.q_service_errors(cfg),
         mp.q_service_latency(cfg, 0.95),
     )
+    counts = (mp.q_service_requests(cfg, window), mp.q_service_requests(cfg, window, errors_only=True))
     try:
-        async with tenant_client(6.0) as client:
-            rps, total, errors, p95 = await asyncio.gather(
-                *(_query_range(client, base, q, cfg["service_label"], service, end) for q in queries)
+        async with tenant_client(10.0) as client:
+            rps, total, errors, p95, requests, failed = await asyncio.gather(
+                *(_query_range(client, base, q, stamps, label, service) for q in queries),
+                *(_query_strict(client, base, q, label) for q in counts),
             )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Couldn't read the last hour: {_failure_reason(exc)}.")
-
-    stamps = range(end - _TREND_SECONDS, end + 1, _TREND_STEP_SECONDS)
-
-    def series(points: Dict[int, float], dp: int) -> List[Optional[float]]:
-        return [round(points[ts], dp) if ts in points else None for ts in stamps]
+        raise HTTPException(status_code=502, detail=f"Couldn't read the service's history: {_failure_reason(exc)}.")
 
     # No error series beside real traffic is a true zero: the counter for that
     # status code simply does not exist yet.
     error_pct = {ts: errors.get(ts, 0.0) / t * 100.0 for ts, t in total.items() if t > 0}
+    served = requests.get(service)
     return {
         "start": stamps[0],
         "end": stamps[-1],
-        "step_seconds": _TREND_STEP_SECONDS,
-        "rps": series(rps, 2),
-        "error_pct": series(error_pct, 2),
-        "p95_ms": series(p95, 0),
+        "step_seconds": stamps.step,
+        "rps": _trend_series(rps, stamps, 2),
+        "error_pct": _trend_series(error_pct, stamps, 2),
+        "p95_ms": _trend_series(p95, stamps, 0),
+        "requests": None if served is None else round(served),
+        "failed": None if served is None else round(failed.get(service, 0.0)),
     }
+
+
+@router.get("/{cluster_id}/metrics/trends")
+async def get_cluster_trends(
+    cluster_id: uuid.UUID,
+    hours: int = 1,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> Dict[str, Any]:
+    """The cluster-wide signals of `/metrics` over the last hours. One signal
+    that cannot be read is empty; it does not take the others with it."""
+    cluster = await _load_cluster(cluster_id, user, db)
+    base = _prom_base(cluster)
+    if not base:
+        raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
+    cfg = _profile(cluster)
+    stamps = _trend_window(hours)
+    queries = (mp.q_error_rate(cfg), mp.q_latency_p95(cfg), mp.q_cpu(cfg))
+    async with tenant_client(10.0) as client:
+        found = await asyncio.gather(
+            *(_query_range(client, base, q, stamps) for q in queries), return_exceptions=True
+        )
+    if all(isinstance(f, BaseException) for f in found):
+        raise HTTPException(status_code=502, detail=f"Couldn't read the cluster's history: {_failure_reason(found[0])}.")
+    errors, latency, cpu = ({} if isinstance(f, BaseException) else f for f in found)
+    return {
+        "start": stamps[0],
+        "end": stamps[-1],
+        "step_seconds": stamps.step,
+        "errors": _trend_series(errors, stamps, 2),
+        "latency": _trend_series(latency, stamps, 0),
+        "cpu": _trend_series(cpu, stamps, 2),
+    }
+
+
+@router.get("/{cluster_id}/alert-rules")
+async def get_alert_rules(
+    cluster_id: uuid.UUID,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+) -> List[Dict[str, Any]]:
+    """The alerting rules this cluster's Prometheus evaluates: what can open an
+    incident, and so which services nothing watches.
+
+    ``service`` is the rule's own label, the one an incident is titled with. It
+    is null when the rule sets none or fills it in from whatever fires, which
+    makes it a rule that may cover any service."""
+    cluster = await _load_cluster(cluster_id, user, db)
+    base = _prom_base(cluster)
+    if not base:
+        raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
+    try:
+        async with tenant_client(6.0) as client:
+            resp = await client.get(f"{base}/api/v1/rules", params={"type": "alert"})
+        data = resp.json() if resp.status_code == 200 else {}
+        if data.get("status") != "success":
+            raise ValueError(f"Prometheus responded {resp.status_code}")
+        rules = [rule for group in data["data"]["groups"] for rule in group.get("rules") or []]
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Couldn't read the alert rules: {_failure_reason(exc)}.")
+
+    rows = []
+    for rule in rules:
+        if rule.get("type", "alerting") != "alerting":
+            continue
+        labels = rule.get("labels") or {}
+        service = labels.get("service") or ""
+        rows.append(
+            {
+                "name": rule.get("name"),
+                "service": service if service and "{{" not in service else None,
+                "severity": labels.get("severity"),
+                "state": rule.get("state"),
+                "for_seconds": rule.get("duration") or 0,
+                "query": rule.get("query"),
+            }
+        )
+    return rows
 
 
 @router.get("/{cluster_id}/connections")
@@ -552,23 +740,16 @@ async def get_cluster_connections(
             return _row("Slack", True, False, f"Unreachable: {_failure_reason(e)}.")
 
     def check_alerts():
-        hb = cluster.last_heartbeat
-        source = getattr(cluster, "heartbeat_source", None)
-        if not hb:
+        seen = cluster.last_alert_at
+        if not seen:
             return _row("Alerts (Alertmanager)", True, None,
                         "No alerts received yet — point Alertmanager at the webhook with this cluster's token.")
-        if hb.tzinfo is None:
-            hb = hb.replace(tzinfo=timezone.utc)
-        secs = max(0, int((datetime.now(timezone.utc) - hb).total_seconds()))
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        secs = max(0, int((datetime.now(timezone.utc) - seen).total_seconds()))
         human = f"{secs}s" if secs < 60 else f"{secs // 60}m" if secs < 3600 else f"{secs // 3600}h"
-        via = f" via {source}" if source else ""
-        ok = source == "alertmanager" or source is None
-        detail = (
-            f"Last Alertmanager signal {human} ago{via}."
-            if source == "alertmanager"
-            else f"Last connectivity signal {human} ago{via} (not Alertmanager)."
-        )
-        return _row("Alerts (Alertmanager)", True, True if ok and source == "alertmanager" else None, detail)
+        return _row("Alerts (Alertmanager)", True, True,
+                    f"Last alert arrived {human} ago. Alertmanager only calls when an alert fires or resolves.")
 
     # Two clients: the cluster's own URLs get the guarded one. Following a
     # redirect from one of those would carry the model key to another host.
@@ -623,6 +804,10 @@ async def get_cluster_metrics(
     return {"errors": r(errors), "latency": r(latency, 0), "cpu": r(cpu), "mem": r(mem)}
 
 
+def _window_seconds(window: Optional[str]) -> int:
+    return int(window[:-1]) * {"m": 60, "h": 3600, "d": 86400, "s": 1}[window[-1]] if window else 0
+
+
 @router.post("/{cluster_id}/query")
 async def cluster_nl_query(
     cluster_id: uuid.UUID,
@@ -651,6 +836,13 @@ async def cluster_nl_query(
         "data": None,
         "unit": None,
         "service": None,
+        "kind": None,
+        "window": None,
+        "quantile": None,
+        "by_service": False,
+        "note": None,
+        # How the measure moved, null when there is one number per service.
+        "history": None,
         "error": None,
     }
     base = _prom_base(cluster)
@@ -675,7 +867,15 @@ async def cluster_nl_query(
         )
         plan = plan_for_profile(question, cfg, services)
         result.update(
-            promql=plan.promql, valid=plan.valid, unit=plan.unit, service=plan.service
+            promql=plan.promql,
+            valid=plan.valid,
+            unit=plan.unit,
+            service=plan.service,
+            kind=plan.kind,
+            window=plan.window,
+            quantile=plan.intent.quantile if plan.intent else None,
+            by_service=plan.by_service,
+            note=plan.note or None,
         )
         if not plan.valid:
             result["error"] = plan.reason
@@ -685,9 +885,24 @@ async def cluster_nl_query(
             data = resp.json()
             if data.get("status") == "success":
                 result["executed"] = True
-                result["data"] = data["data"]["result"]
+                # A ratio over no requests is NaN, which is no reading.
+                result["data"] = [row for row in data["data"]["result"] if math.isfinite(float(row["value"][1]))]
             else:
                 result["error"] = f"Prometheus rejected the query: {data.get('error') or 'no reason given'}"
-        except Exception as e:
-            result["error"] = f"Execution failed: {e}"
+        except Exception as exc:
+            result["error"] = f"Prometheus could not be read. {_failure_reason(exc)}"
+        if result["data"] and plan.history:
+            hours = min(h for h in _TREND_STEPS if h * 3600 >= _window_seconds(plan.window))
+            stamps = _trend_window(hours)
+            try:
+                points = await _query_range(client, base, plan.history, stamps)
+                result["history"] = {
+                    "start": stamps[0],
+                    "step_seconds": stamps.step,
+                    "hours": hours,
+                    "series": _trend_series(points, stamps, 3),
+                }
+            except Exception as exc:
+                # The number asked for was read; only the drawing is missing.
+                logger.warning("metrics question: history not read: %s", _failure_reason(exc))
     return result

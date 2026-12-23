@@ -56,6 +56,11 @@ export interface Incident {
   summary: string | null
   created_at: string
   resolved_at: string | null
+  /** Lists only: what the act step recorded. Null when nothing was recorded. */
+  outcome?: {
+    live_results: { action_type?: string | null; target?: string | null; status?: string | null }[]
+    verification: { status: string | null } | null
+  } | null
 }
 
 export interface TimelineEvent {
@@ -135,11 +140,71 @@ export function budgetView(status: SLOStatus | null): BudgetView {
   return { ...base, remaining, tone, breaching: status.is_breaching === true, note: null }
 }
 
-/** "Burn rate 0.4× over 1h, 0.2× over 6h", or null when neither window was measured. */
+/** How fast the budget is going, against the pace the target allows, or null when neither window was measured. */
 export function burnText(v: BudgetView): string | null {
   if (v.burn1h === null && v.burn6h === null) return null
-  const x = (n: number | null) => (n === null ? "—" : `${n < 10 ? n.toFixed(1) : Math.round(n)}×`)
-  return `Burn rate ${x(v.burn1h)} over 1h, ${x(v.burn6h)} over 6h`
+  const x = (n: number | null) => (n === null ? "no reading" : n === 0 ? "none" : `${n < 10 ? n.toFixed(1) : Math.round(n)} times the allowed pace`)
+  return `Spent in the last hour: ${x(v.burn1h)}. In the last 6 hours: ${x(v.burn6h)}`
+}
+
+/** Each service's budget against the cluster's availability target, the same
+ *  target the agent uses for severity. `target_percent` is null when unset. */
+export interface ServiceBudgets {
+  target_percent: number | null
+  window_days: number
+  services: {
+    name: string
+    failed_percent: number | null
+    consumed_percent: number | null
+    burn_rate_1h: number | null
+    measured_hours: number
+  }[]
+}
+
+const spanOf = (hours: number) => {
+  const n = Math.round(hours >= 48 ? hours / 24 : hours)
+  return `${n} ${hours >= 48 ? "day" : "hour"}${n === 1 ? "" : "s"}`
+}
+
+/** The budget's window as it follows "over". */
+export const windowText = (days: number) => (days === 1 ? "the last 24 hours" : `${days} days`)
+
+/** One service's budget in words. No reading never reads as a full budget, and
+ *  under an hour of readings is no verdict. A demo cluster is off between
+ *  sessions, with no requests to miss, so gaps alone do not void a budget. */
+export function serviceBudgetView(s: ServiceBudgets["services"][number], targetPercent: number, windowDays: number) {
+  if (s.consumed_percent === null || s.failed_percent === null) {
+    return { remaining: null, tone: "unknown" as const, left: "No reading", why: "No requests were measured" }
+  }
+  const remaining = Math.max(0, Math.round(100 - s.consumed_percent))
+  const tone = remaining < 15 ? ("crit" as const) : remaining < 40 ? ("warn" as const) : ("ok" as const)
+  const allowed = Number((100 - targetPercent).toFixed(3))
+  const now =
+    s.burn_rate_1h === null
+      ? "No requests in the last hour"
+      : s.burn_rate_1h === 0
+        ? "None failed in the last hour"
+        : `${Number((s.burn_rate_1h * allowed).toFixed(2))}% failed in the last hour`
+  const held = s.measured_hours / (windowDays * 24)
+  const over = held < 0.98 ? ` in the ${spanOf(s.measured_hours)} on record` : ""
+  const why = `${Number(s.failed_percent.toFixed(2))}% of requests failed${over}, ${allowed}% allowed. ${now}`
+  if (s.measured_hours < 1) return { remaining: null, tone: "unknown" as const, left: "Too little history", why }
+  return {
+    remaining,
+    tone,
+    left: s.consumed_percent >= 100 ? "All spent" : `${remaining}% left`,
+    why,
+  }
+}
+
+/** How much history the budgets rest on, or null when the whole window is held. */
+export function budgetHistory(b: ServiceBudgets): string | null {
+  const hours = Math.max(0, ...b.services.map((s) => s.measured_hours))
+  if (hours >= b.window_days * 24 * 0.98) return null
+  const span = b.window_days === 1 ? "the last 24 hours" : `the last ${b.window_days} days`
+  return hours < 1
+    ? `Prometheus has under an hour of readings for ${span}, so it is too early to say how much budget is left.`
+    : `Prometheus has ${spanOf(hours)} of readings for ${span}, and the budgets cover only those.`
 }
 
 export interface MetricsSnapshot {
@@ -181,6 +246,13 @@ export interface NLQueryResult {
   unit?: string | null
   /** The service the answer is scoped to; null means the whole cluster. */
   service?: string | null
+  kind?: "error_rate" | "error_count" | "latency" | "request_count" | "traffic" | "cpu" | "memory" | null
+  /** The period the number covers, such as "30m" or "24h"; null for a saved query. */
+  window?: string | null
+  quantile?: number | null
+  by_service?: boolean
+  note?: string | null
+  history?: { start: number; step_seconds: number; hours: number; series: (number | null)[] } | null
   error: string | null
 }
 
@@ -210,7 +282,7 @@ export interface ServiceHealth {
   p99_ms: number | null
 }
 
-/** One service's last hour, a point a minute. A minute with no reading is null. */
+/** One service's recent history. A step with no reading is null. */
 export interface ServiceTrends {
   start: number
   end: number
@@ -218,7 +290,22 @@ export interface ServiceTrends {
   rps: (number | null)[]
   error_pct: (number | null)[]
   p95_ms: (number | null)[]
+  /** Requests served and failed over the whole window; null when none were. */
+  requests?: number | null
+  failed?: number | null
 }
+
+/** The cluster-wide signals over time. */
+export interface ClusterTrends {
+  start: number
+  step_seconds: number
+  errors: (number | null)[]
+  latency: (number | null)[]
+  cpu: (number | null)[]
+}
+
+/** Failure and p95 levels at which the API calls a service degraded or critical. */
+export const LEVELS = { errors: { warn: 1, crit: 5 }, latency: { warn: 500, crit: 1000 } }
 
 export interface Runbook {
   id: string
@@ -268,20 +355,25 @@ export function statusBadge(s: IncidentStatusT, summary?: string | null): { labe
 
 export function clusterStatusTone(s: Cluster["status"]): string {
   if (s === "online") return "var(--ok)"
-  // Not red: a cluster whose alerts are all quiet also goes "offline", because
-  // the status is only the age of the last signal.
+  // Not red: it means Sentinel cannot hear the cluster, not that it is down.
   return "var(--warn)"
 }
 
-/** What the cluster's status square means, in words. The status is the age
- *  of the last signal the platform received from the cluster, which in API
- *  mode is an Alertmanager webhook delivery, so a quiet cluster with no alert
- *  firing drifts to "offline" while every service is healthy. */
+/** What the cluster's status square means, in words. The API asks the cluster's
+ *  Prometheus every 15 seconds; an alert arriving counts as a signal too. */
 export function clusterSignal(c: Cluster): string {
   if (c.status === "maintenance") return "In maintenance, break glass is on"
-  if (!c.last_heartbeat) return "No signal yet. Alertmanager has never called."
-  const via = c.heartbeat_source ? ` from ${c.heartbeat_source}` : ""
-  return `${cap(c.status)}, last signal${via} ${timeAgo(c.last_heartbeat)}`
+  if (!c.last_heartbeat) {
+    return c.prometheus_url ? "Offline, Prometheus has not answered" : "No signal yet. Add Prometheus in Settings."
+  }
+  const ago = timeAgo(c.last_heartbeat)
+  const what =
+    c.heartbeat_source === "prometheus"
+      ? `Prometheus ${c.status === "online" ? "answered" : "last answered"} ${ago}`
+      : c.heartbeat_source === "alertmanager"
+        ? `last alert ${ago}`
+        : `last signal ${ago}`
+  return `${cap(c.status)}, ${what}`
 }
 
 export function cap(s: string): string {
@@ -406,17 +498,18 @@ export function errCls(pct: number | null): string {
   return t === "crit" ? "bad" : t === "warn" ? "warnc" : ""
 }
 
-/** Build a simple SVG polyline points string from a numeric series. */
 /**
  * A trend as polylines from a zero baseline: one per unbroken run of readings,
  * so a gap in the data is a gap in the line. A lone reading becomes a dash.
+ * `top` is the value at full height; left out, the peak fills the plot.
  */
-export function trendLines(series: (number | null)[], w: number, h: number): { lines: string[]; peak: number | null } {
+export function trendLines(series: (number | null)[], w: number, h: number, top?: number): { lines: string[]; peak: number | null } {
   const readings = series.filter((v): v is number => v !== null)
   if (readings.length === 0) return { lines: [], peak: null }
   const peak = Math.max(...readings)
+  const full = top ?? peak
   const step = w / Math.max(1, series.length - 1)
-  const y = (v: number) => (h - 1 - (peak > 0 ? v / peak : 0) * (h - 2)).toFixed(1)
+  const y = (v: number) => (h - 1 - (full > 0 ? v / full : 0) * (h - 2)).toFixed(1)
   const lines: string[] = []
   let run: string[] = []
   const flush = () => {
@@ -430,17 +523,6 @@ export function trendLines(series: (number | null)[], w: number, h: number): { l
   })
   flush()
   return { lines, peak }
-}
-
-export function sparkPoints(series: number[], w = 96, h = 22): string {
-  if (!series.length) return `0,${h / 2} ${w},${h / 2}`
-  const min = Math.min(...series)
-  const max = Math.max(...series)
-  const span = max - min || 1
-  const step = w / Math.max(1, series.length - 1)
-  return series
-    .map((v, i) => `${(i * step).toFixed(1)},${(h - ((v - min) / span) * (h - 4) - 2).toFixed(1)}`)
-    .join(" ")
 }
 
 /** What an agent run was for, read from the alert that started it. */

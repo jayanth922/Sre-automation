@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { type AuditEvent, apiErrorDetail, fmtDateTimeUTC, timeAgo } from "@/lib/console"
 import { auditSentence, byDay, outcomeTone, readDetails } from "@/lib/audit"
 
@@ -53,6 +53,7 @@ export default function AuditPage() {
   }, [received, load])
 
   const freshness = useFreshness(updatedAt)
+  const paged = usePaged(events)
 
   return (
     <ConsolePage title="Audit trail" live={connected} updated={freshness}>
@@ -68,7 +69,7 @@ export default function AuditPage() {
             Every action taken on this cluster, who took it and what allowed it.{" "}
             {events.length < limit ? `${events.length} in total.` : `Showing the latest ${events.length}.`}
           </p>
-          {byDay(events).map((g) => (
+          {byDay(paged.rows).map((g) => (
             <section key={g.day}>
               <SectionTitle title={g.day} />
               <ul className="sx-list">
@@ -102,9 +103,10 @@ export default function AuditPage() {
               </ul>
             </section>
           ))}
-          {events.length >= limit && limit < MAX_ROWS && (
+          <Pager {...paged} what="entries" />
+          {paged.page === paged.pages && events.length >= limit && limit < MAX_ROWS && (
             <button className="sx-btn" style={{ marginTop: 12 }} onClick={() => setLimit((n) => Math.min(MAX_ROWS, n + PAGE))}>
-              Show {Math.min(PAGE, MAX_ROWS - limit)} older
+              Load {Math.min(PAGE, MAX_ROWS - limit)} older
             </button>
           )}
         </>

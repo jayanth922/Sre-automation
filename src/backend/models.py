@@ -168,6 +168,12 @@ class Cluster(Base):
     last_heartbeat: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     heartbeat_source: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     heartbeat_reason: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # Alertmanager only calls while an alert fires, so its last call says
+    # nothing about whether the cluster is up. Kept apart from last_heartbeat.
+    last_alert_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # The latest reliability advice, kept because writing it costs a model call.
+    advice: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    advice_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Customer infrastructure connectivity

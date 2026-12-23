@@ -1,8 +1,8 @@
 import Link from "next/link"
 import { type Incident, fmtDateTimeUTC, fmtSpan, incidentName, incidentService, sev, statusBadge, timeAgo } from "@/lib/console"
-import { opening, plainText } from "@/lib/markdown"
+import { oneLine } from "@/lib/plain"
 
-/** One incident in a list: what it was, what the agent found, how it stands. */
+/** One incident in a list: what it was and what came of it, in one plain line. */
 export function IncidentRow({ inc, clusterId, showService = true }: { inc: Incident; clusterId: string; showService?: boolean }) {
   const sv = sev(inc.severity)
   const sb = statusBadge(inc.status, inc.summary)
@@ -11,11 +11,7 @@ export function IncidentRow({ inc, clusterId, showService = true }: { inc: Incid
   return (
     <Link href={`/clusters/${clusterId}/incidents/${inc.id}`} className="sx-inc">
       <div className="t">{incidentName(inc.title)}</div>
-      {inc.summary ? (
-        <div className="m">{opening(plainText(inc.summary), 260)}</div>
-      ) : (
-        <div className="m">{inc.status === "investigating" ? "The agent is working on it." : "The agent left no report."}</div>
-      )}
+      <div className="m">{oneLine(inc)}</div>
       <div className="f">
         <span className={`sv ${sv.cls}`}>{sv.label}</span>
         {service && <span>{service}</span>}

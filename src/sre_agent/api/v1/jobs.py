@@ -8,6 +8,7 @@ from typing import Optional
 from backend import schemas, crud, models, database
 from sre_agent.api.v1.auth_deps import get_current_user_and_org
 from sre_agent.run_manifest import compare_run_manifests
+from sre_agent.run_outcome import outcomes_for_jobs
 
 # Dependency: Get cluster by token (for Agent polling)
 async def get_cluster_by_token(
@@ -54,7 +55,18 @@ async def list_jobs(
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")
     
-    return await crud.get_jobs_for_cluster(db, cluster_id)
+    jobs = await crud.get_jobs_for_cluster(db, cluster_id)
+    outcomes = await outcomes_for_jobs(db, cluster_id, jobs)
+    return [
+        schemas.JobResponse.model_validate(job).model_copy(
+            update={
+                "outcome": schemas.RunOutcome(**outcomes[job.id])
+                if job.id in outcomes
+                else None
+            }
+        )
+        for job in jobs
+    ]
 
 
 @router.get(

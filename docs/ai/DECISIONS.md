@@ -3186,3 +3186,103 @@ user who has forgotten it has no way back in through the product.
   stay apart for colour-blind readers; the plum used for text is not, so do not
   use it as a fill. Fixes approved by the test harness are never drawn as a
   person's decision. Markdown is parsed to data, never to an HTML string.
+
+## A cluster is online because its Prometheus answers (2026-12-22)
+
+**Decision.** The API asks every cluster's saved Prometheus `vector(1)` each 15
+seconds (`CLUSTER_PROBE_INTERVAL_SECONDS`) and records an answer as the
+heartbeat. The last alert has its own column, `clusters.last_alert_at`
+(migration `f3a4b5c6d7e8`). The sidebar rereads the status every 10 seconds.
+
+**Reason.** Alertmanager only calls while an alert fires, so a healthy, quiet
+cluster read as "Offline" for days.
+
+**Consequences.** A failed check writes nothing; the stored time ages through
+degraded (2 min), stale (5) and offline (15). The settings form keeps the cluster
+as first loaded, so a status update never discards unsaved edits.
+
+**Rejected.** An always-firing Watchdog alert: every customer would have to route
+one, and it proves only that Alertmanager can call out.
+
+## The Overview's error budgets use the agent's own target (2026-12-22)
+
+**Decision.** `GET /clusters/{id}/budgets` measures every service against the
+cluster's `slo_target` over 30 days, as failed requests over all requests. SLOs
+a person adds are listed after them.
+
+**Reason.** Budgets appeared only after someone wrote an SLO by hand, while the
+agent was already setting severity from `slo_target` with nothing on screen.
+
+**Consequences.** Overspend is reported uncapped. A failed query is an error,
+never a full budget. The page says how much history Prometheus holds.
+
+**Rejected.** Creating SLO rows automatically: they would be commitments nobody
+made, and would drift from the target in settings.
+
+## Metrics, logs and GitHub look at the same time (2026-12-22)
+
+**Decision.** After the Kubernetes pre-check the supervisor starts the metrics,
+logs and GitHub specialists together (graph node `evidence_team`), then runbooks
+with all their findings. Second looks run together too. A person's request for
+runbooks first is respected. Each lane gets its own copy of the state and only
+what it changed is merged back.
+
+**Reason.** They read independent sources; queueing them only added waiting.
+
+**Consequences.** These three no longer see each other's findings, only the
+cluster facts; the supervisor weighs them. A crash mid-team reruns every lane in
+it, because the checkpoint is per node. Three simultaneous worst-case spend
+reservations can reach a cap slightly earlier.
+
+**Rejected.** Starting Kubernetes and runbooks in the same group: the plan is
+made from the cluster facts, and a runbook is matched against findings.
+
+## A specialist speaks only for its own tools (2026-12-22)
+
+**Decision.** Specialists report to the supervisor, never name, address or
+recommend another specialist, and say "I do not have the capability" when their
+tools cannot answer. Earlier evidence reaches them labelled by source, not by
+who found it. The supervisor alone assigns work and finds alternatives.
+
+**Reason.** The shared prompt told them to suggest which other agent to ask, so
+reports argued about routing instead of evidence.
+
+## Tool output is stripped of noise before it is cut to size (2026-12-22)
+
+**Decision.** `tool_output.strip_tool_output` runs on every tool result as it is
+fitted into a model turn: repeated log lines become one row with a count and
+time range, successful GET/HEAD requests become tallies per client, labels
+shared by every row are stated once, equal metric readings collapse, and object
+bookkeeping goes. Scope and truncation notes, measurements, null limits and
+unrecognised text are kept as they are.
+
+**Reason.** The size cap cut by length, so routine lines could push out the one
+that mattered. On recorded results it removes 31% overall and 72% of error logs.
+
+**Consequences.** The evidence artifact still holds the original. The fit report
+counts what was stripped. A new tool shape passes through until it is added.
+
+**Rejected.** Summarising with a model: it costs a call and can invent.
+
+## Error budgets cover the last 24 hours (2026-12-22)
+
+**Decision.** The dashboard's service budgets use a 1-day window, and a new own
+SLO defaults to one. A budget says how many hours it
+rests on and needs at least one. Severity is unchanged.
+
+**Reason.** Sentinel is demoed in short sessions, so Prometheus never holds 30
+days. The shop is off between sessions, so those hours have no requests to miss.
+
+**Consequences.** An outage leaves the budget after a day, and about 14 minutes
+of total failure spends it at a 99% target.
+
+**Rejected.** A persistent Prometheus volume with 30-day retention.
+
+## Advice is kept, and rests on what the record says (2026-12-22)
+
+**Decision.** The latest advice is stored on the cluster (`advice`,
+`advice_at`). The model gets each frequent alert's fixes, how often recovery was
+confirmed, and the newest report, as untrusted evidence.
+
+**Reason.** Advice cost a model call, was lost on reload, and saw only names and
+counts.

@@ -6,58 +6,61 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { IncidentRow } from "@/components/console/IncidentRow"
-import { type ServiceHealth, type ServiceTrends, type Incident, apiErrorDetail, incidentService, round, trendLines } from "@/lib/console"
+import { BudgetRow } from "@/components/console/Budgets"
+import { Chart } from "@/components/console/Chart"
+import { type AlertRule, openSpans, watching } from "@/lib/chart"
+import {
+  type Incident,
+  type ServiceBudgets,
+  type ServiceHealth,
+  type ServiceTrends,
+  LEVELS,
+  apiErrorDetail,
+  budgetHistory,
+  incidentName,
+  incidentService,
+  round,
+  serviceBudgetView,
+  windowText,
+} from "@/lib/console"
 
-interface TrendProps {
-  label: string
-  unit: string
-  dp: number
-  series: (number | null)[]
-  start: number
-  step: number
+const RANGES: [number, string, string][] = [
+  [1, "1 hour", "the last hour"],
+  [6, "6 hours", "the last 6 hours"],
+  [24, "24 hours", "the last 24 hours"],
+  [72, "3 days", "the last 3 days"],
+]
+
+const STATE: Record<string, [string, string]> = {
+  inactive: ["Quiet", ""],
+  pending: ["Condition met, waiting", "warn"],
+  firing: ["Firing", "crit"],
 }
 
-/** One measure's last hour. Pointing at the plot reads out that minute. */
-function Trend({ label, unit, dp, series, start, step }: TrendProps) {
-  const [at, setAt] = useState<number | null>(null)
-  const { lines, peak } = trendLines(series, 300, 64)
-  const latest = series.findLast((v) => v !== null) ?? null
-  const summary = peak === null ? "No readings" : `${round(latest, dp)}${unit} now, ${round(peak, dp)}${unit} at its peak`
-  const pointed = at === null ? null : series[at]
-  const readout =
-    at === null
-      ? summary
-      : `${new Date((start + at * step) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}: ${
-          pointed === null ? "no reading" : `${round(pointed, dp)}${unit}`
-        }`
-  const x = at === null ? 0 : (at / Math.max(1, series.length - 1)) * 300
+const held = (s: number) => {
+  const [n, unit] = s >= 60 && s % 60 === 0 ? [s / 60, "minute"] : [s, "second"]
+  return `${n} ${unit}${n === 1 ? "" : "s"}`
+}
+
+function Rules({ rules }: { rules: AlertRule[] }) {
   return (
-    <div style={{ padding: "14px 0" }}>
-      <div className="sx-kv" style={{ padding: 0, border: "none" }}>
-        <span className="k">{label}</span>
-        <span className="v">{readout}</span>
-      </div>
-      <svg
-        role="img"
-        aria-label={`${label}, last hour: ${summary}`}
-        viewBox="0 0 300 64"
-        preserveAspectRatio="none"
-        style={{ display: "block", width: "100%", height: 64, marginTop: 6, borderBottom: "1px solid var(--rule)" }}
-        onPointerMove={(e) => {
-          const box = e.currentTarget.getBoundingClientRect()
-          const i = Math.round(((e.clientX - box.left) / box.width) * (series.length - 1))
-          setAt(Math.min(series.length - 1, Math.max(0, i)))
-        }}
-        onPointerLeave={() => setAt(null)}
-      >
-        <rect width="300" height="64" fill="transparent" />
-        {at !== null && <line x1={x} x2={x} y1="0" y2="64" stroke="var(--rule2)" vectorEffect="non-scaling-stroke" />}
-        {lines.map((points, i) => (
-          <polyline key={i} fill="none" stroke="var(--ink2)" strokeWidth="2" vectorEffect="non-scaling-stroke" points={points} />
-        ))}
-      </svg>
+    <div className="sx-rules">
+      {rules.map((r) => {
+        const [state, tone] = STATE[r.state ?? ""] ?? ["State unknown", ""]
+        return (
+          <div key={`${r.name} ${r.query}`} className="rule">
+            <div className="top">
+              <b>{incidentName(r.name)}</b>
+              {r.severity && <span className="sev">{r.severity}</span>}
+              <span className={`st ${tone}`}>{state}</span>
+            </div>
+            <div className="why">{r.for_seconds > 0 ? `Fires once this has been true for ${held(r.for_seconds)}:` : "Fires as soon as this is true:"}</div>
+            <code>{r.query}</code>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -67,20 +70,25 @@ export default function ServiceDetailPage() {
   const name = decodeURIComponent(svc)
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [service, setService] = useState<ServiceHealth | null>(null)
-  const [incidents, setIncidents] = useState<Incident[]>([])
+  // null until the first successful load, so an unread list never says "none".
+  const [incidents, setIncidents] = useState<Incident[] | null>(null)
   const [incErr, setIncErr] = useState<string | null>(null)
-  const [trends, setTrends] = useState<ServiceTrends | null>(null)
-  const [trendsErr, setTrendsErr] = useState<string | null>(null)
+  const [hours, setHours] = useState(1)
+  // The range each answer is for, so an old range is never labelled as the new one.
+  const [history, setHistory] = useState<{ hours: number; trends: ServiceTrends | null; err: string | null } | null>(null)
+  const [at, setAt] = useState<number | null>(null)
+  const [rules, setRules] = useState<AlertRule[] | null>(null)
+  const [rulesErr, setRulesErr] = useState<string | null>(null)
+  const [budgets, setBudgets] = useState<ServiceBudgets | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [updatedAt, setUpdatedAt] = useState(0)
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
-    const [s, inc, tr] = await Promise.allSettled([
+    const [s, inc] = await Promise.allSettled([
       api.get<ServiceHealth[]>(`/clusters/${id}/services`),
       api.get<Incident[]>(`/clusters/${id}/incidents`),
-      api.get<ServiceTrends>(`/clusters/${id}/services/${encodeURIComponent(name)}/trends`),
     ])
     if (s.status === "fulfilled") {
       setService(s.value.data.find((x) => x.name === name) ?? null)
@@ -93,13 +101,6 @@ export default function ServiceDetailPage() {
       setIncErr(null)
     } else {
       setIncErr(apiErrorDetail(inc.reason, "The API may be unreachable."))
-    }
-    if (tr.status === "fulfilled") {
-      setTrends(tr.value.data)
-      setTrendsErr(null)
-    } else {
-      setTrends(null)
-      setTrendsErr(apiErrorDetail(tr.reason, "The API may be unreachable."))
     }
     setUpdatedAt(Date.now())
     setLoading(false)
@@ -114,6 +115,50 @@ export default function ServiceDetailPage() {
     }
   }, [load])
 
+  // A point a minute at most, so the history is read on its own slower beat.
+  useEffect(() => {
+    let live = true
+    const read = () =>
+      api.get<ServiceTrends>(`/clusters/${id}/services/${encodeURIComponent(name)}/trends`, { params: { hours } }).then(
+        ({ data }) => live && setHistory({ hours, trends: data, err: null }),
+        (e) => live && setHistory({ hours, trends: null, err: apiErrorDetail(e, "The API may be unreachable.") }),
+      )
+    void read()
+    const t = setInterval(read, 60000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [id, name, hours])
+
+  useEffect(() => {
+    let live = true
+    const read = () => {
+      api.get<AlertRule[]>(`/clusters/${id}/alert-rules`).then(
+        ({ data }) => {
+          if (!live) return
+          setRules(data)
+          setRulesErr(null)
+        },
+        (e) => {
+          if (!live) return
+          setRules(null)
+          setRulesErr(apiErrorDetail(e, "The API may be unreachable."))
+        },
+      )
+      api.get<ServiceBudgets>(`/clusters/${id}/budgets`).then(
+        ({ data }) => live && setBudgets(data),
+        () => live && setBudgets(null),
+      )
+    }
+    read()
+    const t = setInterval(read, 60000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [id, name])
+
   useEffect(() => {
     if (received !== lastSeen.current) {
       lastSeen.current = received
@@ -124,20 +169,27 @@ export default function ServiceDetailPage() {
 
   const freshness = useFreshness(updatedAt)
 
-  const related = incidents.filter((i) => incidentService(i.title) === name.toLowerCase())
-
+  const related = (incidents ?? [])
+    .filter((i) => incidentService(i.title) === name.toLowerCase())
+    .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
+  const paged = usePaged(related, name)
   const open = related.filter((i) => i.status !== "resolved").length
+  const current = history?.hours === hours ? history : null
+  const trends = current?.trends ?? null
+  const period = RANGES.find(([h]) => h === hours)?.[2] ?? ""
+  const spans = trends ? openSpans(related, trends.start, trends.end) : []
+  const marked = related.filter((i) => spans.some((s) => s.id === i.id))
+  const cover = rules && watching(rules, name)
+  const budget = budgets?.target_percent != null ? budgets.services.find((b) => b.name === name) : undefined
+  const left = budget && serviceBudgetView(budget, budgets?.target_percent ?? 100, budgets?.window_days ?? 1)
+  const tone = (v: number | null, l: { warn: number; crit: number }) =>
+    v === null ? undefined : v >= l.crit ? ("alert" as const) : v >= l.warn ? ("warn" as const) : undefined
+  const time = (i: number) =>
+    trends
+      ? new Date((trends.start + i * trends.step_seconds) * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+      : ""
+  const cell = (v: number | null, dp: number, unit = "") => (v === null ? "No reading" : `${round(v, dp)}${unit}`)
   const status = service && { ok: "Healthy", warn: "Degraded", crit: "Critical" }[service.status]
-  const fact = (k: string, v: number | null, unit: string, dp: number, tone?: string) => (
-    <div className={`sx-sig${tone ? ` ${tone}` : ""}`}>
-      <div className="k">{k}</div>
-      <div className="v">
-        {v === null ? "—" : round(v, dp)}
-        {v !== null && unit && <span className="u">{unit}</span>}
-      </div>
-      {v === null && <div className="d">No reading</div>}
-    </div>
-  )
 
   return (
     <ConsolePage
@@ -160,39 +212,127 @@ export default function ServiceDetailPage() {
                 <span className={`sx-badge ${service.status}`}>{status}</span>
                 {service.workload && service.workload !== name && <span className="sx-help" style={{ margin: 0 }}>Runs as {service.workload}</span>}
               </div>
-              <div className="sx-signals">
-                {fact("Requests per second", service.rps, "", 1)}
-                {fact("Requests that failed", service.error_pct, "%", 2, (service.error_pct ?? 0) >= 5 ? "alert" : (service.error_pct ?? 0) >= 1 ? "warn" : undefined)}
-                {fact("p95 response time", service.p95_ms, "ms", 0, (service.p95_ms ?? 0) >= 1000 ? "alert" : undefined)}
-                {fact("p99 response time", service.p99_ms, "ms", 0)}
-              </div>
+              <p className="sx-verdict">
+                {trends?.requests != null && trends.failed != null
+                  ? trends.failed === 0
+                    ? `None of ${trends.requests.toLocaleString()} requests failed in ${period}.`
+                    : `${trends.failed.toLocaleString()} of ${trends.requests.toLocaleString()} requests failed in ${period}.`
+                  : service.error_pct !== null && `${round(service.error_pct, 2)}% of requests failed in the last 5 minutes.`}
+                {service.p99_ms !== null && ` 99 in 100 were answered within ${round(service.p99_ms, 0)} ms over the last 5 minutes.`}
+              </p>
             </>
           )}
 
-          <SectionTitle title="Last hour" meta="one reading a minute from Prometheus; a gap means no reading" />
-          {trendsErr ? (
-            <ErrorNote>The last hour could not be read. {trendsErr}</ErrorNote>
+          <SectionTitle title="How it has been running" meta="from Prometheus; each point averages 5 minutes, and a gap means no reading" />
+          <div className="sx-tabs" role="group" aria-label="Time range" style={{ margin: "12px 0 6px" }}>
+            {RANGES.map(([h, label]) => (
+              <button
+                key={h}
+                className={h === hours ? "on" : ""}
+                aria-pressed={h === hours}
+                onClick={() => {
+                  setAt(null)
+                  setHours(h)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {!current ? (
+            <Spinner />
+          ) : current.err || !trends ? (
+            <ErrorNote>The history could not be read. {current.err}</ErrorNote>
           ) : (
-            trends && (
-              <div className="sx-trends">
-                <Trend label="Requests per second" unit="" dp={1} series={trends.rps} start={trends.start} step={trends.step_seconds} />
-                <Trend label="Requests that failed" unit="%" dp={2} series={trends.error_pct} start={trends.start} step={trends.step_seconds} />
-                <Trend label="p95 response time" unit="ms" dp={0} series={trends.p95_ms} start={trends.start} step={trends.step_seconds} />
+            <>
+              <div className="sx-stack">
+                <Chart label="Requests that failed" unit="%" dp={2} series={trends.error_pct} start={trends.start} step={trends.step_seconds}
+                  floor={LEVELS.errors.warn} limit={{ at: LEVELS.errors.warn, label: "Degraded from 1%" }} spans={spans} at={at} onAt={setAt}
+                  now={{ value: service?.error_pct ?? null, tone: tone(service?.error_pct ?? null, LEVELS.errors) }} />
+                <Chart label="p95 response time" unit=" ms" dp={0} series={trends.p95_ms} start={trends.start} step={trends.step_seconds}
+                  floor={LEVELS.latency.warn} limit={{ at: LEVELS.latency.warn, label: "Degraded from 500 ms" }} spans={spans} at={at} onAt={setAt}
+                  now={{ value: service?.p95_ms ?? null, tone: tone(service?.p95_ms ?? null, LEVELS.latency) }} />
+                <Chart label="Requests per second" dp={1} series={trends.rps} start={trends.start} step={trends.step_seconds}
+                  spans={spans} at={at} onAt={setAt} now={{ value: service?.rps ?? null }} />
               </div>
+              {marked.length > 0 && (
+                <p className="sx-marked">
+                  <i aria-hidden />
+                  <span>
+                    Shaded while an incident was open:{" "}
+                    {marked.slice(0, 4).map((i, n) => (
+                      <span key={i.id}>{n > 0 && ", "}<Link href={`/clusters/${id}/incidents/${i.id}`}>{incidentName(i.title)}</Link></span>
+                    ))}
+                    {marked.length > 4 && ` and ${marked.length - 4} more`}
+                  </span>
+                </p>
+              )}
+              <details className="sx-raw" style={{ marginTop: 12 }}>
+                <summary>Show the readings as a table</summary>
+                <div className="sx-readings">
+                  <table className="sx-tbl">
+                    <thead><tr><th className="l">Time</th><th>Failed</th><th>p95</th><th>Requests per second</th></tr></thead>
+                    <tbody>
+                      {trends.rps.map((_, k) => trends.rps.length - 1 - k).map((i) => (
+                        <tr key={i}>
+                          <td className="l">{time(i)}</td>
+                          <td>{cell(trends.error_pct[i], 2, "%")}</td>
+                          <td>{cell(trends.p95_ms[i], 0, " ms")}</td>
+                          <td>{cell(trends.rps[i], 1)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            </>
+          )}
+
+          {left && budgets && (
+            <>
+              <SectionTitle title="Error budget" meta={`${budgets.target_percent}% of requests should succeed over ${windowText(budgets.window_days)}`} />
+              <div className="sx-bud wide">
+                <BudgetRow name="Left to spend" remaining={left.remaining} tone={left.tone} left={left.left} why={left.why} />
+              </div>
+              {budgetHistory(budgets) && <p className="sx-help">{budgetHistory(budgets)}</p>}
+            </>
+          )}
+
+          <SectionTitle title="Alerts that watch it" meta="an incident opens when one of these fires" />
+          {rulesErr ? (
+            <ErrorNote>The alert rules could not be read. {rulesErr}</ErrorNote>
+          ) : (
+            cover && (
+              <>
+                {cover.own.length > 0 ? (
+                  <Rules rules={cover.own} />
+                ) : (
+                  <Empty>
+                    No alert names {name}, so requests failing here do not open an incident.
+                    {cover.general.length > 0 && " Only the general alerts below could open one."}
+                  </Empty>
+                )}
+                {cover.general.length > 0 && (
+                  <details className="sx-raw" style={{ marginTop: 12 }} open={cover.own.length === 0}>
+                    <summary>{cover.general.length} general alert{cover.general.length === 1 ? "" : "s"}, not tied to one service</summary>
+                    <Rules rules={cover.general} />
+                  </details>
+                )}
+              </>
             )
           )}
 
-          <SectionTitle title="Incidents on this service" meta={incErr ? undefined : `${related.length} so far, ${open} open`} />
+          <SectionTitle title="Incidents on this service" meta={incErr || !incidents ? undefined : `${related.length} so far, ${open} open`} />
           {incErr && <ErrorNote>Incidents could not be loaded. {incErr}</ErrorNote>}
           {related.length === 0 ? (
-            !incErr && <Empty>No alert on this service has opened an incident.</Empty>
+            !incErr && incidents && <Empty>No alert on this service has opened an incident.</Empty>
           ) : (
-            <div className="sx-list">
-              {related
-                .slice()
-                .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
-                .map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} showService={false} />)}
-            </div>
+            <>
+              <div className="sx-list">
+                {paged.rows.map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} showService={false} />)}
+              </div>
+              <Pager {...paged} what="incidents" />
+            </>
           )}
         </>
       )}

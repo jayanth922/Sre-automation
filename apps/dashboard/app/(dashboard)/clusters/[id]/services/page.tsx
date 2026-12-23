@@ -8,6 +8,7 @@ import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
 import { ServiceTable } from "@/components/console/ServiceTable"
+import type { AlertRule } from "@/lib/chart"
 import { type Incident, type ServiceHealth, type ServiceTrends, apiErrorDetail } from "@/lib/console"
 
 export default function ServicesPage() {
@@ -23,6 +24,8 @@ export default function ServicesPage() {
   const [trends, setTrends] = useState<Record<string, (number | null)[] | null>>({})
   // undefined while loading, null when the request failed.
   const [incidents, setIncidents] = useState<Incident[] | null | undefined>(undefined)
+  // null when they could not be read: then nothing is said about coverage.
+  const [rules, setRules] = useState<AlertRule[] | null>(null)
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
@@ -53,6 +56,10 @@ export default function ServicesPage() {
       api.get<Incident[]>(`/clusters/${id}/incidents`).then(
         ({ data }) => live && setIncidents(data),
         () => live && setIncidents(null),
+      )
+      api.get<AlertRule[]>(`/clusters/${id}/alert-rules`).then(
+        ({ data }) => live && setRules(data),
+        () => live && setRules(null),
       )
       for (const n of names.split("\n")) {
         api.get<ServiceTrends>(`/clusters/${id}/services/${encodeURIComponent(n)}/trends`).then(
@@ -97,9 +104,9 @@ export default function ServicesPage() {
       ) : (
         <>
           <p className="sx-lede">
-            Every service Prometheus reports on. Select one for its last hour and its incidents.
+            Every service Prometheus reports on. Select one for its history, the alerts that watch it and its incidents.
           </p>
-          <ServiceTable services={services} clusterId={id} trends={trends} incidents={incidents} />
+          <ServiceTable services={services} clusterId={id} trends={trends} incidents={incidents} rules={rules} />
         </>
       )}
     </ConsolePage>

@@ -18,7 +18,7 @@ router = APIRouter(
     dependencies=[Depends(get_current_user_and_org)],
 )
 
-@router.get("/incidents", response_model=List[schemas.IncidentResponse])
+@router.get("/incidents", response_model=List[schemas.IncidentListItem])
 async def list_incidents(
     cluster_id: uuid.UUID,
     user: models.User = Depends(get_current_user_and_org),
@@ -29,7 +29,15 @@ async def list_incidents(
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")
         
-    return await crud.get_incidents_for_cluster(db, cluster_id)
+    incidents = await crud.get_incidents_for_cluster(db, cluster_id)
+    outcomes = await crud.get_incident_outcomes(db, cluster_id)
+    items = []
+    for incident in incidents:
+        item = schemas.IncidentListItem.model_validate(incident)
+        found = outcomes.get(incident.id)
+        item.outcome = schemas.IncidentOutcome(**found) if found else None
+        items.append(item)
+    return items
 
 @router.post("/trigger", response_model=schemas.IncidentResponse)
 async def trigger_incident(

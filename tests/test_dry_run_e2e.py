@@ -1567,7 +1567,7 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     # The investigation reaches the approval interrupt holding the bound rollback.
     assert run.investigation == [
         "prepare", "infra_prescan",
-        "supervisor", "metrics_agent", "supervisor", "logs_agent", "supervisor", "runbooks_agent",
+        "supervisor", "evidence_team", "supervisor", "runbooks_agent",
         "supervisor", "reflector", "planner", "aggregate", "severity_telemetry",
         "rollback_binding", "approval_prepare",
     ]  # fmt: skip

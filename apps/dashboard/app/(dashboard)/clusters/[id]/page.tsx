@@ -6,7 +6,9 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, Sparkline, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { BudgetRow, ServiceBudgetList } from "@/components/console/Budgets"
+import { Chart } from "@/components/console/Chart"
 import { IncidentRow } from "@/components/console/IncidentRow"
 import { LeadIncident } from "@/components/console/LeadIncident"
 import { ServiceTable } from "@/components/console/ServiceTable"
@@ -18,13 +20,17 @@ import {
   type ServiceHealth,
   type AuditEvent,
   type Analytics,
+  type ClusterTrends,
   type MetricsSnapshot,
   type BudgetView,
+  type ServiceBudgets,
+  LEVELS,
   budgetView,
   apiErrorDetail,
   fmtDateTimeUTC,
   round,
   timeAgo,
+  windowText,
 } from "@/lib/console"
 
 interface BudgetRow extends BudgetView {
@@ -42,41 +48,35 @@ export default function OverviewPage() {
   const [incidents, setIncidents] = useState<Incident[] | null>(null)
   const [services, setServices] = useState<ServiceHealth[] | null>(null)
   const [budgets, setBudgets] = useState<BudgetRow[] | null>(null)
+  const [svcBudgets, setSvcBudgets] = useState<ServiceBudgets | null>(null)
   const [audit, setAudit] = useState<AuditEvent[] | null>(null)
   // Why each section's last refresh failed; absent when it succeeded.
-  const [failed, setFailed] = useState<Partial<Record<"incidents" | "services" | "slos" | "audit" | "analytics", string>>>({})
+  const [failed, setFailed] = useState<Partial<Record<"incidents" | "services" | "slos" | "budgets" | "audit" | "analytics", string>>>({})
   const [analytics, setAnalytics] = useState<Analytics | null>(null)
   const [loading, setLoading] = useState(true)
   const [updatedAt, setUpdatedAt] = useState(0)
-  // Rolling client-side history so the golden signals show a live trend, not just
-  // a current value — captures a spike as it happens while you watch.
-  const [hist, setHist] = useState<{ errors: number[]; latency: number[]; cpu: number[] }>({ errors: [], latency: [], cpu: [] })
+  // The last hour behind the signals; null when it could not be read.
+  const [trends, setTrends] = useState<ClusterTrends | null>(null)
   const lastSeen = useRef(received)
 
   const load = useCallback(async () => {
-    const [m, inc, svc, slos, aud, ana] = await Promise.allSettled([
+    const [m, inc, svc, slos, bud, aud, ana] = await Promise.allSettled([
       api.get<MetricsSnapshot>(`/clusters/${id}/metrics`),
       api.get<Incident[]>(`/clusters/${id}/incidents`),
       api.get<ServiceHealth[]>(`/clusters/${id}/services`),
       api.get<SLO[]>(`/clusters/${id}/slos`),
+      api.get<ServiceBudgets>(`/clusters/${id}/budgets`),
       api.get<AuditEvent[]>(`/clusters/${id}/audit`, { params: { limit: 8 } }),
       api.get<Analytics>(`/clusters/${id}/analytics`),
     ])
 
     if (m.status === "fulfilled") {
-      const md = m.value.data
-      setMetrics(md)
+      setMetrics(m.value.data)
       setMetricsErr(null)
-      // A missing reading is a gap in the trend, not a zero.
-      const push = (series: number[], v: number | null) => (v === null ? series : [...series, v].slice(-30))
-      setHist((h) => ({
-        errors: push(h.errors, md.errors),
-        latency: push(h.latency, md.latency),
-        cpu: push(h.cpu, md.cpu),
-      }))
     } else setMetricsErr(apiErrorDetail(m.reason, "Could not read metrics from this cluster's Prometheus."))
     if (inc.status === "fulfilled") setIncidents(inc.value.data)
     if (svc.status === "fulfilled") setServices(svc.value.data)
+    if (bud.status === "fulfilled") setSvcBudgets(bud.value.data)
     if (aud.status === "fulfilled") setAudit(aud.value.data)
     if (ana.status === "fulfilled") setAnalytics(ana.value.data)
     const why = (r: PromiseSettledResult<unknown>, what: string) =>
@@ -85,6 +85,7 @@ export default function OverviewPage() {
       incidents: why(inc, "incidents"),
       services: why(svc, "service health"),
       slos: why(slos, "SLOs"),
+      budgets: why(bud, "error budgets"),
       audit: why(aud, "recent changes"),
       analytics: why(ana, "analytics"),
     })
@@ -115,6 +116,22 @@ export default function OverviewPage() {
     }
   }, [load])
 
+  // A point a minute, so the history loads on its own slower beat.
+  useEffect(() => {
+    let live = true
+    const read = () =>
+      api.get<ClusterTrends>(`/clusters/${id}/metrics/trends`).then(
+        ({ data }) => live && setTrends(data),
+        () => live && setTrends(null),
+      )
+    void read()
+    const t = setInterval(read, 60000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [id])
+
   // Refetch the moment an incident opens or resolves, so the open-incident count
   // and the affected service surface without waiting for the interval.
   useEffect(() => {
@@ -138,9 +155,15 @@ export default function OverviewPage() {
     newest[0]
   const others = openIncidents.length > 0 ? newest.filter((i) => i.status !== "resolved" && i.id !== lead?.id) : []
 
-  const signal = (k: string, value: number | null | undefined, unit: string, dp: number, warn: number, crit: number, series: number[]) => {
+  const signal = (k: string, value: number | null | undefined, unit: string, dp: number, warn: number, crit: number, series?: (number | null)[]) => {
     const v = metricsErr ? null : (value ?? null)
     const tone = v === null ? undefined : v >= crit ? "alert" : v >= warn ? "warn" : undefined
+    if (trends && series) {
+      return (
+        <Chart label={k} unit={unit} dp={dp} series={series} start={trends.start} step={trends.step_seconds} height={64}
+          floor={warn} limit={{ at: warn, label: `${warn}${unit}` }} now={{ value: v, tone }} />
+      )
+    }
     return (
       <div className={`sx-sig${tone ? ` ${tone}` : ""}`}>
         <div className="k">{k}</div>
@@ -148,9 +171,7 @@ export default function OverviewPage() {
           {v === null ? "—" : round(v, dp)}
           {v !== null && <span className="u">{unit}</span>}
         </div>
-        {v === null
-          ? <div className="d">{metricsErr ? "Could not be read" : "No reading"}</div>
-          : series.length >= 2 && <Sparkline series={series} tone={tone === "alert" ? "crit" : tone === "warn" ? "warn" : "neutral"} width={104} height={20} />}
+        {v === null && <div className="d">{metricsErr ? "Could not be read" : "No reading"}</div>}
       </div>
     )
   }
@@ -189,7 +210,7 @@ export default function OverviewPage() {
 
           <SectionTitle
             title="Health now"
-            meta="measured over the last 5 minutes"
+            meta={trends ? "each reading covers 5 minutes; the charts show the last hour" : "measured over the last 5 minutes"}
             action={<Link href={`/clusters/${id}/services`} className="more">See all services</Link>}
           />
           {metricsErr && (
@@ -198,10 +219,10 @@ export default function OverviewPage() {
               <Link href={`/clusters/${id}/settings`} style={{ color: "inherit" }}>Check the connections</Link>
             </ErrorNote>
           )}
-          <div className="sx-signals">
-            {signal("Requests that failed", metrics?.errors, "%", 2, 1, 5, hist.errors)}
-            {signal("Response time, slowest 5%", metrics?.latency, "ms", 0, 500, 1000, hist.latency)}
-            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, hist.cpu)}
+          <div className={trends ? "sx-trends three" : "sx-signals"}>
+            {signal("Requests that failed", metrics?.errors, "%", 2, LEVELS.errors.warn, LEVELS.errors.crit, trends?.errors)}
+            {signal("Response time, slowest 5%", metrics?.latency, " ms", 0, LEVELS.latency.warn, LEVELS.latency.crit, trends?.latency)}
+            {signal("CPU in use", metrics?.cpu, "%", 1, 85, 85, trends?.cpu)}
           </div>
           {failNote(failed.services, services !== null)}
           {services === null ? null : services.length === 0 ? (
@@ -213,70 +234,59 @@ export default function OverviewPage() {
             <ServiceTable services={services} clusterId={id} />
           )}
 
-          <div className="sx-two">
-            <div>
-              <SectionTitle title="Latest actions" action={<Link href={`/clusters/${id}/audit`} className="more">See the audit trail</Link>} />
-              {failNote(failed.audit, audit !== null)}
-              {audit === null ? null : audit.length === 0 ? (
-                <Empty>Neither Sentinel nor a person has acted on this cluster yet.</Empty>
-              ) : (
-                <div className="sx-chg">
-                  {audit.slice(0, 6).map((a) => {
-                    const w = auditSentence(a)
-                    const d = readDetails(a.details)
-                    return (
-                      <div className="c" key={a.id}>
-                        <div className="ct">
-                          <span className={`sx-by ${w.who}`}>{w.actor}</span>{" "}
-                          {d.incidentId ? <Link href={`/clusters/${id}/incidents/${d.incidentId}`} style={{ color: "inherit" }}>{w.did}</Link> : w.did}
-                        </div>
-                        <div className="cm" title={fmtDateTimeUTC(a.timestamp)}>
-                          {timeAgo(a.timestamp)}
-                          {d.permission && `. ${d.permission}`}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
+          <SectionTitle
+            title="Error budgets"
+            meta={svcBudgets?.target_percent != null ? `${svcBudgets.target_percent}% of requests must succeed over ${windowText(svcBudgets.window_days)}` : undefined}
+            action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>}
+          />
+          {failNote(failed.budgets, svcBudgets !== null)}
+          {svcBudgets && <ServiceBudgetList budgets={svcBudgets} clusterId={id} />}
+          {failNote(failed.slos, budgets !== null)}
+          {budgets !== null && budgets.length > 0 && (
+            <div className="sx-bud wide">
+              {budgets.map((b) => (
+                <BudgetRow
+                  key={b.slo.id}
+                  name={b.slo.name}
+                  remaining={b.remaining}
+                  tone={b.tone}
+                  left={b.remaining === null ? "No reading" : `${b.remaining}% left`}
+                  why={`Your SLO: ${b.slo.target}% over ${windowText(b.slo.window_days)}`}
+                />
+              ))}
             </div>
+          )}
 
-            <div>
-              <SectionTitle title="Error budgets" action={<Link href={`/clusters/${id}/slos`} className="more">See SLOs</Link>} />
-              {failNote(failed.slos, budgets !== null)}
-              {budgets === null ? null : budgets.length === 0 ? (
-                <Empty>
-                  No SLO is set. With one, this shows how much failure a service can still afford.{" "}
-                  <Link href={`/clusters/${id}/slos`} className="sx-link">Add one</Link>
-                </Empty>
-              ) : (
-                <div className="sx-bud">
-                  {budgets.map((b) => (
-                    <div className="row" key={b.slo.id}>
-                      <div className="rt">
-                        <span>{b.slo.name}</span>
-                        <span className="p" style={{ color: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }}>
-                          {b.remaining === null ? b.note : `${b.remaining}% left`}
-                        </span>
-                      </div>
-                      <div className="sx-track">
-                        <span style={{ width: `${b.remaining ?? 0}%`, background: b.tone === "unknown" ? "var(--ink3)" : `var(--${b.tone})` }} />
-                      </div>
-                      <small>
-                        Target {b.slo.target}% over {b.slo.window_days} days
-                      </small>
+          <SectionTitle title="Latest actions" action={<Link href={`/clusters/${id}/audit`} className="more">See the audit trail</Link>} />
+          {failNote(failed.audit, audit !== null)}
+          {audit === null ? null : audit.length === 0 ? (
+            <Empty>Neither Sentinel nor a person has acted on this cluster yet.</Empty>
+          ) : (
+            <div className="sx-chg">
+              {audit.slice(0, 6).map((a) => {
+                const w = auditSentence(a)
+                const d = readDetails(a.details)
+                return (
+                  <div className="c" key={a.id}>
+                    <div className="ct">
+                      <span className={`sx-by ${w.who}`}>{w.actor}</span>{" "}
+                      {d.incidentId ? <Link href={`/clusters/${id}/incidents/${d.incidentId}`} style={{ color: "inherit" }}>{w.did}</Link> : w.did}
                     </div>
-                  ))}
-                </div>
-              )}
-              {analytics && analytics.stats.resolved > 0 && (
-                <p className="sx-help" style={{ marginTop: 18 }}>
-                  Incidents take {analytics.stats.mttr_minutes} minutes to resolve on average.{" "}
-                  <Link href={`/clusters/${id}/analytics`} className="sx-link">See trends</Link>
-                </p>
-              )}
+                    <div className="cm" title={fmtDateTimeUTC(a.timestamp)}>
+                      {timeAgo(a.timestamp)}
+                      {d.permission && `. ${d.permission}`}
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-          </div>
+          )}
+          {analytics && analytics.stats.resolved > 0 && (
+            <p className="sx-help" style={{ marginTop: 18 }}>
+              Incidents take {analytics.stats.mttr_minutes} minutes to resolve on average.{" "}
+              <Link href={`/clusters/${id}/analytics`} className="sx-link">See trends</Link>
+            </p>
+          )}
         </>
       )}
     </ConsolePage>

@@ -10,8 +10,8 @@ from sqlalchemy import select
 
 from backend import crud, database, models
 
-# Safe at module scope: narrative imports only prompt_guard from this package.
-from .narrative import _echoed_alert_claims
+# Safe at module scope: narrative imports nothing that leads back here.
+from .narrative import _echoed_alert_claims, join_names
 from .narration_grounding import grounding_footnote
 
 logger = logging.getLogger(__name__)
@@ -172,16 +172,9 @@ def _is_low_information_response(text: str) -> bool:
 
 
 def _infer_next_step(agent_name: str) -> str:
-    mapping = {
-        "metrics_agent": "Correlate with logs and code changes.",
-        "logs_agent": "Correlate with metrics and code changes.",
-        "github_agent": "Check whether the suspect change aligns with the symptom window.",
-        "runbooks_agent": "Validate the best runbook path and any safe next actions.",
-    }
-    return mapping.get(
-        agent_name,
-        "Supervisor should correlate this finding with the rest of the thread.",
-    )
+    # The same for every specialist: what to do with a finding, and whom to
+    # ask next, is the supervisor's to decide.
+    return "The supervisor weighs this against the other evidence."
 
 
 def _normalize_specialist_finding(
@@ -528,13 +521,18 @@ def build_supervisor_decision_content(
     remaining_agents: Sequence[str],
     *,
     narrative: Optional[str] = None,
+    team: Sequence[str] = (),
 ) -> Tuple[str, Dict[str, Any]]:
-    """Build the timeline event for a supervisor handoff to the next specialist."""
-    visible_label = (
-        visible_specialist_label(next_agent)
-        if next_agent != "aggregate"
-        else "Supervisor (synthesis)"
-    )
+    """Build the timeline event for a supervisor handoff.
+
+    ``team`` names the specialists when several start together.
+    """
+    if team:
+        visible_label = join_names([visible_specialist_label(name) for name in team])
+    elif next_agent != "aggregate":
+        visible_label = visible_specialist_label(next_agent)
+    else:
+        visible_label = "Supervisor (synthesis)"
     remaining_labels = [visible_specialist_label(agent_name) for agent_name in remaining_agents]
 
     if narrative and narrative.strip():
@@ -551,6 +549,8 @@ def build_supervisor_decision_content(
         "remaining_labels": remaining_labels,
         "next_label": visible_label,
     }
+    if team:
+        payload["next_agents"] = list(team)
     return content, payload
 
 

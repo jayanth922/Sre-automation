@@ -1063,6 +1063,30 @@ def approval_view(
     }
 
 
+@router.get("/{incident_id}/langfuse")
+async def get_incident_langfuse_run(
+    incident_id: str,
+    user: models.User = Depends(get_current_user_and_org),
+    db: AsyncSession = Depends(database.get_db),
+    owned_incident: models.Incident = Depends(get_owned_incident),
+):
+    """This incident's run as the organization's own Langfuse project holds it.
+
+    Read-only and fail-soft: with no keys saved, or Langfuse unreachable, the
+    answer says so and the page keeps the figures the run saved itself.
+    """
+    from sre_agent.langfuse_run import read_run
+
+    org = await db.get(models.Organization, user.org_id)
+    return await read_run(
+        public_key=org.langfuse_public_key if org else None,
+        secret_key=org.langfuse_secret_key if org else None,
+        host=org.langfuse_host if org else None,
+        incident_id=str(owned_incident.id),
+        since=owned_incident.created_at,
+    )
+
+
 @router.get(
     "/{incident_id}/approvals",
     response_model=List[schemas.ActionApprovalResponse],

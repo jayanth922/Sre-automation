@@ -61,3 +61,8 @@ test("an open incident runs to now", () => {
   assert.deepEqual(spans.map((s) => [s.label, s.ms / 60_000]), [["Investigating", 4], ["Waiting for a person", 5]])
   assert.equal(totalText({ created_at: at(0), resolved_at: null }, T0 + 9 * 60_000), "Open for 9m")
 })
+
+test("calling a person is not reported as a fix", () => {
+  const paged = { live_results: [{ action_type: "escalate", target: "payment-service", status: "EXECUTED" }] } as unknown as ActReport
+  assert.equal(accountSentence(inc(), paged, false), "Sentinel changed nothing and asked a person to step in. The incident is now closed.")
+})

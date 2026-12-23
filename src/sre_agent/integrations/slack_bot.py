@@ -205,11 +205,14 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
         ThreadRef,
         is_ack_command,
         is_approval_intent_near_miss,
+        is_decline_intent_near_miss,
         is_fix_approval_command,
+        is_fix_decline_command,
         is_resolve_command,
         parse_gate_command,
         route_ack_command,
         route_fix_approval_command,
+        route_fix_decline_command,
         route_gate_command,
         route_resolve_command,
         route_thread_reply,
@@ -262,6 +265,19 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
             approver_email = await _slack_user_email(app, event.get("user"))
             await route_fix_approval_command(
                 text, thread, registry, approver_email, poster, decided_by=decided_by
+            )
+            return
+        if is_fix_decline_command(text):
+            approver_email = await _slack_user_email(app, event.get("user"))
+            await route_fix_decline_command(
+                text, thread, registry, approver_email, poster, decided_by=decided_by
+            )
+            return
+        if is_decline_intent_near_miss(text):
+            await poster(
+                thread,
+                "If you mean the fix waiting for approval, send the exact phrase "
+                "*cancel fix* as its own message. Nothing runs without a yes.",
             )
             return
         if is_approval_intent_near_miss(text):

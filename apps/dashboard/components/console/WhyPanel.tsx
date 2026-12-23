@@ -1,9 +1,11 @@
 "use client"
 
-import { type ReactNode, useState } from "react"
+import type { ReactNode } from "react"
 import Link from "next/link"
-import { api } from "@/lib/auth-context"
-import { apiErrorDetail } from "@/lib/console"
+import { EvidenceList, type LangfuseRun, LangfuseView } from "@/components/console/Evidence"
+import { InlineMarkdown } from "@/components/console/Markdown"
+import { Points } from "@/components/console/Report"
+import { sentences } from "@/lib/plain"
 import {
   type ActionWhy,
   type AgentMetrics,
@@ -11,11 +13,9 @@ import {
   type ApprovalRecord,
   type ApprovalsWhy,
   type Binding,
-  type BoundedText,
   type EvidenceArtifact,
-  type EvidenceDetail,
-  type EvidenceRow,
   type Field,
+  type GraphStatusLite,
   type JobLite,
   type LearningRow,
   type Reflection,
@@ -36,6 +36,7 @@ import {
   planWhy,
   probeWhy,
   severityEvidenceWhy,
+  severityPoints,
   specialistEvidenceWhy,
 } from "@/lib/why"
 
@@ -45,19 +46,31 @@ function F<T>({ f, show }: { f: Field<T>; show?: (v: T) => ReactNode }) {
   return <>{show ? show(f.value) : String(f.value)}</>
 }
 
+/** Prose from the agent, one sentence to a line. */
+function Said({ text }: { text: string }) {
+  const points = sentences(text.replace(/\s*\n\s*/g, " "))
+  return points.length > 1 ? <Points points={points} /> : <InlineMarkdown text={text} />
+}
+
 function BindingView({ b }: { b: Binding }) {
   if (b.state === "none") return <span className="na">{b.note}</span>
   if (b.state === "unbound") {
     return (
       <>
-        <span className="sx-badge warn">unbound</span> <span className="warnc">{b.reason}</span>
+        <span className="sx-badge warn">not locked</span> <span className="warnc">{b.reason}</span>
         <div className="na">The executor refuses an unbound write, so this action cannot run as planned.</div>
       </>
     )
   }
   return (
     <>
-      <span className="sx-badge ok">bound</span> to the {b.kind} state it observed; drift refuses the write
+      <span className="sx-badge ok">locked</span> to what it saw. If the service changes before the fix runs, the fix is refused.
+      {b.kind === "rollback" && (
+        <div className="sub">
+          The release to go back to is picked by a fixed rule, not by the agent: the newest one that ran different software
+          or settings before the current ones first appeared. So it can differ from the number in the agent’s report.
+        </div>
+      )}
       <ul className="facts">
         {b.facts.map(([k, v]) => (
           <li key={k}>
@@ -89,9 +102,9 @@ function ActionCard({ a }: { a: ActionWhy }) {
       <dl className="sx-why-grid">
         <dt>Reason</dt>
         <dd>
-          <F f={a.reason} />
+          <F f={a.reason} show={(t) => <Said text={t} />} />
         </dd>
-        <dt>Probability</dt>
+        <dt>Chance it is right</dt>
         <dd>
           <F
             f={a.probability}
@@ -104,18 +117,18 @@ function ActionCard({ a }: { a: ActionWhy }) {
             )}
           />
         </dd>
-        <dt>Reversibility</dt>
+        <dt>Can it be undone</dt>
         <dd>
           <F f={a.reversibility} />
         </dd>
-        <dt>Write binding</dt>
+        <dt>Safety lock</dt>
         <dd>
           <BindingView b={a.binding} />
         </dd>
         {a.command && (
           <>
             <dt>Command</dt>
-            <dd className="mono">{a.command}</dd>
+            <dd><pre className="sx-logbox" style={{ marginTop: 0 }}>{a.command}</pre></dd>
           </>
         )}
       </dl>
@@ -150,7 +163,7 @@ function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
       ) : (
         <>
           <div className="sub" style={{ marginBottom: 6 }}>
-            Each request binds one exact plan by the hash of its actions. Approving any other plan is refused.
+            An approval covers one exact plan. If the plan changes, the approval no longer counts.
           </div>
           {rows.map((r) => (
             <dl className="sx-why-grid" key={r.id} style={{ marginBottom: 6 }}>
@@ -159,7 +172,7 @@ function ApprovalCard({ approval }: { approval: ApprovalsWhy }) {
                 <span className={`sx-badge ${r.status.tone}`}>{r.status.label}</span>
                 {r.link && <div className={r.link.tone === "ok" ? "sub" : "warnc"}>{r.link.text}</div>}
               </dd>
-              <dt>Plan hash</dt>
+              <dt>Plan fingerprint</dt>
               <dd className="mono" title={r.hash}>
                 {r.hash.slice(0, 16)}…
               </dd>
@@ -233,45 +246,39 @@ function ReflectionView({ r }: { r: Reflection }) {
             <div key={h.rank} style={{ display: "contents" }}>
               <dt>{h.rank === 1 ? "Most likely" : `Ranked ${h.rank}`}</dt>
               <dd>
-                {h.hypothesis}
+                <Said text={h.hypothesis} />
                 <div className="sub">
                   confidence <F f={h.confidence} />
                   {h.service && `, service ${h.service}`}
                   {h.faultMode && `, fault ${h.faultMode}`}
                 </div>
-                <div className="sub">
-                  {h.rank === 1 ? "Why: " : "Why lower: "}
-                  <F f={h.why} />
-                </div>
+                <div className="lead">{h.rank === 1 ? "Why it thinks so" : "Why it ranked this lower"}</div>
+                <F f={h.why} show={(t) => <Said text={t} />} />
               </dd>
             </div>
           ))}
           {r.evidence.length > 0 && (
             <>
-              <dt>Cites</dt>
+              <dt>Evidence</dt>
               <dd>
-                <ul className="facts">
+                <Points points={r.evidence.map((e) => e.claim)} />
+                <details>
+                  <summary className="sx-tracesum">Show the exact source of each</summary>
                   {r.evidence.map((e, i) => (
-                    <li key={i}>
-                      {e.claim} <span className="fk">{e.source}</span>
-                    </li>
+                    <div key={i}>
+                      <div className="lead">{e.claim}</div>
+                      <pre className="sx-logbox">{e.source}</pre>
+                    </div>
                   ))}
-                </ul>
+                </details>
               </dd>
             </>
           )}
           {r.unknowns.length > 0 && (
             <>
-              <dt>Unknown</dt>
+              <dt>Still not known</dt>
               <dd>
-                <ul className="facts">
-                  {r.unknowns.map((u) => (
-                    <li key={u.text}>
-                      {u.text}
-                      {u.decisive && <span className="warnc"> (could change the answer)</span>}
-                    </li>
-                  ))}
-                </ul>
+                <Points points={r.unknowns.map((u) => `${u.text}${u.decisive ? " **(could change the answer)**" : ""}`)} />
               </dd>
             </>
           )}
@@ -307,9 +314,20 @@ function HypothesesCard({ f }: { f: Field<Reflection[]> }) {
 }
 
 function LearningCard({ f }: { f: Field<LearningRow[]> }) {
+  // One reason for all three is said once.
+  const outcomes = isMissing(f) ? [] : f.value.map((r) => r.outcome)
+  const first = outcomes[0]
+  if (first && !isMissing(first) && first.value.label === "not stored" &&
+    outcomes.every((o) => !isMissing(o) && o.value.label === first.value.label && o.value.reason === first.value.reason)) {
+    return (
+      <div className="sx-action">
+        <p>Nothing. No skill, incident memory or runbook was saved from this run.</p>
+        <Said text={first.value.reason} />
+      </div>
+    )
+  }
   return (
     <div className="sx-action">
-      
       {isMissing(f) ? (
         <MissingBody why={f.missing} />
       ) : (
@@ -346,113 +364,15 @@ function LearningCard({ f }: { f: Field<LearningRow[]> }) {
   )
 }
 
-function Bounded({ t }: { t: BoundedText }) {
-  return (
-    <>
-      {t.text ? <pre className="sx-logbox">{t.text}</pre> : <span className="na">empty</span>}
-      {t.omitted_chars > 0 && (
-        <div className="warnc">{t.omitted_chars.toLocaleString("en-US")} more characters are stored but not shown.</div>
-      )}
-    </>
-  )
-}
-
-function TranscriptView({ d }: { d: EvidenceDetail }) {
-  return (
-    <div>
-      <div className="sub">The content matched its stored digest on this read. Credentials are removed before display.</div>
-      {d.omitted_messages > 0 && (
-        <div className="warnc">
-          {d.omitted_messages} of {d.message_count} messages are stored but not shown.
-        </div>
-      )}
-      {d.messages.length === 0 && <div className="na">The specialist recorded no messages.</div>}
-      {d.messages.map((m, i) => (
-        <div key={i} style={{ marginTop: 8 }}>
-          <span className="sub mono">
-            {i + 1}. {m.type}
-            {m.tool_name && ` ${m.tool_name}`}
-            {m.tool_status && ` (${m.tool_status})`}
-          </span>
-          {(m.content.text || m.tool_calls.length === 0) && <Bounded t={m.content} />}
-          {m.tool_calls.map((c, j) => (
-            <div key={j}>
-              <span className="sub mono">calls {c.name}</span>
-              <Bounded t={c.arguments} />
-            </div>
-          ))}
-        </div>
-      ))}
-      <div style={{ marginTop: 8 }}>
-        <span className="sub mono">final report</span>
-        <Bounded t={d.raw_response} />
-      </div>
-      {d.tool_failures.length > 0 && (
-        <ul className="facts">
-          {d.tool_failures.map((f, i) => (
-            <li key={i} className="warnc">
-              {Object.entries(f)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join(", ")}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
-
-/** One stored transcript, read only when opened: it can be large. */
-function EvidenceItem({ incidentId, row }: { incidentId: string; row: EvidenceRow }) {
-  const [detail, setDetail] = useState<EvidenceDetail | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  const load = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      const { data } = await api.get<EvidenceDetail>(`/incidents/${incidentId}/evidence/${row.id}`)
-      setDetail(data)
-    } catch (e) {
-      setError(apiErrorDetail(e, "the request failed"))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <details
-      onToggle={(e) => {
-        if (e.currentTarget.open && !detail && !busy) load()
-      }}
-    >
-      <summary className="sx-tracesum">
-        {row.agent}
-        {row.notes.length > 0 && <span className="warnc"> ({row.notes.join(", ")})</span>}
-      </summary>
-      <div className="sub">
-        {row.size}, stored {row.stored}, <span title={row.sha}>sha256 <span className="mono">{row.sha.slice(0, 12)}</span></span>
-      </div>
-      {busy && <div className="na">Loading the transcript.</div>}
-      {error && <div className="warnc">{error}</div>}
-      {detail && <TranscriptView d={detail} />}
-    </details>
-  )
-}
-
 function SpecialistEvidenceCard({ incidentId, ev }: { incidentId: string; ev: SpecialistEvidence }) {
   return (
     <div className="sx-action">
-      
       {isMissing(ev.rows) ? (
         <MissingBody why={ev.rows.missing} />
       ) : (
         <>
-          <div className="sub">What each specialist asked its tools and what came back. Open one to read the whole exchange.</div>
-          {ev.rows.value.map((row) => (
-            <EvidenceItem key={row.id} incidentId={incidentId} row={row} />
-          ))}
+          <div className="sub">Open a specialist to see what it checked and what came back.</div>
+          <EvidenceList incidentId={incidentId} rows={ev.rows.value} />
         </>
       )}
       {ev.unbacked.map((n, i) => (
@@ -478,6 +398,9 @@ export function WhyPanel({
   events,
   artifacts,
   artifactsError,
+  status,
+  langfuse,
+  langfuseError,
   children,
 }: {
   clusterId: string
@@ -493,6 +416,9 @@ export function WhyPanel({
   events: readonly TimelineEventLite[]
   artifacts: EvidenceArtifact[] | null
   artifactsError: string | null
+  status: GraphStatusLite | null
+  langfuse: LangfuseRun | null
+  langfuseError: string | null
   /** The investigation, shown between the evidence and the run record. */
   children?: ReactNode
 }) {
@@ -514,7 +440,7 @@ export function WhyPanel({
         <h2>Why it chose this</h2>
         <span className="meta">{isMissing(source) ? "No plan was recorded" : `From ${source.value.source}`}</span>
       </div>
-      <HypothesesCard f={hypothesesWhy(events)} />
+      <HypothesesCard f={hypothesesWhy(events, status)} />
 
       {isMissing(source) ? (
         <div className="sx-action na">
@@ -532,7 +458,7 @@ export function WhyPanel({
             <dt>Severity</dt>
             <dd>
               <F f={plan.severity} />
-              {plan.rationale && <div className="sub">{plan.rationale}</div>}
+              {plan.rationale && <Points points={severityPoints(plan.rationale)} />}
               {plan.unknownTelemetry && (
                 <div className="warnc">Some telemetry was missing, so severity was escalated rather than guessed.</div>
               )}
@@ -591,13 +517,14 @@ export function WhyPanel({
               {probe.value.detail && (
                 <>
                   <dt>Detail</dt>
-                  <dd>{probe.value.detail}</dd>
+                  <dd><Said text={probe.value.detail} /></dd>
                 </>
               )}
             </dl>
             {probe.value.promql && (
               <details>
-                <summary className="sx-tracesum">Show the query</summary>
+                <summary className="sx-tracesum">Show how it was measured</summary>
+                <div className="lead">The same Prometheus query, run before and after the fix</div>
                 <pre className="sx-logbox">{probe.value.promql}</pre>
               </details>
             )}
@@ -610,36 +537,37 @@ export function WhyPanel({
 
       {children}
 
-      <details id="learned" className="sx-fold">
-        <summary>What it learned</summary>
-        <LearningCard f={learningWhy(source)} />
-      </details>
+      <div id="learned" className="sx-secttl"><h2>What it learned</h2></div>
+      <LearningCard f={learningWhy(source)} />
 
-      <details id="run" className="sx-fold" style={{ marginTop: 0 }}>
-        <summary>Run record <span className="meta">models, cost and trace</span></summary>
+      <div id="run" className="sx-secttl"><h2>Run record</h2></div>
+      <div className="sx-action">
+        <div className="at">In Langfuse</div>
+        <LangfuseView run={langfuse} error={langfuseError} clusterId={clusterId} />
+      </div>
+      <div className="sx-action">
+        <div className="at">Sentinel’s own count</div>
         <dl className="sx-why-grid">
-          <dt>Manifest</dt>
+          <dt>Model calls</dt>
           <dd>
-            <F
-              f={manifest}
-              show={(m) => (
-                <>
-                  <span className="mono">{m.sha.slice(0, 16)}</span>{" "}
-                  <Link href={`/clusters/${clusterId}/jobs?job=${m.jobId}`}>Compare this run with another</Link>
-                  {m.runs > 1 && <span className="sub"> latest of this incident&apos;s {m.runs} jobs</span>}
-                  <div className={m.comparable ? "sub" : "warnc"}>
-                    {m.comparable ? "comparable with other runs" : "not comparable"}
-                    {m.nonComparableReasons.length > 0 && `: ${m.nonComparableReasons.join(", ")}`}
-                  </div>
-                  {m.codeSha && (
-                    <div className="sub mono">
-                      code {m.codeSha.slice(0, 12)}
-                      {m.dirty ? " (uncommitted changes)" : ""}
-                    </div>
-                  )}
-                </>
-              )}
-            />
+            <F f={cost.calls} />
+          </dd>
+          <dt>Cost</dt>
+          <dd>
+            <F f={cost.traceCost} />
+          </dd>
+          <dt>Most it could have cost</dt>
+          <dd>
+            <F f={cost.ledger} />
+            {!isMissing(cost.ledger) && (
+              <div className="sub">
+                Over every run of this incident. Calls whose price is not settled yet are counted at their maximum.
+              </div>
+            )}
+          </dd>
+          <dt>Tokens</dt>
+          <dd>
+            <F f={cost.tokens} />
           </dd>
           <dt>Models</dt>
           <dd>
@@ -664,6 +592,33 @@ export function WhyPanel({
               <div className="warnc">Fell back: {cost.fallbacks.join("; ")}</div>
             )}
           </dd>
+        </dl>
+        <details>
+        <summary className="sx-tracesum">Show the version, trace and where the figures come from</summary>
+        <dl className="sx-why-grid">
+          <dt>Run version</dt>
+          <dd>
+            <F
+              f={manifest}
+              show={(m) => (
+                <>
+                  <span className="mono">{m.sha.slice(0, 16)}</span>{" "}
+                  <Link href={`/clusters/${clusterId}/jobs?job=${m.jobId}`}>Compare this run with another</Link>
+                  {m.runs > 1 && <span className="sub"> latest of this incident&apos;s {m.runs} jobs</span>}
+                  <div className={m.comparable ? "sub" : "warnc"}>
+                    {m.comparable ? "comparable with other runs" : "not comparable"}
+                    {m.nonComparableReasons.length > 0 && `: ${m.nonComparableReasons.join(", ")}`}
+                  </div>
+                  {m.codeSha && (
+                    <div className="sub mono">
+                      code {m.codeSha.slice(0, 12)}
+                      {m.dirty ? " (uncommitted changes)" : ""}
+                    </div>
+                  )}
+                </>
+              )}
+            />
+          </dd>
           <dt>Figures from</dt>
           <dd>
             <F f={evidence.source} />
@@ -672,28 +627,6 @@ export function WhyPanel({
                 {n.text}
               </div>
             ))}
-          </dd>
-          <dt>Model calls</dt>
-          <dd className="mono">
-            <F f={cost.calls} />
-          </dd>
-          <dt>Cost (trace)</dt>
-          <dd className="mono">
-            <F f={cost.traceCost} />
-          </dd>
-          <dt>Spend ledger</dt>
-          <dd className="mono">
-            <F f={cost.ledger} />
-            {!isMissing(cost.ledger) && (
-              <div className="sub">
-                Settled actual plus the worst case of calls not yet settled, over every run of this incident: an
-                upper bound on what it cost.
-              </div>
-            )}
-          </dd>
-          <dt>Tokens</dt>
-          <dd className="mono">
-            <F f={cost.tokens} />
           </dd>
           <dt>Trace</dt>
           <dd>
@@ -724,7 +657,8 @@ export function WhyPanel({
             />
           </dd>
         </dl>
-      </details>
+        </details>
+      </div>
     </div>
   )
 }

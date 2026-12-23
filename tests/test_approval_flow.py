@@ -401,8 +401,10 @@ def test_graph_and_api_enforce_verified_synchronous_resume():
     # "Approve & run" button is gone: the incident page states the pending plan
     # and points at the thread. It must not grow a second way to authorize a
     # mutation — one channel is what makes the audit trail complete.
-    assert 'Reply "approve fix" in the incident\'s Slack thread' in dashboard_source
-    assert "/approve" not in dashboard_source
+    ran_source = (ROOT / "apps" / "dashboard" / "components" / "console" / "Ran.tsx").read_text()
+    assert "<Ran" in dashboard_source
+    assert 'Reply "approve fix" in the incident\'s Slack thread' in ran_source
+    assert "/approve" not in dashboard_source + ran_source
 
     # And the ask has to reach that thread: the graph's interrupt is silent, so
     # approval_prepare emits it and the war room forwards that event type.

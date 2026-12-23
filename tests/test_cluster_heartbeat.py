@@ -80,3 +80,66 @@ def test_agent_runtime_no_longer_fabricates_global_online_heartbeats():
         "status=models.ClusterStatus.ONLINE,\n                        last_heartbeat=datetime.now(timezone.utc)"
         not in source
     )
+
+
+def _probe(monkeypatch, handler, targets):
+    import asyncio
+
+    import httpx
+
+    from sre_agent import cluster_heartbeat
+
+    monkeypatch.setattr(
+        cluster_heartbeat,
+        "tenant_client",
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    return asyncio.run(cluster_heartbeat.probe_clusters(targets))
+
+
+def test_only_a_prometheus_that_answers_counts_as_a_signal(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from sre_agent import cluster_heartbeat
+
+    monkeypatch.setattr(cluster_heartbeat, "_PROBE_TIMEOUT_SECONDS", 0.05)
+
+    async def handler(request):
+        host = request.url.host
+        if host == "down":
+            raise httpx.ConnectError("refused")
+        if host == "hangs":
+            await asyncio.sleep(5)
+        if host == "broken":
+            return httpx.Response(502, text="bad gateway")
+        if host == "notprom":
+            return httpx.Response(200, text="<html>")
+        assert request.url.path == "/prefix/api/v1/query"
+        return httpx.Response(200, json={"status": "success"})
+
+    hosts = ["up", "down", "hangs", "broken", "notprom"]
+    answered = _probe(monkeypatch, handler, [(h, f"http://{h}/prefix/") for h in hosts])
+    assert answered == ["up"]
+
+
+@pytest.mark.parametrize("source,alert", [("prometheus", False), ("alertmanager", True)])
+def test_only_an_alert_moves_the_last_alert_time(source, alert):
+    """The Prometheus check would otherwise hide when Alertmanager last called."""
+    import asyncio
+    import uuid
+
+    from backend import crud
+
+    class Db:
+        async def execute(self, stmt):
+            self.values = stmt.compile().params
+
+        async def commit(self):
+            pass
+
+    db = Db()
+    asyncio.run(crud.update_cluster_heartbeat(db, uuid.uuid4(), source=source))
+    assert db.values["last_heartbeat"] is not None
+    assert ("last_alert_at" in db.values) is alert

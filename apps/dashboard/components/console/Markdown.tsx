@@ -1,6 +1,10 @@
 import { Fragment } from "react"
 import { type Block, parseInline, parseMarkdown } from "@/lib/markdown"
 
+export function InlineMarkdown({ text }: { text: string }) {
+  return <Inline text={text} />
+}
+
 function Inline({ text }: { text: string }) {
   return (
     <>

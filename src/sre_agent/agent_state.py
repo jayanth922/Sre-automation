@@ -507,6 +507,7 @@ class AgentState(TypedDict):
     next: Literal[
         "supervisor",
         "investigation_swarm",
+        "evidence_team",
         "reflector",
         "planner",
         "metrics_agent",

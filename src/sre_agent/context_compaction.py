@@ -512,6 +512,10 @@ class FitReport:
     # "the transcript was over budget", this one means "one payload was too
     # big to admit in the first place".
     capped_results: int = 0
+    # Results whose noise was folded, and the characters that saved. Not part
+    # of `changed`: nothing the model could need was given up.
+    stripped_results: int = 0
+    stripped_chars: int = 0
     dropped_messages: int = 0
     dropped_groups: int = 0
     fitted: bool = True
@@ -530,6 +534,8 @@ class FitReport:
             "after_tokens": self.after_tokens,
             "truncated_results": self.truncated_results,
             "capped_results": self.capped_results,
+            "stripped_results": self.stripped_results,
+            "stripped_chars": self.stripped_chars,
             "dropped_messages": self.dropped_messages,
             "dropped_groups": self.dropped_groups,
             "fitted": self.fitted,
@@ -584,6 +590,8 @@ def summarize_fit_reports(reports: List[FitReport]) -> Dict[str, Any]:
         ),
         "budget_tokens": sorted({report.budget_tokens for report in reports}),
         "capped_results": sum(report.capped_results for report in reports),
+        "stripped_results": sum(report.stripped_results for report in reports),
+        "stripped_chars": sum(report.stripped_chars for report in reports),
         "truncated_results": sum(
             report.truncated_results for report in reports
         ),
@@ -609,6 +617,8 @@ def merge_fit_summaries(
         "estimated_message_tokens_after",
         "estimated_message_tokens_avoided",
         "capped_results",
+        "stripped_results",
+        "stripped_chars",
         "truncated_results",
         "dropped_messages",
         "dropped_groups",
@@ -634,6 +644,14 @@ def merge_fit_summaries(
         }
     )
     return merged
+
+
+def _strip_tool_output(text: str) -> str:
+    try:
+        from .tool_output import strip_tool_output
+    except ImportError:  # loaded standalone by file path, as its tests do
+        from sre_agent.tool_output import strip_tool_output
+    return strip_tool_output(text)
 
 
 def _shrink_text(text: str, floor_chars: int) -> str:
@@ -664,7 +682,8 @@ def fit_to_budget(
 ) -> Tuple[List[Any], FitReport]:
     """Fit ``messages`` under ``budget_tokens`` without calling a model.
 
-    Order of sacrifice, cheapest information first:
+    Noise is folded out of every tool result first (``tool_output``), which
+    gives up nothing. Then, in order of sacrifice, cheapest information first:
 
     1. Shrink the oldest tool results toward ``floor_chars``.
     2. Drop whole oldest turn groups, replaced by one counted note.
@@ -685,6 +704,21 @@ def fit_to_budget(
     costs = [message_tokens(m) for m in working]
     total = sum(costs)
     report = FitReport(budget_tokens=budget, before_tokens=total, after_tokens=total)
+
+    # Noise first, so the limits below cut evidence only when they must.
+    for index, message in enumerate(working):
+        if not _is_tool_result(message):
+            continue
+        text = _content(message)
+        stripped = _strip_tool_output(text)
+        if stripped == text:
+            continue
+        working[index] = _with_content(message, stripped)
+        total -= costs[index]
+        costs[index] = message_tokens(working[index])
+        total += costs[index]
+        report.stripped_results += 1
+        report.stripped_chars += len(text) - len(stripped)
 
     # 0. Cap every oversized tool result, including the protected newest turn,
     #    and do it whether or not the transcript is over budget. The steps

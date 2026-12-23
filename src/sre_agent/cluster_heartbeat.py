@@ -1,22 +1,73 @@
 """Truthful cluster connectivity / heartbeat evaluation.
 
-Observed evidence (Alertmanager webhooks, edge token auth, explicit probes)
-updates ``last_heartbeat``. A reconcile loop only reclassifies status from the
-stored timestamp — it never fabricates freshness.
+Observed evidence updates ``last_heartbeat``: an Alertmanager webhook, the edge
+runtime, or the cluster's own Prometheus answering a query. Alertmanager only
+calls while an alert fires, so the Prometheus check is what keeps a quiet,
+healthy cluster online. A failed check writes nothing: the stored timestamp ages
+and the reconcile step reclassifies it. Freshness is never fabricated.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Iterable, List, Optional, Tuple
 
 from backend.models import ClusterStatus
 
+from .tenant_http import tenant_client
+
+logger = logging.getLogger(__name__)
+
 HEARTBEAT_SOURCE_ALERTMANAGER = "alertmanager"
 HEARTBEAT_SOURCE_EDGE = "edge"
-HEARTBEAT_SOURCE_PROBE = "probe"
+HEARTBEAT_SOURCE_PROMETHEUS = "prometheus"
+
+_PROBE_TIMEOUT_SECONDS = 4.0
+_PROBE_CONCURRENCY = 20
+
+
+def probe_interval_seconds() -> float:
+    return max(5.0, float(os.getenv("CLUSTER_PROBE_INTERVAL_SECONDS", "15")))
+
+
+async def prometheus_answers(client, base_url: str) -> bool:
+    """Whether this Prometheus answers a query right now."""
+    try:
+        response = await client.get(
+            f"{base_url.rstrip('/')}/api/v1/query", params={"query": "vector(1)"}
+        )
+        return response.status_code == 200 and response.json().get("status") == "success"
+    except Exception as exc:
+        # The type only: the message can carry the saved URL and its login.
+        logger.debug("Prometheus check failed: %s", type(exc).__name__)
+        return False
+
+
+async def probe_clusters(
+    targets: Iterable[Tuple[uuid.UUID, str]],
+) -> List[uuid.UUID]:
+    """The clusters whose saved Prometheus answered. One slow cluster cannot
+    hold up the others past the timeout."""
+    gate = asyncio.Semaphore(_PROBE_CONCURRENCY)
+
+    async def one(client, cluster_id: uuid.UUID, url: str) -> Optional[uuid.UUID]:
+        async with gate:
+            try:
+                answered = await asyncio.wait_for(
+                    prometheus_answers(client, url), _PROBE_TIMEOUT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                answered = False
+        return cluster_id if answered else None
+
+    async with tenant_client(_PROBE_TIMEOUT_SECONDS) as client:
+        found = await asyncio.gather(*(one(client, cid, url) for cid, url in targets))
+    return [cluster_id for cluster_id in found if cluster_id]
 
 
 def online_threshold_seconds() -> float:

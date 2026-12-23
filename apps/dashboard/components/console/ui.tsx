@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type ReactNode } from "react"
-import { sparkPoints } from "@/lib/console"
+import { pageNumbers, pageOf } from "@/lib/paging"
 
 /**
  * Live "updated Ns ago" label that ticks every second, so the header always
@@ -18,22 +18,6 @@ export function useFreshness(updatedAtMs: number): string {
   if (secs < 60) return `updated ${secs}s ago`
   const m = Math.floor(secs / 60)
   return `updated ${m}m ago`
-}
-
-const TONE: Record<string, string> = {
-  ok: "var(--ok)",
-  warn: "var(--warn)",
-  crit: "var(--crit)",
-  sel: "var(--agent)",
-  neutral: "var(--ink3)",
-}
-
-export function Sparkline({ series, tone = "neutral", width = 96, height = 22 }: { series: number[]; tone?: string; width?: number; height?: number }) {
-  return (
-    <svg className="sx-sp" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" style={{ width, height }}>
-      <polyline fill="none" stroke={TONE[tone] ?? TONE.neutral} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" points={sparkPoints(series, width, height)} />
-    </svg>
-  )
 }
 
 export function SectionTitle({ title, meta, action }: { title: string; meta?: ReactNode; action?: ReactNode; }) {
@@ -60,5 +44,33 @@ export function ErrorNote({ children }: { children: ReactNode }) {
     <div className="sx-empty err" role="alert">
       {children}
     </div>
+  )
+}
+
+/** Ten rows of a list at a time. `key` names what is being listed: when it
+ *  changes, as with a new filter, the list starts again at its first page. */
+export function usePaged<T>(all: T[], key = "") {
+  const [at, setAt] = useState({ key, page: 1 })
+  const view = pageOf(all, at.key === key ? at.page : 1)
+  return { ...view, go: (page: number) => setAt({ key, page }) }
+}
+
+/** Nothing to show for a list that fits on one page. */
+export function Pager({ page, pages, first, last, total, go, what }: {
+  page: number; pages: number; first: number; last: number; total: number; go: (page: number) => void; what: string
+}) {
+  if (pages < 2) return null
+  return (
+    <nav className="sx-pager" aria-label={`Pages of ${what}`}>
+      <span>{first} to {last} of {total} {what}</span>
+      <div>
+        <button type="button" onClick={() => go(page - 1)} disabled={page === 1}>Previous</button>
+        {pageNumbers(page, pages).map((n, i) =>
+          n === 0 ? <i key={`gap${i}`} aria-hidden="true">…</i> : (
+            <button key={n} type="button" className={n === page ? "on" : ""} aria-label={`Page ${n}`} aria-current={n === page ? "page" : undefined} onClick={() => go(n)}>{n}</button>
+          ))}
+        <button type="button" onClick={() => go(page + 1)} disabled={page === pages}>Next</button>
+      </div>
+    </nav>
   )
 }

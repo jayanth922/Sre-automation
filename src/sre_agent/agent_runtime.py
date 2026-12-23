@@ -27,6 +27,11 @@ from pydantic import BaseModel
 
 from .ablation import current_ablation
 from .agent_state import AgentState
+from .cluster_heartbeat import (
+    HEARTBEAT_SOURCE_PROMETHEUS,
+    probe_clusters,
+    probe_interval_seconds,
+)
 from .constants import SREConstants
 
 # Import logging config
@@ -514,20 +519,38 @@ async def get_mcp_client(cluster_id: Optional[uuid.UUID | str] = None):
 
 
 async def _heartbeat_reconcile_loop():
-    """Reclassify cluster connectivity from observed heartbeats only.
+    """Ask each cluster's Prometheus whether it is there, then reclassify.
 
-    Never fabricates ``last_heartbeat`` freshness — disconnects become
-    degraded/stale/offline after configured thresholds.
+    Never fabricates ``last_heartbeat`` freshness: only an answer records a
+    signal, and without one the cluster becomes degraded/stale/offline after the
+    configured thresholds.
     """
     while True:
         try:
             async with database.AsyncSessionLocal() as db:
+                rows = await db.execute(
+                    select(models.Cluster.id, models.Cluster.prometheus_url).where(
+                        models.Cluster.prometheus_url.is_not(None),
+                        models.Cluster.prometheus_url != "",
+                        models.Cluster.status != models.ClusterStatus.MAINTENANCE,
+                    )
+                )
+                targets = [(row.id, row.prometheus_url) for row in rows]
+            # No database connection is held while the clusters are asked.
+            answered = await probe_clusters(targets) if targets else []
+            async with database.AsyncSessionLocal() as db:
+                for cluster_id in answered:
+                    await crud.update_cluster_heartbeat(
+                        db,
+                        cluster_id,
+                        source=HEARTBEAT_SOURCE_PROMETHEUS,
+                    )
                 updated = await crud.reconcile_cluster_heartbeats(db)
                 if updated:
                     logger.info("Reconciled connectivity status for %s clusters", updated)
         except Exception as e:
             logger.warning(f"Heartbeat reconcile failed: {e}")
-        await asyncio.sleep(30)
+        await asyncio.sleep(probe_interval_seconds())
 
 
 async def startup_event():
@@ -735,6 +758,7 @@ async def invoke_agent(request: InvocationRequest):
                             )
 
                     elif node_name in [
+                        "evidence_team",
                         "kubernetes_agent",
                         "logs_agent",
                         "metrics_agent",
@@ -1998,12 +2022,12 @@ async def _run_graph_impl(
                 
                     # Format a clean log line for the UI
                     timestamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
-                    log_line = f"[{timestamp}] 🤖 AGENT_{node_name.upper()}: Step execution started."
+                    log_line = f"[{timestamp}] 🤖 AGENT_{node_name.upper()}: Step finished."
                 
-                    if node_name == "investigation_swarm":
-                        log_line = f"[{timestamp}] 🔍 INVESTIGATION: Querying K8s, Metrics, and Logs in parallel..."
+                    if node_name in ("investigation_swarm", "evidence_team"):
+                        log_line = f"[{timestamp}] 🔍 INVESTIGATION: Specialists finished checking their sources."
                     elif node_name == "reflector":
-                        log_line = f"[{timestamp}] 🧠 REFLECTOR: Correlating findings and forming hypothesis..."
+                        log_line = f"[{timestamp}] 🧠 REFLECTOR: Finished weighing the findings."
                 
                     # Push to Redis for potential low-latency UI needs
                     state_store.append_log(session_id, log_line)

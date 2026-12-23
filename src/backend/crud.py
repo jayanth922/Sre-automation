@@ -405,19 +405,25 @@ async def update_cluster_heartbeat(
     reason: Optional[str] = None,
 ):
     """Record an observed connectivity signal and derive status from it."""
-    from sre_agent.cluster_heartbeat import evaluate_heartbeat
+    from sre_agent.cluster_heartbeat import (
+        HEARTBEAT_SOURCE_ALERTMANAGER,
+        evaluate_heartbeat,
+    )
 
     now = datetime.now(timezone.utc)
     evaluation = evaluate_heartbeat(now, source=source, now=now)
+    values = {
+        "last_heartbeat": now,
+        "status": evaluation.status,
+        "heartbeat_source": source,
+        "heartbeat_reason": reason or evaluation.reason,
+    }
+    if source == HEARTBEAT_SOURCE_ALERTMANAGER:
+        values["last_alert_at"] = now
     stmt = (
         models.Cluster.__table__.update()
         .where(models.Cluster.id == cluster_id)
-        .values(
-            last_heartbeat=now,
-            status=evaluation.status,
-            heartbeat_source=source,
-            heartbeat_reason=reason or evaluation.reason,
-        )
+        .values(**values)
     )
     await db.execute(stmt)
     await db.commit()
@@ -775,6 +781,56 @@ async def get_incidents_for_cluster(db: AsyncSession, cluster_id: uuid.UUID):
         .order_by(models.Incident.created_at.desc())
     )
     return result.scalars().all()
+
+
+async def get_incident_outcomes(
+    db: AsyncSession, cluster_id: uuid.UUID
+) -> Dict[uuid.UUID, Dict[str, Any]]:
+    """What the act step last recorded, per incident.
+
+    A plan posted for approval after the last act event belongs to a later run,
+    so that act event no longer says how the incident ended. The dashboard's
+    timelineReports applies the same rule to a single incident.
+    """
+    event = models.IncidentTimelineEvent
+    result = await db.execute(
+        select(event.incident_id, event.event_type, event.payload_json)
+        .join(models.Incident, models.Incident.id == event.incident_id)
+        .filter(
+            models.Incident.cluster_id == cluster_id,
+            event.event_type.in_(("act", "approval")),
+        )
+        .order_by(event.incident_id, event.sequence)
+    )
+    outcomes: Dict[uuid.UUID, Dict[str, Any]] = {}
+    for incident_id, event_type, payload_json in result.all():
+        try:
+            report = json.loads(payload_json or "{}").get("act_report")
+        except (ValueError, AttributeError):
+            continue
+        if not isinstance(report, dict):
+            continue
+        if event_type == "approval":
+            outcomes.pop(incident_id, None)
+            continue
+        ran = report.get("live_results")
+        check = report.get("verification")
+        outcomes[incident_id] = {
+            "live_results": [
+                {key: _text(row.get(key)) for key in ("action_type", "target", "status")}
+                for row in (ran if isinstance(ran, list) else [])
+                # The executor found the target already in place: nothing changed.
+                if isinstance(row, dict) and not str(row.get("detail") or "").startswith("no write:")
+            ],
+            "verification": (
+                {"status": _text(check.get("status"))} if isinstance(check, dict) else None
+            ),
+        }
+    return outcomes
+
+
+def _text(value: Any) -> Optional[str]:
+    return None if value is None else str(value)
 
 
 async def set_incident_slack_thread(

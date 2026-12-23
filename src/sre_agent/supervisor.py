@@ -31,11 +31,14 @@ from .incident_timeline import (
 )
 from .llm_utils import create_llm_with_error_handling
 from .narrative import (
+    EVIDENCE_LANES,
+    join_names,
     narrate_chat_greeting,
     narrate_followup_answer,
     narrate_supervisor_handoff,
     narrate_supervisor_plan,
     narrate_supervisor_summary,
+    next_specialists,
 )
 from .output_formatter import create_formatter
 from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
@@ -282,6 +285,17 @@ def _active_visible_specialist_queue(state: AgentState) -> List[str]:
     planned_agents = plan.get("agents_sequence", []) if isinstance(plan, dict) else []
     current_query = state.get("current_query", "")
     return infer_visible_specialist_queue(current_query, planned_agents)
+
+
+def _team_node(team: List[str]) -> str:
+    """The graph node that runs ``team``: its own for one, the group's for more."""
+    if not team:
+        return "FINISH"
+    return team[0] if len(team) == 1 else "evidence_team"
+
+
+def _team_label(team: List[str]) -> str:
+    return join_names([visible_specialist_label(name) for name in team])
 
 
 def _assistant_mode_enabled(state: AgentState) -> bool:
@@ -1005,6 +1019,10 @@ User's query: {current_query}
             visible_queue = _active_visible_specialist_queue({**state, "metadata": {**metadata, "investigation_plan": plan_dict}})
             if not visible_queue:
                 visible_queue = ["metrics_agent", "logs_agent"]
+            # Which procedure applies depends on what the evidence shows.
+            visible_queue = sorted(
+                visible_queue, key=lambda name: name not in EVIDENCE_LANES
+            )
 
             plan_query = state.get("current_query", "Incident investigation")
             plan_alert = state.get("alert_context")
@@ -1066,10 +1084,11 @@ User's query: {current_query}
                 }
             else:
                 # Simple plan - start execution
-                next_agent = visible_queue[0] if visible_queue else "FINISH"
+                team = next_specialists(visible_queue, [])
+                next_agent = _team_node(team)
                 plan_text = self._format_plan_markdown(plan)
                 supervisor_thought = (
-                    f"Alright team, let's execute the plan. I'm going to bring in {visible_specialist_label(next_agent)} first to start pulling evidence."
+                    f"Starting the plan with {_team_label(team)}."
                 )
 
                 handoff_narrative = ""
@@ -1077,7 +1096,8 @@ User's query: {current_query}
                     try:
                         handoff_narrative = await narrate_supervisor_handoff(
                             self.llm,
-                            next_agent=next_agent,
+                            next_agent=team[0],
+                            team=team,
                             objective=plan_query,
                             alert_context=plan_alert,
                             prior_findings={},
@@ -1089,8 +1109,9 @@ User's query: {current_query}
                 decision_content, decision_payload = build_supervisor_decision_content(
                     next_agent,
                     f"Executing plan step 1: {plan.steps[0] if plan.steps else 'Start'}",
-                    visible_queue[1:],
+                    [name for name in visible_queue if name not in team],
                     narrative=handoff_narrative,
+                    team=team if len(team) > 1 else (),
                 )
                 await emit_timeline_event(
                     incident_id,
@@ -1117,7 +1138,8 @@ User's query: {current_query}
                         "plan_step": 0,
                         "plan_text": plan_text,
                         "show_plan": True,
-                        "current_specialist": next_agent,
+                        "current_specialist": team[0],
+                        "next_agents": team,
                     },
                     **state_updates_from_interrupt,
                 }
@@ -1128,11 +1150,8 @@ User's query: {current_query}
             if not visible_queue:
                 visible_queue = ["metrics_agent", "logs_agent"]
 
-            next_agent = None
-            for candidate in visible_queue:
-                if candidate not in agents_invoked:
-                    next_agent = candidate
-                    break
+            team = next_specialists(visible_queue, agents_invoked)
+            next_agent = _team_node(team)
 
             # Plan steps are written for the *visible* queue, so the step
             # pointer counts only visible specialists. `agents_invoked` also
@@ -1141,7 +1160,7 @@ User's query: {current_query}
             # handing off step N.
             visible_invoked = len(filter_visible_specialists(agents_invoked))
 
-            if not next_agent:
+            if not team:
                 # Plan complete
                 supervisor_thought = (
                     "Okay, the team has finished gathering intel. I'm going to take all these findings and synthesize the final summary."
@@ -1180,18 +1199,19 @@ User's query: {current_query}
                 }
             else:
                 # Continue with next agent in plan
-                step_description = plan.steps[visible_invoked] if visible_invoked < len(plan.steps) else f"Execute {next_agent}"
+                step_description = plan.steps[visible_invoked] if visible_invoked < len(plan.steps) else f"Ask {_team_label(team)}"
                 supervisor_thought = (
-                    f"Good work so far, but we need more data. {visible_specialist_label(next_agent)}, can you take over?"
+                    f"We need more evidence. Asking {_team_label(team)} next."
                 )
 
-                remaining_agents = [agent for agent in visible_queue if agent != next_agent and agent not in agents_invoked]
+                remaining_agents = [agent for agent in visible_queue if agent not in team and agent not in agents_invoked]
 
                 handoff_narrative = ""
                 try:
                     handoff_narrative = await narrate_supervisor_handoff(
                         self.llm,
-                        next_agent=next_agent,
+                        next_agent=team[0],
+                        team=team,
                         objective=state.get("current_query", "the incident"),
                         alert_context=state.get("alert_context"),
                         prior_findings=state.get("agent_results", {}) or {},
@@ -1206,6 +1226,7 @@ User's query: {current_query}
                     f"Executing plan step {visible_invoked + 1}: {step_description}",
                     remaining_agents,
                     narrative=handoff_narrative,
+                    team=team if len(team) > 1 else (),
                 )
                 await emit_timeline_event(
                     incident_id,
@@ -1230,7 +1251,8 @@ User's query: {current_query}
                         "routing_reasoning": f"Executing plan step {visible_invoked + 1}: {step_description}",
                         "plan_step": visible_invoked,
                         "specialist_queue": visible_queue,
-                        "current_specialist": next_agent,
+                        "current_specialist": team[0],
+                        "next_agents": team,
                     },
                     **state_updates_from_interrupt,
                 }
