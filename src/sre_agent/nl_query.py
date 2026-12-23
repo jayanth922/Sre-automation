@@ -394,12 +394,18 @@ def plan_for_profile(
     if re.search(r"\b(database|db|provider)\b", q):
         return refuse(_WHAT_IT_READS)
     kind = _console_kind(q)
-    if kind is None or (not named and re.search(r"\bpayments?\b", q)):
+    if kind is None or (not named and re.search(r"(?<![\w-])payments?(?![\w-])", q)):
         return refuse(_WHAT_IT_READS)
     unknown = re.search(r"(?<![\w-])[\w-]+-(?:service|svc|api|gateway)(?![\w-])", q)
+    if unknown and known:
+        return refuse(
+            f"No service called {unknown.group(0)} has had requests lately. "
+            f"The ones it can see are {', '.join(sorted(known))}."
+        )
     if unknown:
-        listed = f" The ones it can see are {', '.join(sorted(known))}." if known else ""
-        return refuse(f"No service called {unknown.group(0)} has had requests lately.{listed}")
+        # The list of services could not be read, so the name cannot be checked.
+        # Ask for it as written: a wrong one comes back as "no reading".
+        named = [unknown.group(0)]
     window, why = _console_window(q)
     if window is None:
         return refuse(why)

@@ -154,3 +154,14 @@ def test_memory_of_one_service_says_it_is_the_whole_cluster():
 
     assert plan.valid and plan.service is None
     assert "whole cluster" in plan.note
+
+
+def test_a_named_service_is_asked_for_as_written_when_the_list_cannot_be_read():
+    """No list means the name cannot be checked, not that it is wrong. And
+    "payment-service" is a service, not a question about payments."""
+    plan = plan_for_profile("p95 latency for payment-service over the last 10 minutes", PROFILE, [])
+
+    assert plan.valid, plan.reason
+    assert plan.service == "payment-service"
+    assert plan.window == "10m"
+    assert '"payment-service"' in plan.promql
