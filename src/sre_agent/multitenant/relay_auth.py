@@ -34,6 +34,8 @@ NOTION_API_KEY_HEADER = "X-Sentinel-Relay-Notion-Key"
 NOTION_DATABASE_ID_HEADER = "X-Sentinel-Relay-Notion-Database"
 PROMETHEUS_URL_HEADER = "X-Sentinel-Relay-Prometheus-Url"
 LOKI_URL_HEADER = "X-Sentinel-Relay-Loki-Url"
+# base64 of the saved JSON: the names of this cluster's own metrics and labels.
+METRICS_CONFIG_HEADER = "X-Sentinel-Relay-Metrics-Config"
 
 
 _GITHUB = ("github_repo", "github_token")
@@ -48,7 +50,7 @@ _CREDENTIALS_BY_SERVER = {
     "github": _GITHUB,
     "github_exec": _GITHUB,
     "runbooks": _NOTION,
-    "metrics": ("prometheus_url",),
+    "metrics": ("prometheus_url", "metrics_config"),
     "logs": ("loki_url",),
 }
 
@@ -62,6 +64,7 @@ _HEADER_BY_CREDENTIAL = {
     "notion_database_id": NOTION_DATABASE_ID_HEADER,
     "prometheus_url": PROMETHEUS_URL_HEADER,
     "loki_url": LOKI_URL_HEADER,
+    "metrics_config": METRICS_CONFIG_HEADER,
 }
 
 
@@ -77,7 +80,7 @@ def relay_headers(
         value = context.credentials.get(name)
         if not value:
             continue
-        if name == "k8s_ca_cert":
-            value = base64.b64encode(value.encode("ascii")).decode("ascii")
+        if name in ("k8s_ca_cert", "metrics_config"):
+            value = base64.b64encode(value.encode("utf-8")).decode("ascii")
         headers[_HEADER_BY_CREDENTIAL[name]] = value
     return headers

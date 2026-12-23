@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 # Every field a cluster must set explicitly in Settings -> AI & metrics before
 # any Prometheus-backed query runs for it. (EXAMPLES below are shown in the UI
@@ -99,6 +99,10 @@ SEVERITY_EXAMPLES: Dict[str, str] = {
     "latency_slo_seconds": "1",
     "latency_slo_target": "0.95",
 }
+
+# Which services customers or revenue depend on, as a JSON list of the names
+# `service_label` carries. Severity rates a failure of one of these higher.
+CRITICAL_SERVICES_KEY = "critical_services"
 
 _LATENCY_SLO_KEYS = ("latency_slo_seconds", "latency_slo_target")
 
@@ -200,6 +204,21 @@ def resolve(raw: Optional[str], namespace: Optional[str] = None) -> Dict[str, st
     return cfg
 
 
+def critical_services(raw: Optional[str]) -> Optional[FrozenSet[str]]:
+    """The services this cluster marked critical, or None if it never said.
+
+    An empty set means "none of them", which is an answer; None is not one, and
+    the severity engine then treats every service as critical.
+    """
+    try:
+        names = json.loads(json.loads(raw or "")[CRITICAL_SERVICES_KEY])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(names, list):
+        return None
+    return frozenset(str(n).strip().lower() for n in names if str(n).strip())
+
+
 def _ns_matcher(c: Dict[str, str]) -> str:
     """`namespace="x"` when the cluster is namespace-scoped, else empty."""
     ns = c.get("namespace") or ""
@@ -279,6 +298,23 @@ def q_sev_errors(
         f'{c["status_label"]}=~"{c["error_regex"]}"',
     )
     return f"sum(rate({c['request_metric']}{sel}[{window}]{_offset(offset)}))"
+
+
+def q_error_ratio(c: Dict[str, str], service: Optional[str], window: str) -> str:
+    """The share of requests that failed, for one service or the whole cluster.
+
+    An error counter has no series until its first error, so without
+    `or vector(0)` a healthy service, or the fresh pod a rollback starts,
+    answers nothing and cannot be verified. `> 0` keeps an idle or unscraped
+    service empty: with no requests there is no ratio.
+    """
+    svc = f'{c["service_label"]}="{service}"' if service else ""
+    err = _sel(c, svc, f'{c["status_label"]}=~"{c["error_regex"]}"')
+    metric = c["request_metric"]
+    return (
+        f"(sum(rate({metric}{err}[{window}])) or vector(0)) "
+        f"/ (sum(rate({metric}{_sel(c, svc)}[{window}])) > 0)"
+    )
 
 
 def _offset(offset: Optional[str]) -> str:

@@ -108,6 +108,7 @@ async def _severity_telemetry_node(
     # no labels from the real object, which left `service` empty and made this
     # node a no-op in production while every test still passed.
     from .act_phase import _get
+    from .metrics_profile import critical_services
     from .severity_telemetry import measure_for_incident
 
     metadata = dict(state.get("metadata", {}) or {})
@@ -116,6 +117,13 @@ async def _severity_telemetry_node(
     # Prometheus label values are case-sensitive.
     service = str(_get(labels, "service") or _get(labels, "app") or "").strip()
 
+    marked = critical_services(
+        (getattr(execution_context, "credentials", None) or {}).get("metrics_config")
+    )
+    # Absent when the cluster never said, which the gate reads as "critical".
+    if marked is not None:
+        metadata["critical_services"] = sorted(marked)
+
     cluster_id = getattr(execution_context, "cluster_id", None)
     try:
         telemetry = await measure_for_incident(cluster_id=cluster_id, service=service)
@@ -123,7 +131,7 @@ async def _severity_telemetry_node(
         # Severity degrades to UNKNOWN without these, which only means the
         # plan needs a human. That is never worth failing an investigation for.
         logger.warning("Severity telemetry failed, severity stays unknown: %s", exc)
-        return {}
+        return {"metadata": metadata} if marked is not None else {}
 
     if not telemetry:
         logger.info(
@@ -132,7 +140,7 @@ async def _severity_telemetry_node(
             service,
             cluster_id,
         )
-        return {}
+        return {"metadata": metadata} if marked is not None else {}
     metadata["severity_telemetry"] = telemetry
     return {"metadata": metadata}
 
@@ -971,7 +979,10 @@ async def _act_gate_node(
                                 execution_context
                             )
                         reading_before = await reading_before_write(
-                            state, metrics_caller, write_started=started
+                            state,
+                            metrics_caller,
+                            write_started=started,
+                            profile=execution_context.metrics_profile(),
                         )
                     except Exception as reading_err:
                         logger.warning(
@@ -1065,6 +1076,7 @@ async def _act_gate_node(
                             metrics_caller,
                             wait_seconds=wait,
                             reading_before=reading_before,
+                            profile=execution_context.metrics_profile(),
                         )
                         logger.info(f"⚙️  ACT: verification → {report_payload['verification']['status']}")
                 except Exception as verify_err:

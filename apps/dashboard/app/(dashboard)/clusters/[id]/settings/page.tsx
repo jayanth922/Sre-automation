@@ -82,7 +82,23 @@ const METRIC_FIELDS: {
   },
 ]
 
+const CRITICAL = "critical_services"
+
+/** The comma list the admin edits, from the JSON list the profile stores. */
+function criticalText(saved: string | undefined): string | null {
+  if (saved === undefined) return null
+  try {
+    const names: unknown = JSON.parse(saved)
+    return Array.isArray(names) ? names.join(", ") : null
+  } catch {
+    return null
+  }
+}
+
+const splitNames = (text: string) => [...new Set(text.split(",").map((n) => n.trim()).filter(Boolean))]
+
 interface MetricFieldDiscovery {
+  by_label?: Record<string, string[]>
   candidates?: string[]
   suggestion?: string | null
   note?: string | null
@@ -136,6 +152,8 @@ export default function SettingsPage() {
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [discovery, setDiscovery] = useState<Record<string, MetricFieldDiscovery> | null>(null)
+  // null: never said, so the agent treats every service as critical.
+  const [critical, setCritical] = useState<string | null>(null)
   const [discovering, setDiscovering] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [slackTeamId, setSlackTeamId] = useState<string | null>(null)
@@ -205,7 +223,9 @@ export default function SettingsPage() {
       llm_router_enabled: cluster.llm_router_enabled ?? false,
     })
     try {
-      setMetrics(cluster.metrics_config ? (JSON.parse(cluster.metrics_config) as Record<string, string>) : {})
+      const saved = cluster.metrics_config ? (JSON.parse(cluster.metrics_config) as Record<string, string>) : {}
+      setMetrics(saved)
+      setCritical(criticalText(saved[CRITICAL]))
     } catch {
       setMetrics({})
     }
@@ -255,6 +275,7 @@ export default function SettingsPage() {
         const v = (metrics[f.key] ?? "").trim()
         if (v) cleanMetrics[f.key] = v
       }
+      if (critical !== null) cleanMetrics[CRITICAL] = JSON.stringify(splitNames(critical))
       await api.patch(`/clusters/${id}`, {
         name: endpoints.name || undefined,
         // Sent blank so they can be cleared, once the saved values have loaded.
@@ -308,6 +329,8 @@ export default function SettingsPage() {
   const working = conns?.filter((c) => c.ok === true).length ?? 0
   const required = METRIC_FIELDS.filter((f) => !f.optional)
   const optional = METRIC_FIELDS.filter((f) => f.optional)
+  const marked = new Set(splitNames(critical ?? ""))
+  const suggestedServices = (discovery?.[CRITICAL]?.by_label?.[metrics.service_label ?? ""] ?? []).filter((n) => !marked.has(n))
 
   const metricField = (f: (typeof METRIC_FIELDS)[number]) => {
     const d = discovery?.[f.key]
@@ -384,13 +407,13 @@ export default function SettingsPage() {
               <Field id="set-k8s-server" label="Kubernetes API server">
                 <input id="set-k8s-server" className="sx-input" placeholder="https://host:6443" value={endpoints.k8s_api_server} onChange={(e) => setEndpoints({ ...endpoints, k8s_api_server: e.target.value })} />
               </Field>
-              <Field id="set-k8s-token" label="Kubernetes token" help="Only used to read the cluster. Fixes run with this deployment's own credentials, and are refused if those point at a different API server. A saved token is never shown.">
+              <Field id="set-k8s-token" label="Kubernetes token" help="The agent reads this cluster and runs approved fixes with this token, so it can do only what the token allows. A saved token is never shown.">
                 <input id="set-k8s-token" className="sx-input" placeholder={cluster?.k8s_api_server ? KEEP : "Service account token"} value={endpoints.k8s_token} onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
               <Field id="set-repo" label="GitHub repository">
                 <input id="set-repo" className="sx-input" placeholder="org/repo" value={endpoints.github_repo} onChange={(e) => setEndpoints({ ...endpoints, github_repo: e.target.value })} />
               </Field>
-              <Field id="set-gh-token" label="GitHub token" help="Only used to read the repository. Pull requests are opened with this deployment's own token, and refused if that writes to a different repository. A saved token is never shown.">
+              <Field id="set-gh-token" label="GitHub token" help="The agent reads the repository and opens pull requests with this token, so it needs write access to code and pull requests. A saved token is never shown.">
                 <input id="set-gh-token" className="sx-input" placeholder={cluster?.github_repo ? KEEP : "ghp_…"} value={endpoints.github_token} onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
             </div>
@@ -500,6 +523,44 @@ export default function SettingsPage() {
                   target, every fix waits for a person.
                 </p>
               </div>
+              <Field
+                id="set-critical"
+                label="Critical services"
+                help="Services your customers or revenue depend on. A failure in one of these is rated more severe."
+              >
+                <select
+                  id="set-critical"
+                  className="sx-input"
+                  value={critical === null ? "all" : "some"}
+                  onChange={(e) => setCritical(e.target.value === "all" ? null : "")}
+                >
+                  <option value="all">Treat every service as critical</option>
+                  <option value="some">Only the ones I name</option>
+                </select>
+                {critical !== null && (
+                  <>
+                    <input
+                      className="sx-input"
+                      style={{ marginTop: 8 }}
+                      aria-label="Names of the critical services, separated by commas"
+                      placeholder="Service names, separated by commas"
+                      value={critical}
+                      onChange={(e) => setCritical(e.target.value)}
+                    />
+                    {suggestedServices.length > 0 && (
+                      <div className="sx-row" style={{ marginTop: 6, flexWrap: "wrap" }}>
+                        <span className="sx-help" style={{ margin: 0 }}>Found on your Prometheus:</span>
+                        {suggestedServices.map((name) => (
+                          <button key={name} type="button" className="sx-btn small" onClick={() => setCritical([...splitNames(critical), name].join(", "))}>
+                            Add {name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {splitNames(critical).length === 0 && <p className="sx-help">Saved empty, no service counts as critical.</p>}
+                  </>
+                )}
+              </Field>
               {optional.map(metricField)}
             </div>
           )}

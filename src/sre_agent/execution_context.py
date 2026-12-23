@@ -73,7 +73,7 @@ def cluster_environment(cluster: Any) -> str:
     return _normalized_environment(_value(cluster, "environment"))
 
 
-# Cluster columns that name or open one of its systems.
+# Cluster columns that name, open or describe one of its systems.
 _CLUSTER_CREDENTIALS = (
     "k8s_api_server",
     "k8s_token",
@@ -84,6 +84,7 @@ _CLUSTER_CREDENTIALS = (
     "notion_database_id",
     "prometheus_url",
     "loki_url",
+    "metrics_config",
 )
 
 
@@ -222,6 +223,15 @@ class ExecutionContext:
             in ("1", "true", "yes"),
             key_version=int(os.getenv("CREDENTIAL_ENCRYPTION_KEY_VERSION", "1")),
         )
+
+    def metrics_profile(self) -> Optional[Dict[str, str]]:
+        """This cluster's own metric names, or None if it has not saved them all."""
+        from . import metrics_profile as mp
+
+        try:
+            return mp.resolve(self.credentials.get("metrics_config"), self.namespace)
+        except (mp.MetricsProfileNotConfigured, mp.MetricsProfileMalformed):
+            return None
 
     def endpoint(self, name: str) -> str:
         endpoint = self.mcp_endpoints.get(name)

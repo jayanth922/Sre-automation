@@ -18,6 +18,8 @@ cluster that saved none gets a clear refusal, never this server's own.
 
 from __future__ import annotations
 
+import base64
+import json
 from contextvars import ContextVar
 from typing import Dict, Iterable, Optional, Tuple
 
@@ -30,6 +32,7 @@ NOTION_API_KEY_HEADER = b"x-sentinel-relay-notion-key"
 NOTION_DATABASE_ID_HEADER = b"x-sentinel-relay-notion-database"
 PROMETHEUS_URL_HEADER = b"x-sentinel-relay-prometheus-url"
 LOKI_URL_HEADER = b"x-sentinel-relay-loki-url"
+METRICS_CONFIG_HEADER = b"x-sentinel-relay-metrics-config"
 # Sent with every tenant connection, not only when a credential is relayed.
 NAMESPACE_HEADER = b"x-sentinel-namespace"
 
@@ -43,6 +46,7 @@ _RELAY_HEADER_NAMES = {
     NOTION_DATABASE_ID_HEADER: "notion_database_id",
     PROMETHEUS_URL_HEADER: "prometheus_url",
     LOKI_URL_HEADER: "loki_url",
+    METRICS_CONFIG_HEADER: "metrics_config",
     NAMESPACE_HEADER: "namespace",
 }
 
@@ -64,3 +68,14 @@ def capture_relay_credentials(headers: Iterable[Tuple[bytes, bytes]]) -> None:
 def get_relay_credential(name: str) -> Optional[str]:
     """A credential relayed for the in-flight connection, if any."""
     return _relay_credentials.get().get(name)
+
+
+def get_metrics_config() -> Dict[str, str]:
+    """What this cluster calls its own metrics and labels; empty if not saved."""
+    try:
+        saved = json.loads(base64.b64decode(get_relay_credential("metrics_config") or ""))
+    except ValueError:
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {k: v.strip() for k, v in saved.items() if isinstance(v, str) and v.strip()}

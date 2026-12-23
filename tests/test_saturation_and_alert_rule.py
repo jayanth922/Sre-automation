@@ -65,9 +65,22 @@ def _client(answer):
     return client
 
 
-def _golden(answer, **kwargs):
+# What the cluster's settings say its metrics are called.
+SAVED_NAMES = {
+    "service_label": "service",
+    "request_metric": "http_requests_total",
+    "status_label": "status",
+    "error_regex": "5..",
+    "latency_histogram": "http_request_duration_seconds",
+}
+
+
+def _golden(answer, names=SAVED_NAMES, **kwargs):
     client = _client(answer)
-    with patch.object(prom, "get_prom_client", return_value=client):
+    with (
+        patch.object(prom, "get_prom_client", return_value=client),
+        patch.object(prom, "get_metrics_config", return_value=names),
+    ):
         payload = json.loads(
             asyncio.run(
                 prom.get_golden_signals(
@@ -159,6 +172,28 @@ def test_a_cluster_with_no_usage_series_says_saturation_is_unknown():
     for reading in ("cpu_cores", "memory_bytes", "cpu_limit_cores", "memory_limit_bytes"):
         assert saturation[reading]["no_data"] is True
     assert payload["latency"]["no_data"] is True
+
+
+def test_golden_signals_are_read_with_the_names_the_cluster_saved():
+    names = {
+        "service_label": "app", "request_metric": "web_hits_total", "status_label": "code",
+        "error_regex": "[45]..", "latency_histogram": "web_seconds",
+    }
+    payload, queries = _golden(lambda q: _sample(1), names=names)
+    assert 'web_seconds_bucket{app="checkout-service"}' in payload["latency"]["query"]
+    assert payload["traffic"]["query"] == 'sum(rate(web_hits_total{app="checkout-service"}[5m]))'
+    assert 'code=~"[45].."' in payload["errors"]["query"]
+    assert not any("http_request" in q for q in queries)
+
+
+def test_a_signal_whose_names_were_not_saved_is_not_asked_and_says_so():
+    payload, queries = _golden(lambda q: [], names={"service_label": "app", "request_metric": "web_hits_total"})
+    assert "latency_histogram" in payload["latency"]["not_configured"]
+    assert "status_label" in payload["errors"]["not_configured"]
+    assert payload["traffic"]["no_data"] is True
+    assert not any("None" in q for q in queries)
+    bare, _ = _golden(lambda q: [], names={})
+    assert all("NOT MEASURED" in bare[k]["not_configured"] for k in ("latency", "traffic", "errors"))
 
 
 def test_every_saturation_query_stays_inside_the_tenant_namespace():

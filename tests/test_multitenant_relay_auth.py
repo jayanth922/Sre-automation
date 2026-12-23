@@ -46,6 +46,7 @@ EVERYTHING = {
     "notion_database_id": "notion-db",
     "prometheus_url": "http://prometheus.acme",
     "loki_url": "http://loki.acme",
+    "metrics_config": '{"service_label": " app ", "latency_histogram": "", "request_metric": "web_hits_total"}',
 }
 _K8S = {"k8s_api_server", "k8s_token", "k8s_ca_cert"}
 _GITHUB = {"github_token", "github_repo"}
@@ -75,7 +76,7 @@ def test_every_connection_carries_the_tenant_identity():
         ("github", _GITHUB),
         ("github_exec", _GITHUB),
         ("runbooks", {"notion_api_key", "notion_database_id"}),
-        ("metrics", {"prometheus_url"}),
+        ("metrics", {"prometheus_url", "metrics_config"}),
         ("logs", {"loki_url"}),
         ("sandbox", set()),
         ("some_new_server", set()),
@@ -84,7 +85,7 @@ def test_every_connection_carries_the_tenant_identity():
 def test_each_server_receives_only_what_it_needs(server_name, names):
     received = _received(server_name, **EVERYTHING)
     assert set(received) == names
-    for name in names - {"k8s_ca_cert"}:
+    for name in names - {"k8s_ca_cert", "metrics_config"}:
         assert received[name] == EVERYTHING[name]
 
 
@@ -92,6 +93,19 @@ def test_the_ca_certificate_survives_the_header():
     received = _received("k8s", **EVERYTHING)["k8s_ca_cert"]
     assert "\n" not in received
     assert base64.b64decode(received).decode() == EVERYTHING["k8s_ca_cert"]
+
+
+def test_the_metrics_server_reads_the_names_the_cluster_saved():
+    edge = _edge_module()
+
+    def names(**credentials):
+        headers = relay_auth.relay_headers("metrics", _context(**credentials))
+        edge.capture_relay_credentials((k.encode(), v.encode()) for k, v in headers.items())
+        return edge.get_metrics_config()
+
+    assert names(**EVERYTHING) == {"service_label": "app", "request_metric": "web_hits_total"}
+    assert names(prometheus_url="http://prometheus.acme") == {}
+    assert names(metrics_config="not json") == {}
 
 
 def test_a_repository_without_a_token_is_still_relayed():

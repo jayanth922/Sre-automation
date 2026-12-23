@@ -17,6 +17,7 @@ from .tenant_http import tenant_client
 
 _TIMEOUT = 10.0
 _MAX_CANDIDATES = 10
+_MAX_SERVICES = 100
 
 
 class MetricsDiscoveryError(Exception):
@@ -117,6 +118,8 @@ async def discover_metrics_profile(prometheus_url: str, namespace: Optional[str]
         "error_regex": {"suggestion": None, "note": None},
         "cpu_query": {"suggestion": None, "note": None},
         "mem_query": {"suggestion": None, "note": None},
+        # The names each service label carries, for marking the critical ones.
+        "critical_services": {"by_label": {}, "note": None},
     }
 
     async with tenant_client(_TIMEOUT) as client:
@@ -141,9 +144,16 @@ async def discover_metrics_profile(prometheus_url: str, namespace: Optional[str]
         top_status_label: Optional[str] = None
 
         if top_request_metric:
+            scoped = f'{top_request_metric}{{namespace="{namespace}"}}' if namespace else top_request_metric
             series_labels = await _series_labels(client, base, top_request_metric)
             service_candidates = _rank(series_labels, ["service", "app", "job", "deployment", "container"])
             result["service_label"]["candidates"] = service_candidates
+            for label in service_candidates:
+                # Not every scrape carries a namespace label.
+                names = await _label_values(client, base, label, scoped) or await _label_values(
+                    client, base, label, top_request_metric
+                )
+                result["critical_services"]["by_label"][label] = names[:_MAX_SERVICES]
             if not service_candidates:
                 result["service_label"]["note"] = f"No label on {top_request_metric} looked like a service name"
 

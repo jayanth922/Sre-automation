@@ -809,12 +809,16 @@ async def cluster_nl_query(
     arbitrary code), then runs the *validated* query against this cluster's
     Prometheus. A cluster without a complete profile gets a reason, not an
     answer computed from some other application's metric names."""
-    from sre_agent.nl_query import plan_for_profile
-
     cluster = await _load_cluster(cluster_id, user, db)
     question = str((payload or {}).get("question", "")).strip()
     if not question:
         raise HTTPException(status_code=400, detail="question is required")
+    return await ask_metrics(cluster, question)
+
+
+async def ask_metrics(cluster: Any, question: str) -> Dict[str, Any]:
+    """Plan, check and run one metric question on `cluster`. Also behind Slack."""
+    from sre_agent.nl_query import plan_for_profile
 
     result: Dict[str, Any] = {
         "question": question,

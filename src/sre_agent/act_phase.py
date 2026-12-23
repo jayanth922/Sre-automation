@@ -82,9 +82,6 @@ from .severity_engine import (
 
 logger = logging.getLogger(__name__)
 
-# Services whose failure is inherently customer- and revenue-facing.
-_REVENUE_SERVICES = {"checkout", "checkout-service", "payment", "payment-service"}
-
 _RISK_BY_LEVEL = {"low": 2.0, "medium": 5.0, "high": 8.0}
 
 
@@ -454,8 +451,8 @@ class ActReport:
 def extract_incident_signals(state: Any) -> IncidentSignals:
     """Map graph state to severity signals using measured evidence only.
 
-    Alert severity labels may inform qualitative business scope (e.g. known
-    revenue services) but must never invent error_rate / burn_rate / breadth.
+    Business scope comes from the services this cluster marked critical in its
+    settings. Labels must never invent error_rate / burn_rate / breadth.
     Missing telemetry remains ``None`` so the severity engine escalates to
     UNKNOWN instead of fabricating calm or critical numbers.
     """
@@ -468,20 +465,29 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
     ).lower()
 
     service = str(labels.get("service") or labels.get("app") or "").lower()
-    revenue = service in _REVENUE_SERVICES if service else None
-    if revenue is not None:
+    revenue: Optional[bool] = None
+    if service:
+        # A cluster that never said which services are critical has each one
+        # treated as critical: understating an outage is the dangerous error.
+        marked = _get(_get(state, "metadata", {}), "critical_services")
+        revenue = service in marked if marked is not None else True
+        scope_source = (
+            f"cluster_settings:{service}"
+            if marked is not None
+            else f"cluster_settings:no critical services marked, so {service} is treated as one"
+        )
         links.append(
             evidence(
                 "revenue_impacting",
                 revenue,
-                source=f"service_catalog:{service or 'unknown'}",
+                source=scope_source,
             )
         )
         links.append(
             evidence(
                 "user_facing",
                 revenue,
-                source=f"service_catalog:{service or 'unknown'}",
+                source=scope_source,
             )
         )
 
@@ -1523,15 +1529,19 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _error_rate_promql(state: Any) -> str:
-    """The fallback probe's query: the service's error rate over 5 minutes."""
-    from .nl_query import QueryIntent, build_promql
+_NO_METRIC_NAMES = "this cluster's metric names are not all set in its settings"
+
+
+def _error_rate_promql(state: Any, profile: Optional[Dict[str, str]]) -> str:
+    """The fallback probe's query: the service's error rate over 5 minutes, or
+    nothing for a cluster that has not said what its metrics are called."""
+    from .metrics_profile import q_error_ratio
     from .skill_store import signature_from_alert
 
+    if not profile:
+        return ""
     service = signature_from_alert(_get(state, "alert_context")).service
-    return build_promql(
-        QueryIntent("error_rate", None if service == "unknown" else service, "5m")
-    )
+    return q_error_ratio(profile, None if service == "unknown" else service, "5m")
 
 
 def needs_reading_before_write(
@@ -1555,7 +1565,11 @@ def needs_reading_before_write(
 
 
 async def reading_before_write(
-    state: Any, tool_caller: Any, *, write_started: Optional[bool]
+    state: Any,
+    tool_caller: Any,
+    *,
+    write_started: Optional[bool],
+    profile: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """The error rate the fallback probe compares against, or why none was taken.
 
@@ -1570,7 +1584,7 @@ async def reading_before_write(
 
     from .verification import parse_prom_value
 
-    promql = _error_rate_promql(state)
+    promql = _error_rate_promql(state, profile)
     reading: Dict[str, Any] = {"value": None, "taken_at": None, "promql": promql}
     if write_started is not False:
         reading["not_taken"] = (
@@ -1578,6 +1592,9 @@ async def reading_before_write(
             if write_started
             else "Temporal could not say whether the write had already started"
         )
+        return reading
+    if not promql:
+        reading["not_taken"] = _NO_METRIC_NAMES
         return reading
     try:
         response = await tool_caller("get_metric", {"query": promql})
@@ -1596,6 +1613,7 @@ async def verify_live(
     tool_caller: Any,
     wait_seconds: int = 0,
     reading_before: Optional[Dict[str, Any]] = None,
+    profile: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Confirm a remediation worked by waiting for the incident's alert to clear.
 
@@ -1608,7 +1626,12 @@ async def verify_live(
     testable without a live cluster.
     """
     from .skill_store import signature_from_alert
-    from .verification import alert_state_promql, verify_alert_cleared, verify_remediation
+    from .verification import (
+        VerificationOutcome,
+        alert_state_promql,
+        verify_alert_cleared,
+        verify_remediation,
+    )
 
     alert = _get(state, "alert_context")
     service = signature_from_alert(alert).service
@@ -1651,7 +1674,7 @@ async def verify_live(
             "alert_name": alert_name,
         }
 
-    promql = _error_rate_promql(state)
+    promql = _error_rate_promql(state, profile)
     threshold = float(os.getenv("VERIFY_ERROR_THRESHOLD", "0.05"))
 
     # The verdict reads only the current value against the threshold; the
@@ -1664,6 +1687,17 @@ async def verify_live(
         "promql": promql,
         "not_taken": "no reading was taken before the write",
     }
+    if not promql:
+        return {
+            **asdict(
+                VerificationOutcome(
+                    "UNKNOWN", None, None, threshold, 0.0, f"not measured: {_NO_METRIC_NAMES}"
+                )
+            ),
+            "promql": promql,
+            "signal": "error_rate",
+            "original_reading": before,
+        }
     value = before.get("value")
     outcome = await verify_remediation(
         promql,

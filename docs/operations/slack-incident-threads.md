@@ -30,8 +30,8 @@ the same persisted gates and mutation boundary as the API.
   to incidents, and routes replies.
 - [`war_room_service.py`](../../src/sre_agent/war_room_service.py) opens threads,
   persists mappings, and forwards incident events.
-- [`nl_query.py`](../../src/sre_agent/nl_query.py) validates bounded PromQL
-  templates before execution.
+- [`nl_query.py`](../../src/sre_agent/nl_query.py) answers metric questions
+  from the metric names saved for the cluster, and checks each query before it runs.
 
 ## Configuration
 

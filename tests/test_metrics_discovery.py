@@ -133,3 +133,15 @@ async def test_non_http_status_values_skip_error_regex_suggestion(monkeypatch):
 
     assert result["error_regex"]["suggestion"] is None
     assert result["error_regex"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_the_service_names_are_offered_for_marking_the_critical_ones(monkeypatch):
+    metric = "web_requests_total"
+    _install(monkeypatch, {
+        "__name__": {"status": "success", "data": [metric]},
+        ("series", metric): {"status": "success", "data": [{"__name__": metric, "app": "cart"}]},
+        ("values", "app"): {"status": "success", "data": ["cart", "search"]},
+    })
+    found = await discover_metrics_profile(BASE, "shop")
+    assert found["critical_services"]["by_label"] == {"app": ["cart", "search"]}

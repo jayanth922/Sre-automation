@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Union
 from mcp.server.fastmcp import FastMCP
 from prometheus_api_client import PrometheusConnect
 from pydantic import BaseModel, Field
+from relay_credentials import get_metrics_config
 from telemetry_target import Target, saved_target
 
 # Configure logging
@@ -134,12 +135,12 @@ def _mark_no_data(payload: Dict[str, Any], series: Any) -> Dict[str, Any]:
 
 
 def _saturation_candidates(
-    service: str, namespace: Optional[str], cpu_metric: str, memory_metric: str
+    service: str, namespace: Optional[str]
 ) -> Dict[str, List[str]]:
     """PromQL for each saturation reading, best source first.
 
     cAdvisor's per-container series come first. Not every cluster scrapes it
-    (Meridian scrapes its services and kube-state-metrics, nothing else), so the
+    (some scrape only their services and kube-state-metrics), so the
     process metrics every official Prometheus client library exports follow,
     under the scrape job named for the service. Every candidate stays inside the
     namespace when one is given: a `namespace` label where the scrape attaches
@@ -159,9 +160,9 @@ def _saturation_candidates(
         f',namespace="{namespace}"' if namespace else ""
     )
     return {
-        "cpu_cores": [f"sum(rate({cpu_metric}{{{pods}}}[5m]))"]
+        "cpu_cores": [f"sum(rate(container_cpu_usage_seconds_total{{{pods}}}[5m]))"]
         + [f"sum(rate(process_cpu_seconds_total{{{s}}}[5m]))" for s in process_scopes],
-        "memory_bytes": [f"sum({memory_metric}{{{pods}}})"]
+        "memory_bytes": [f"sum(container_memory_working_set_bytes{{{pods}}})"]
         + [f"sum(process_resident_memory_bytes{{{s}}})" for s in process_scopes],
         "cpu_limit_cores": [
             f'sum(kube_pod_container_resource_limits{{resource="cpu",{limit_scope}}})'
@@ -172,7 +173,9 @@ def _saturation_candidates(
     }
 
 
-def _scrape_candidates(service: str, namespace: Optional[str]) -> List[str]:
+def _scrape_candidates(
+    service: str, namespace: Optional[str], service_label: str
+) -> List[str]:
     """PromQL for whether the service's own metrics are still being collected.
 
     A `rate(...[5m])` keeps answering for five minutes after scraping stops, so
@@ -185,11 +188,11 @@ def _scrape_candidates(service: str, namespace: Optional[str]) -> List[str]:
     """
     job = f'job="{service}"'
     if not namespace:
-        return [f"min(up{{{job}}})", f'min(up{{service="{service}"}})']
+        return [f"min(up{{{job}}})", f'min(up{{{service_label}="{service}"}})']
     return [
         f'min(up{{{job},namespace="{namespace}"}})',
         f'min(up{{{job},instance=~"{service}[.]{namespace}[.]svc.*"}})',
-        f'min(up{{service="{service}",namespace="{namespace}"}})',
+        f'min(up{{{service_label}="{service}",namespace="{namespace}"}})',
     ]
 
 
@@ -215,6 +218,8 @@ def _reading_text(entry: Dict[str, Any]) -> str:
     there is none. A failed or empty query must never print as a number."""
     if not isinstance(entry, dict):
         return "unreadable"
+    if "not_configured" in entry:
+        return "not configured"
     if "value" not in entry:
         return "query failed" if "error" in entry else "no data"
     if entry.get("no_data"):
@@ -615,12 +620,10 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     """
     Get Golden Signals (Latency, Traffic, Errors, Saturation) for a service.
 
-    Metric names are configurable via environment variables:
-    - PROM_LATENCY_METRIC: histogram metric for latency (default: http_request_duration_seconds_bucket)
-    - PROM_TRAFFIC_METRIC: counter metric for traffic (default: http_requests_total)
-    - PROM_CPU_METRIC: per-container CPU-seconds counter (default: container_cpu_usage_seconds_total)
-    - PROM_MEMORY_METRIC: per-container memory gauge (default: container_memory_working_set_bytes)
-    - PROM_SERVICE_LABEL: label name for service filtering (default: service)
+    Latency, traffic and errors are read with the metric and label names saved
+    in this cluster's settings. A signal whose names were not saved carries
+    `not_configured` naming what is missing: it was not measured, which says
+    nothing about the service.
 
     Saturation is reported as readings, not a verdict: `cpu_cores`,
     `memory_bytes` and, where kube-state-metrics runs, the limits they are
@@ -643,12 +646,8 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
 
     logger.info(f"Getting Golden Signals for service: {service}")
 
-    # Configurable metric names — adapt to any Prometheus deployment
-    latency_metric = os.getenv("PROM_LATENCY_METRIC", "http_request_duration_seconds_bucket")
-    traffic_metric = os.getenv("PROM_TRAFFIC_METRIC", "http_requests_total")
-    cpu_metric = os.getenv("PROM_CPU_METRIC", "container_cpu_usage_seconds_total")
-    memory_metric = os.getenv("PROM_MEMORY_METRIC", "container_memory_working_set_bytes")
-    service_label = os.getenv("PROM_SERVICE_LABEL", "service")
+    names = get_metrics_config()
+    service_label = names.get("service_label", "")
 
     namespace_filter = f',namespace="{namespace}"' if namespace else ""
 
@@ -663,12 +662,19 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     # are a measured zero. `status!=""` keeps the fallback honest: a metric
     # without that label cannot show a 5xx, so it still answers "no data".
     target = f'{service_label}="{service}"{namespace_filter}'
+    requests_metric = names.get("request_metric")
+    status_label = names.get("status_label")
+    needed = {
+        "latency": ("service_label", "latency_histogram"),
+        "traffic": ("service_label", "request_metric"),
+        "errors": ("service_label", "request_metric", "status_label", "error_regex"),
+    }
     queries = {
-        "latency": f'histogram_quantile(0.99, rate({latency_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
-        "traffic": f'sum(rate({traffic_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
+        "latency": f'histogram_quantile(0.99, rate({names.get("latency_histogram")}_bucket{{{target}}}[5m]))',
+        "traffic": f"sum(rate({requests_metric}{{{target}}}[5m]))",
         "errors": (
-            f'sum(rate({traffic_metric}{{{target},status=~"5.."}}[5m]))'
-            f' or 0 * sum(rate({traffic_metric}{{{target},status!=""}}[5m]))'
+            f'sum(rate({requests_metric}{{{target},{status_label}=~"{names.get("error_regex")}"}}[5m]))'
+            f' or 0 * sum(rate({requests_metric}{{{target},{status_label}!=""}}[5m]))'
         ),
     }
 
@@ -695,6 +701,12 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         return await loop.run_in_executor(None, client.custom_query, query)
 
     for signal_name, query in queries.items():
+        missing = [name for name in needed[signal_name] if not names.get(name)]
+        if missing:
+            results[signal_name] = {
+                "not_configured": f"NOT MEASURED: this cluster's settings do not say its {', '.join(missing)}."
+            }
+            continue
         try:
             result = await run(query)
             if first_sample is None and _sample_timestamp(result) is not None:
@@ -734,9 +746,7 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         return entry
 
     saturation: Dict[str, Any] = {}
-    for reading, candidates in _saturation_candidates(
-        service, namespace, cpu_metric, memory_metric
-    ).items():
+    for reading, candidates in _saturation_candidates(service, namespace).items():
         saturation[reading] = await first_answer(f"saturation {reading}", candidates)
     measured = any(
         "value" in saturation.get(reading, {}) for reading in ("cpu_cores", "memory_bytes")
@@ -747,7 +757,7 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         **saturation,
     }
 
-    scrape = await first_answer("scrape", _scrape_candidates(service, namespace))
+    scrape = await first_answer("scrape", _scrape_candidates(service, namespace, service_label or "service"))
     if _reading_text(scrape) == "0":
         scrape["note"] = SCRAPE_DOWN_NOTE
     results["scrape"] = scrape

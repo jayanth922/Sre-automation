@@ -48,6 +48,10 @@ SAVED = {
     "github_repo": "org/repo",
     "github_token": "gh-token",
 }
+METRIC_NAMES = {
+    "service_label": "app", "request_metric": "web_hits_total", "status_label": "code",
+    "error_regex": "5..", "latency_histogram": "web_seconds", "cpu_query": "x", "mem_query": "y",
+}
 CONTEXT = SimpleNamespace(
     organization_id="org-1", cluster_id="cluster-1", environment="production", credentials=SAVED
 )
@@ -609,7 +613,10 @@ def _live_error_rate_run(monkeypatch, started):
     state = _state(plan, alert)
     state["incident_id"] = "incident-live-error-rate"
     state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
-    context = SimpleNamespace(credentials=SAVED, organization_id="org-1", cluster_id="cluster-1", environment="production")
+    context = SimpleNamespace(
+        credentials=SAVED, organization_id="org-1", cluster_id="cluster-1", environment="production",
+        metrics_profile=lambda: METRIC_NAMES,
+    )
     report = asyncio.run(_act_gate_node(state, context))["metadata"]["act_report"]
     return report, events
 
