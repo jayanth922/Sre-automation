@@ -7,7 +7,7 @@ import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote } from "@/components/console/ui"
 import { Markdown } from "@/components/console/Markdown"
-import { cap, type RunbookDetail } from "@/lib/console"
+import { nestBranches, runbookFacts, type RunbookDetail } from "@/lib/console"
 
 export default function RunbookDetailPage() {
   const { id, rid } = useParams<{ id: string; rid: string }>()
@@ -52,12 +52,12 @@ export default function RunbookDetailPage() {
       ) : (
         <div className="sx-console" style={{ marginTop: 24 }}>
           <article className="sx-card">
-            <Markdown text={rb.content} />
+            <div className="sx-runbook"><Markdown text={nestBranches(rb.content)} /></div>
           </article>
           <aside className="sx-side">
-            <div className="sx-kv"><span className="k">Service</span><span className="v">{rb.service}</span></div>
-            <div className="sx-kv"><span className="k">Problem it covers</span><span className="v">{cap(rb.incident_type.replace(/_/g, " "))}</span></div>
-            <div className="sx-kv"><span className="k">Severity</span><span className="v">{rb.severity}</span></div>
+            {runbookFacts(rb).map((f) => (
+              <div className="sx-kv" key={f.label}><span className="k">{f.label}</span><span className="v">{f.text}</span></div>
+            ))}
             {rb.path && rb.path.startsWith("http") && (
               <div className="sx-btnrow">
                 <a href={rb.path} target="_blank" rel="noreferrer" className="sx-btn">Edit in Notion</a>

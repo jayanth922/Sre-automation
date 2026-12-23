@@ -28,20 +28,23 @@ import pytest
 
 from sre_agent.notion_runbooks import (
     NOTION_PAGE_SIZE,
+    _blocks_to_display_markdown,
     _blocks_to_markdown,
     _markdown_to_blocks,
+    _page_to_runbook,
     _rich_text,
     get_notion_runbook,
     list_notion_runbooks,
     upsert_notion_runbook,
 )
+from sre_agent.runbook_authority import parse_runbook
 
 REPO = Path(__file__).resolve().parent.parent
 RUNBOOK_DIR = REPO / "examples" / "meridian" / "runbooks"
 
 
 def notion_echo(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The same blocks as Notion hands them back: with `plain_text` filled in.
+    """The same blocks as Notion hands them back: `plain_text` and `href` filled in.
 
     Blocks we build carry `text.content`; the API response carries both that
     and `plain_text`, which is what the reader uses. Simulating the echo is
@@ -52,14 +55,19 @@ def notion_echo(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         kind = block["type"]
         inner = dict(block[kind])
         inner["rich_text"] = [
-            {**rt, "plain_text": rt["text"]["content"]} for rt in inner.get("rich_text", [])
+            {
+                **rt,
+                "plain_text": rt["text"]["content"],
+                "href": (rt["text"].get("link") or {}).get("url"),
+            }
+            for rt in inner.get("rich_text", [])
         ]
         out.append({**block, kind: inner})
     return out
 
 
 def round_trip(markdown: str) -> str:
-    return _blocks_to_markdown(notion_echo(_markdown_to_blocks(markdown)))
+    return _blocks_to_display_markdown(notion_echo(_markdown_to_blocks(markdown)))
 
 
 # ── Fidelity ────────────────────────────────────────────────────────────────
@@ -74,8 +82,97 @@ def test_shipped_runbook_survives_the_notion_round_trip_byte_for_byte(path: Path
     Exact equality is the right bar here: anything weaker would have passed
     while the writer was dropping every line past the 95th.
     """
-    source = path.read_text()
-    assert round_trip(source).strip() == source.strip()
+    source = _load_publisher().body_of(path.read_text())
+    assert round_trip(source) == source
+
+
+@pytest.mark.parametrize("path", sorted(RUNBOOK_DIR.glob("*.md")), ids=lambda p: p.name)
+def test_every_shipped_runbook_has_the_same_headings_and_nothing_empty(path: Path):
+    publisher = _load_publisher()
+    properties, body = publisher.split_draft(path.read_text())
+    assert set(properties) == {
+        "Alert Name", "Service", "Incident Type", "Severity", "Owner Team", "Escalation Channel",
+    }
+    headings = [line[3:] for line in body.splitlines() if line.startswith("## ")]
+    shared = [h.split(" — ")[0] for h in headings if not h.startswith("Branch ")]
+    assert shared[:6] == [
+        "Summary", "Symptoms", "Diagnosis procedure", "Mitigation", "Verification", "Escalation",
+    ]
+    assert shared[6:] in (["Background"], ["Related signals"])
+    for section in body.split("\n## ")[1:]:
+        assert section.partition("\n")[2].strip(), f"empty section: {section}"
+    # Notion would show these marks as typed.
+    assert "\n| " not in body and "\n### " not in body
+
+
+@pytest.mark.parametrize("path", sorted(RUNBOOK_DIR.glob("*.md")), ids=lambda p: p.name)
+def test_the_agent_may_run_the_same_fixes_after_publishing(path: Path):
+    """The agent's reader drops bold and code marks; the fixes must survive."""
+    body = _load_publisher().body_of(path.read_text())
+    served = _blocks_to_markdown(notion_echo(_markdown_to_blocks(body)))
+
+    def fixes(text: str):
+        return [
+            (b.heading, sorted({(p.tool, p.target) for p in b.prescriptions}))
+            for b in parse_runbook("t", text).branches
+        ]
+
+    assert fixes(served) == fixes(body)
+
+
+def test_formatting_is_written_as_notion_formatting():
+    blocks = _markdown_to_blocks("Act at **0.10** on `up`, see [docs](https://example.com/a), not a*b.")
+    runs = blocks[0]["paragraph"]["rich_text"]
+    assert [(r["text"]["content"], r.get("annotations")) for r in runs] == [
+        ("Act at ", None),
+        ("0.10", {"bold": True}),
+        (" on ", None),
+        ("up", {"code": True}),
+        (", see ", None),
+        ("docs", None),
+        (", not a*b.", None),
+    ]
+    assert runs[5]["text"]["link"] == {"url": "https://example.com/a"}
+
+
+def test_formatting_survives_the_trip():
+    text = "**Use `up` first**, *then* [docs](https://example.com/a)."
+    assert round_trip(text) == text
+
+
+def test_marks_inside_a_code_block_are_left_alone():
+    code = "```\nrate(a[5m]) * 2 ** 3 `x`\n1. not a step\n```"
+    assert len(_markdown_to_blocks(code)) == 1
+    assert round_trip(code) == code
+
+
+def test_blank_lines_do_not_become_empty_paragraphs():
+    blocks = _markdown_to_blocks("a\n\n\nb\n")
+    assert [b["paragraph"]["rich_text"][0]["text"]["content"] for b in blocks] == ["a", "b"]
+
+
+def test_steps_become_a_list_only_when_notion_would_number_them_the_same():
+    kinds = lambda text: [b["type"] for b in _markdown_to_blocks(text)]  # noqa: E731
+    assert kinds("1. a\n2. b") == ["numbered_list_item"] * 2
+    # Notion counts from one, so these would come back renumbered.
+    assert kinds("2. a\n3. b") == ["paragraph"] * 2
+    assert round_trip("2. a\n\n3. b") == "2. a\n\n3. b"
+
+
+def test_an_empty_property_reads_as_a_dash_and_the_rest_are_returned():
+    page = {
+        "id": "p",
+        "properties": {
+            "Name": {"type": "title", "title": [{"plain_text": "OOM"}]},
+            "Alert Name": {"type": "rich_text", "rich_text": [{"plain_text": "MemHigh"}]},
+            "Owner Team": {"type": "select", "select": {"name": "Checkout"}},
+            "Escalation Channel": {"type": "rich_text", "rich_text": []},
+        },
+    }
+    runbook = _page_to_runbook(page)
+    assert runbook["alert_name"] == "MemHigh"
+    assert runbook["owner_team"] == "Checkout"
+    assert runbook["escalation_channel"] == "—"
 
 
 def test_the_writer_has_no_block_limit():
@@ -235,7 +332,7 @@ async def test_reading_a_page_follows_the_cursor_past_the_first_hundred_blocks(n
     runbook = await get_notion_runbook("key", "page-id")
 
     assert runbook["content"].splitlines()[-1] == "line 249"
-    assert len(runbook["content"].splitlines()) == 250
+    assert len(runbook["content"].split("\n\n")) == 250
 
 
 @pytest.mark.asyncio

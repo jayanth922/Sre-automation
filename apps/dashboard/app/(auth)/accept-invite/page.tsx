@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { ErrorNote } from "@/components/console/ui"
+import { SignOut } from "@/components/console/SignOut"
 import { AuthField, AuthShell } from "@/components/auth/AuthShell"
 
 function AcceptInviteForm() {
@@ -62,7 +63,9 @@ function AcceptInviteForm() {
   if (done) {
     return (
       <AuthShell title="Your account is ready" intro="Sign in with the address the invitation was sent to and the password you just chose.">
-        <Link href="/login" className="sx-btn primary">Sign in</Link>
+        {/* This browser may hold someone else's session, often that of whoever
+            sent the invitation. /login would open their dashboard. */}
+        <SignOut className="sx-btn primary">Sign in</SignOut>
       </AuthShell>
     )
   }

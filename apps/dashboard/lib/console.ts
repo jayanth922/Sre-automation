@@ -313,7 +313,46 @@ export interface Runbook {
   service: string
   incident_type: string
   severity: string
+  /** Missing from an API older than these fields. */
+  alert_name?: string
+  owner_team?: string
+  escalation_channel?: string
   path: string
+}
+
+const PROBLEMS: Record<string, string> = {
+  oom: "Out of memory",
+  imagepull: "Image cannot be pulled",
+  crashloop: "Keeps restarting",
+  latency: "Slow responses",
+  dependency: "A service it depends on failing",
+  saturation: "CPU near its limit",
+  overview: "Shared rules",
+}
+
+/** What a runbook covers, in words. A type with no entry is shown as written in Notion. */
+export function problemName(type: string): string {
+  return PROBLEMS[type.toLowerCase()] ?? cap(type.replace(/_/g, " "))
+}
+
+/** Branches are choices inside Mitigation, but Notion stores them at the same heading level. */
+export function nestBranches(markdown: string): string {
+  return markdown.replace(/^## (?=Branch )/gm, "### ")
+}
+
+/** A runbook's properties as labelled lines. Notion's empty ones say so. */
+export function runbookFacts(rb: Runbook): { label: string; text: string }[] {
+  const has = (v: string | undefined) => (v && v !== "—" ? v : null)
+  const words = (v: string | undefined) => { const t = has(v); return t && cap(t.replace(/_/g, " ")) }
+  const facts: [string, string | null, string | undefined][] = [
+    ["Alerts", has(rb.alert_name), rb.alert_name],
+    ["Service", has(rb.service), rb.service],
+    ["Problem it covers", has(rb.incident_type) && problemName(rb.incident_type), rb.incident_type],
+    ["Severity", words(rb.severity), rb.severity],
+    ["Owned by", has(rb.owner_team), rb.owner_team],
+    ["Get help in", has(rb.escalation_channel), rb.escalation_channel],
+  ]
+  return facts.filter(([, , raw]) => raw !== undefined).map(([label, text]) => ({ label, text: text ?? "Not filled in" }))
 }
 
 // ---------------------------------------------------------------------------

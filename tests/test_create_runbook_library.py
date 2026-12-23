@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -26,6 +27,8 @@ sys.modules["create_runbook_library"] = library
 spec.loader.exec_module(library)
 
 ENTRIES = library.load_library(library.DEFAULT_SNAPSHOT, library.DEFAULT_DRAFTS)
+# Longer than one Notion request, so the paging and the append are exercised.
+ENTRIES[0] = replace(ENTRIES[0], body="\n\n".join(f"line {i}" for i in range(150)))
 PARENT = {
     "object": "page",
     "id": "parent-1",
@@ -42,6 +45,7 @@ def _echo(value: Any) -> Any:
         out = {k: _echo(v) for k, v in value.items()}
         if "text" in out and "content" in (out["text"] or {}):
             out["plain_text"] = out["text"]["content"]
+            out["href"] = (out["text"].get("link") or {}).get("url")
         return out
     return value
 
@@ -131,6 +135,17 @@ def test_the_library_is_the_curated_pages_with_the_newest_bodies():
     assert error_rate.source == "high-error-rate.md"
     assert "CheckoutHighErrorRate" in error_rate.properties["Alert Name"]
     assert not any(e.title.startswith("RB-AUTO") for e in ENTRIES)
+
+
+def test_no_page_is_created_with_an_empty_property():
+    for entry in ENTRIES:
+        assert set(entry.properties) == set(library.PROPERTY_TYPES), entry.title
+        assert all(entry.properties.values()), entry.title
+
+
+def test_a_library_page_without_a_draft_is_refused(tmp_path):
+    with pytest.raises(SystemExit, match="no draft for"):
+        library.load_library(library.DEFAULT_SNAPSHOT, tmp_path)
 
 
 def test_a_checkout_error_rate_alert_may_be_rolled_back():

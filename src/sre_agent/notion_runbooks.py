@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -102,6 +103,11 @@ def _page_to_runbook(page: Dict[str, Any]) -> Dict[str, Any]:
         "service": _prop_text(_find(props, "service")) or "—",
         "incident_type": _prop_text(_find(props, "incident type", "incident_type", "type")) or "—",
         "severity": _prop_text(_find(props, "severity")) or "—",
+        "alert_name": _prop_text(_find(props, "alert name", "alert_name")) or "—",
+        "owner_team": _prop_text(_find(props, "owner team", "owner_team", "owner")) or "—",
+        "escalation_channel": _prop_text(
+            _find(props, "escalation channel", "escalation_channel")
+        ) or "—",
         "path": (page.get("url") or "notion"),
     }
 
@@ -191,6 +197,87 @@ def _blocks_to_markdown(blocks: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _styled(rich: List[Dict[str, Any]]) -> str:
+    """Rich text as inline markdown: bold, italics, code and links kept."""
+    out: List[str] = []
+    is_open = {"bold": False, "italic": False}
+    marks = {"bold": "**", "italic": "*"}
+    pending = ""  # trailing space, held so it lands outside a closing marker
+    for run in rich:
+        text = run.get("plain_text", "")
+        if not text.strip():
+            pending += text
+            continue
+        style = run.get("annotations") or {}
+        lead = text[: len(text) - len(text.lstrip())]
+        core = text.strip()
+        for kind in ("italic", "bold"):
+            if is_open[kind] and not style.get(kind):
+                out.append(marks[kind])
+                is_open[kind] = False
+        out.append(pending + lead)
+        for kind in ("bold", "italic"):
+            if style.get(kind) and not is_open[kind]:
+                out.append(marks[kind])
+                is_open[kind] = True
+        if style.get("code"):
+            core = f"`{core}`"
+        if run.get("href"):
+            core = f"[{core}]({run['href']})"
+        out.append(core)
+        pending = text[len(text.rstrip()):]
+    for kind in ("italic", "bold"):
+        if is_open[kind]:
+            out.append(marks[kind])
+    return "".join(out).rstrip()
+
+
+_LIST_BLOCKS = {"bulleted_list_item", "numbered_list_item"}
+_BLOCK_PREFIX = {
+    "heading_1": "# ",
+    "heading_2": "## ",
+    "heading_3": "### ",
+    "bulleted_list_item": "- ",
+    "quote": "> ",
+}
+
+
+def _blocks_to_display_markdown(blocks: List[Dict[str, Any]]) -> str:
+    """The page as markdown for a person to read, formatting included.
+
+    ``_blocks_to_markdown`` is the agent's view: it drops bold, code style and
+    links, and must stay identical to the MCP server's copy. This is the
+    console's view, and the form the runbooks in the repository are kept in.
+    One blank line separates blocks; items of one list stay together.
+    """
+    parts: List[str] = []
+    previous = ""
+    ordinal = 0
+    for block in blocks:
+        kind = block.get("type", "")
+        inner = block.get(kind) if isinstance(block.get(kind), dict) else {}
+        rich = inner.get("rich_text", [])
+        ordinal = ordinal + 1 if kind == "numbered_list_item" else 0
+        if kind == "code":
+            language = inner.get("language", "")
+            fence = "" if language == _DEFAULT_CODE_LANGUAGE else language
+            body = "".join(x.get("plain_text", "") for x in rich)
+            text = f"```{fence}\n{body}\n```"
+        elif kind == "divider":
+            text = "---"
+        else:
+            text = _styled(rich)
+            if not text:
+                continue
+            prefix = f"{ordinal}. " if ordinal else _BLOCK_PREFIX.get(kind, "")
+            text = prefix + text
+        if parts:
+            parts.append("\n" if kind == previous and kind in _LIST_BLOCKS else "\n\n")
+        parts.append(text)
+        previous = kind
+    return "".join(parts)
+
+
 async def get_notion_runbook(api_key: str, page_id: str) -> Dict[str, Any]:
     async with httpx.AsyncClient(timeout=12.0) as client:
         page_resp = await _read(
@@ -199,7 +286,7 @@ async def get_notion_runbook(api_key: str, page_id: str) -> Dict[str, Any]:
         page = page_resp.json()
         blocks = await _all_block_children(client, api_key, page_id)
     rb = _page_to_runbook(page)
-    rb["content"] = _blocks_to_markdown(blocks) or "(empty runbook)"
+    rb["content"] = _blocks_to_display_markdown(blocks) or "(empty runbook)"
     return rb
 
 
@@ -226,25 +313,24 @@ def _code_language(fence_info: str) -> str:
 
 
 def _markdown_to_blocks(markdown: str) -> List[Dict[str, Any]]:
-    """Inverse of ``_blocks_to_markdown``, faithful enough to round-trip.
+    """Markdown as Notion blocks, with real Notion formatting.
 
     There is deliberately no block limit. The previous ``limit=95`` silently
-    dropped every line past the 95th, which is below two of the four shipped
-    Meridian runbooks (137 and 117 blocks) — and what fell off the end was
+    dropped every line past the 95th, and what fell off the end was
     Verification. Long pages are written in chunks by the caller instead; see
     ``NOTION_PAGE_SIZE``.
 
-    Two things are preserved as literal text rather than converted:
-
-    - **Numbered steps.** ``2. rollback_deployment`` stays a paragraph, so the
-      number survives. Notion's ``numbered_list_item`` stores no number, and
-      a remediation procedure whose steps all read "1." has lost its order.
-    - **Inline emphasis.** ``**0.45**`` keeps its asterisks. Parsing inline
-      markdown into rich_text annotations would make the page prettier and the
-      round trip lossy; the threshold matters more than the bold.
+    - **One line is one block.** Lines are never joined: the authority check
+      reads ``Alert Name:`` and "do not" line by line.
+    - **Blank lines are dropped.** Notion spaces blocks itself, and an empty
+      paragraph shows up as a hole in the page.
+    - **Steps become a numbered list only when Notion would show the same
+      numbers.** It stores none and counts from one, so any other numbered
+      line stays a paragraph with its number written out.
     """
     blocks: List[Dict[str, Any]] = []
     lines = markdown.splitlines()
+    numbered = _numbered_list_lines(lines)
     i = 0
     while i < len(lines):
         line = lines[i].rstrip()
@@ -259,7 +345,13 @@ def _markdown_to_blocks(markdown: str) -> List[Dict[str, Any]]:
             blocks.append(_code_block("\n".join(body), language))
             continue
         i += 1
-        if line.startswith("### "):
+        if not line.strip():
+            continue
+        if i - 1 in numbered:
+            blocks.append(_rich_block("numbered_list_item", _STEP.sub("", line, count=1)))
+        elif line == "---":
+            blocks.append({"object": "block", "type": "divider", "divider": {}})
+        elif line.startswith("### "):
             blocks.append(_rich_block("heading_3", line[4:]))
         elif line.startswith("## "):
             blocks.append(_rich_block("heading_2", line[3:]))
@@ -270,11 +362,67 @@ def _markdown_to_blocks(markdown: str) -> List[Dict[str, Any]]:
         elif line.startswith("> "):
             blocks.append(_rich_block("quote", line[2:]))
         else:
-            # Blank lines included: an empty paragraph is how a blank line
-            # survives, and blank lines are what separate sections once the
-            # page is read back as markdown.
             blocks.append(_rich_block("paragraph", line))
     return blocks
+
+
+_STEP = re.compile(r"^(\d+)\. ")
+
+
+def _numbered_list_lines(lines: List[str]) -> set[int]:
+    """Lines in a run of steps numbered 1, 2, 3 with nothing between them."""
+    found: set[int] = set()
+    run: List[int] = []
+    in_fence = False
+    for index, line in enumerate([*lines, "end"]):
+        fence = line.startswith("```")
+        step = None if in_fence or fence else _STEP.match(line)
+        if step and int(step.group(1)) == len(run) + 1:
+            run.append(index)
+        elif line.strip() or in_fence:
+            # A step that breaks the count means Notion would renumber it, so
+            # the whole run keeps its written numbers.
+            if not step:
+                found.update(run)
+            run = []
+        in_fence ^= fence
+    return found
+
+
+_INLINE = re.compile(
+    r"`(?P<code>[^`]+)`"
+    r"|\*\*(?P<bold>\S(?:.*?\S)?)\*\*"
+    r"|\[(?P<label>[^\]]+)\]\((?P<href>https?://[^\s)]+)\)"
+    r"|(?<![\w*])\*(?P<italic>[^\s*](?:[^*]*[^\s*])?)\*(?![\w*])"
+)
+
+
+def _inline(text: str, style: Optional[Dict[str, bool]] = None) -> List[Dict[str, Any]]:
+    """Inline markdown as Notion rich text. Unmatched markers stay literal."""
+    style = style or {}
+    runs: List[Dict[str, Any]] = []
+
+    def plain(chunk: str, extra: Optional[Dict[str, bool]] = None) -> None:
+        annotations = {**style, **(extra or {})}
+        for item in _rich_text(chunk):
+            runs.append({**item, "annotations": annotations} if annotations else item)
+
+    at = 0
+    for match in _INLINE.finditer(text):
+        plain(text[at : match.start()])
+        at = match.end()
+        if match["code"]:
+            plain(match["code"], {"code": True})
+        elif match["bold"]:
+            runs.extend(_inline(match["bold"], {**style, "bold": True}))
+        elif match["italic"]:
+            runs.extend(_inline(match["italic"], {**style, "italic": True}))
+        else:
+            for item in _inline(match["label"], style):
+                item["text"]["link"] = {"url": match["href"]}
+                runs.append(item)
+    plain(text[at:])
+    return runs
 
 
 def _rich_text(text: str) -> List[Dict[str, Any]]:
@@ -291,7 +439,7 @@ def _rich_block(block_type: str, text: str) -> Dict[str, Any]:
     return {
         "object": "block",
         "type": block_type,
-        block_type: {"rich_text": _rich_text(text)},
+        block_type: {"rich_text": _inline(text)},
     }
 
 

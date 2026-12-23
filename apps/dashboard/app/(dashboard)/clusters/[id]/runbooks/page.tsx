@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote, Pager, usePaged } from "@/components/console/ui"
-import { cap, type Runbook } from "@/lib/console"
+import { cap, problemName, type Runbook } from "@/lib/console"
 
 export default function RunbooksPage() {
   const { id } = useParams<{ id: string }>()
@@ -32,7 +32,7 @@ export default function RunbooksPage() {
     load()
   }, [load])
 
-  const shown = runbooks.filter((r) => `${r.title} ${r.service} ${r.incident_type} ${r.id}`.toLowerCase().includes(q.toLowerCase()))
+  const shown = runbooks.filter((r) => `${r.title} ${r.service} ${r.incident_type} ${problemName(r.incident_type)} ${r.alert_name ?? ""} ${r.id}`.toLowerCase().includes(q.toLowerCase()))
   const paged = usePaged(shown, q)
 
   return (
@@ -51,7 +51,7 @@ export default function RunbooksPage() {
           <p className="sx-lede">
             The agent only applies fixes that one of these {runbooks.length} runbooks prescribes. They are read from Notion, so edit them there.
           </p>
-          <input className="sx-input" style={{ maxWidth: 380, marginTop: 18 }} aria-label="Search runbooks" placeholder="Search by title, service or problem" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input className="sx-input" style={{ maxWidth: 380, marginTop: 18 }} aria-label="Search runbooks" placeholder="Search by title, service, problem or alert" value={q} onChange={(e) => setQ(e.target.value)} />
           {shown.length === 0 ? (
             <Empty>
               No runbook matches “{q}”. <button className="sx-link" onClick={() => setQ("")}>Clear the search</button>
@@ -75,8 +75,8 @@ export default function RunbooksPage() {
                       <tr key={r.id} className="click" onClick={() => router.push(href)}>
                         <td className="l sx-svcn"><Link href={href} onClick={(e) => e.stopPropagation()}>{r.title}</Link></td>
                         <td className="l">{r.service}</td>
-                        <td className="l">{cap(r.incident_type.replace(/_/g, " "))}</td>
-                        <td className="l">{r.severity}</td>
+                        <td className="l">{problemName(r.incident_type)}</td>
+                        <td className="l">{cap(r.severity)}</td>
                       </tr>
                     )
                   })}
