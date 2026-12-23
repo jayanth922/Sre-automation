@@ -142,6 +142,13 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Only after the password matched, so it tells a stranger nothing.
+    if not user.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail="This account has been deactivated. Ask an admin of your organization to reactivate it.",
+        )
+
     # Start a fresh refresh-token family and set the httpOnly cookie.
     session_id = uuid.uuid4()
     await _issue_refresh(db, response, user, family_id=session_id)

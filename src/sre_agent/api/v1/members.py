@@ -4,6 +4,7 @@ Any authenticated member can view the roster. Only admins can change a
 member's role or activation status. Guardrails prevent an org from locking
 itself out by demoting or deactivating its last active admin.
 """
+import json
 import uuid
 import logging
 from typing import List
@@ -105,6 +106,24 @@ async def _member_in_org(db: AsyncSession, member_id: uuid.UUID, org_id: uuid.UU
     return member
 
 
+def _record_access_change(
+    db: AsyncSession, admin: models.User, member: models.User, action_type: str, details: dict
+) -> None:
+    """Who may do what is part of the record. Commits with the change itself."""
+    db.add(
+        models.AuditEvent(
+            organization_id=admin.org_id,
+            cluster_id=None,
+            actor_type="USER",
+            actor_id=str(admin.id),
+            action_type=action_type,
+            resource_target=f"user/{member.id}",
+            outcome="SUCCESS",
+            details=json.dumps({"email": member.email, **details}, sort_keys=True),
+        )
+    )
+
+
 @router.patch("/{member_id}/role", response_model=schemas.OrgMemberResponse)
 async def update_member_role(
     member_id: uuid.UUID,
@@ -126,6 +145,11 @@ async def update_member_role(
             detail="Cannot demote the last remaining admin. Promote another member first.",
         )
 
+    if member.role != payload.role:
+        _record_access_change(
+            db, admin, member, "USER_ROLE_CHANGED",
+            {"from": models.UserRole(member.role).value, "to": models.UserRole(payload.role).value},
+        )
     return await crud.update_user_role(db, member, payload.role)
 
 
@@ -152,4 +176,8 @@ async def update_member_status(
             detail="Cannot deactivate the last remaining admin.",
         )
 
+    if member.is_active != payload.is_active:
+        _record_access_change(
+            db, admin, member, "USER_REACTIVATED" if payload.is_active else "USER_DEACTIVATED", {}
+        )
     return await crud.set_user_active(db, member, payload.is_active)

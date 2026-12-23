@@ -330,6 +330,18 @@ export default function TeamPage() {
           <Pager {...paged} what="members" />
         </div>
       )}
+      <dl className="sx-roles">
+        <dt>Members</dt>
+        <dd>
+          See everything the agent did and why, ask the metrics questions, and change their own password. They cannot
+          change anything else or start work that costs money.
+        </dd>
+        <dt>Admins</dt>
+        <dd>
+          Also approve or turn down fixes in Slack, start and stop investigations, ask for written advice, use the
+          emergency lock, and manage SLOs, settings, clusters and people.
+        </dd>
+      </dl>
       <p className="sx-help">
         {isAdmin
           ? "You cannot change your own role, and the last active admin cannot be demoted or deactivated, so the organization always has one."

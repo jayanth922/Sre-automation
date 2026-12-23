@@ -19,6 +19,8 @@ export interface AuthUser {
 
 interface AuthContextValue {
   user: AuthUser | null
+  /** Whether to offer controls that change things. The server decides again. */
+  isAdmin: boolean
   login: (token: string) => void
   /** Ends the session on the server. Resolves to why it could not, or null. */
   logout: () => Promise<string | null>
@@ -198,7 +200,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return null
   }, [])
 
-  const value = useMemo<AuthContextValue>(() => ({ user, login, logout }), [user, login, logout])
+  const value = useMemo<AuthContextValue>(() => ({ user, isAdmin: user?.role === "admin", login, logout }), [user, login, logout])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

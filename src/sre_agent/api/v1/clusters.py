@@ -70,13 +70,13 @@ def _require_callable_urls(
             ) from exc
 
 
-@router.post("", response_model=dict)
+@router.post("", response_model=dict, dependencies=[Depends(require_admin)])
 async def create_cluster(
     cluster: schemas.ClusterCreate,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db)
 ):
-    """Create a new cluster and return the connection token."""
+    """Create a new cluster and return the connection token. Admin only."""
     _require_notion_shapes(cluster)
     _require_callable_urls(cluster)
     try:
@@ -117,7 +117,7 @@ async def update_cluster_endpoint(
         raise HTTPException(status_code=404, detail="Cluster not found")
     return cluster
 
-@router.post("/{cluster_id}/llm-models")
+@router.post("/{cluster_id}/llm-models", dependencies=[Depends(require_admin)])
 async def get_cluster_llm_models(
     cluster_id: uuid.UUID,
     body: schemas.LlmModelsRequest,
@@ -143,7 +143,7 @@ async def get_cluster_llm_models(
     return {"models": models_list}
 
 
-@router.post("/{cluster_id}/discover-metrics")
+@router.post("/{cluster_id}/discover-metrics", dependencies=[Depends(require_admin)])
 async def discover_cluster_metrics(
     cluster_id: uuid.UUID,
     user: models.User = Depends(get_current_user_and_org),

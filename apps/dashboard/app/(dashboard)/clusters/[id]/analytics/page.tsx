@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { api } from "@/lib/auth-context"
+import { api, useAuth } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
@@ -15,6 +15,7 @@ import { ENDINGS, endings, repeats } from "@/lib/patterns"
 
 export default function AnalyticsPage() {
   const { id } = useParams<{ id: string }>()
+  const { isAdmin } = useAuth()
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
   const [a, setA] = useState<Analytics | null>(null)
   const [incidents, setIncidents] = useState<Incident[] | null>(null)
@@ -239,7 +240,7 @@ export default function AnalyticsPage() {
                   <Markdown text={recs.recommendations} />
                   {recs.generated_at && <p className="sx-help" style={{ marginTop: 16 }}>Written {fmtDateTimeUTC(recs.generated_at)} UTC</p>}
                   {recs.unavailable && <p className="sx-help crit" role="alert">{recs.unavailable}</p>}
-                  {recs.stats.total > 0 && (
+                  {isAdmin && recs.stats.total > 0 && (
                     <div className="sx-btnrow" style={{ alignItems: "center" }}>
                       <button type="button" className="sx-btn small" onClick={generate}>Write it again</button>
                       <span className="sx-help" style={{ margin: 0 }}>Uses paid model calls and replaces this</span>
@@ -250,8 +251,8 @@ export default function AnalyticsPage() {
                 <div className="sx-empty">
                   {recs?.unavailable ?? "The agent can read what caused these incidents and which fixes held, then suggest what to fix for good. The advice is kept here."}
                   <div className="sx-btnrow" style={{ alignItems: "center" }}>
-                    <button type="button" className="sx-btn primary" onClick={generate}>Write advice</button>
-                    <span className="sx-help" style={{ margin: 0 }}>Uses paid model calls</span>
+                    {isAdmin && <button type="button" className="sx-btn primary" onClick={generate}>Write advice</button>}
+                    <span className="sx-help" style={{ margin: 0 }}>{isAdmin ? "Uses paid model calls" : "Only admins can ask for it, because it uses paid model calls."}</span>
                   </div>
                 </div>
               )}

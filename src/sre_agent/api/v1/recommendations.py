@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import crud, database, models
-from sre_agent.api.v1.auth_deps import get_current_user_and_org
+from sre_agent.api.v1.auth_deps import get_current_user_and_org, require_admin
 from sre_agent.cluster_context import cluster_llm
 from sre_agent.prompt_guard import wrap_untrusted_json
 from sre_agent.spend_guard import DAILY_CAP, HALTED, INCIDENT_CAP, SpendRefused
@@ -222,11 +222,11 @@ async def get_cluster_recommendations(
     return await _recommendations_response(cluster_id, user, db, generate=False)
 
 
-@router.post("/{cluster_id}/recommendations")
+@router.post("/{cluster_id}/recommendations", dependencies=[Depends(require_admin)])
 async def generate_cluster_recommendations(
     cluster_id: uuid.UUID,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
-    """Reliability advice written by a model from 30 days of incidents. Costs money."""
+    """Reliability advice written by a model from 30 days of incidents. Costs money, so admin only."""
     return await _recommendations_response(cluster_id, user, db, generate=True)

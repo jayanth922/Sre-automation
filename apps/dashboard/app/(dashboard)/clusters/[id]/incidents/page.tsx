@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { api } from "@/lib/auth-context"
+import { api, useAuth } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
@@ -23,6 +23,7 @@ type TriggerResult = { incident: Incident; matchedExisting: boolean }
 
 export default function IncidentsPage() {
   const { id } = useParams<{ id: string }>()
+  const { isAdmin } = useAuth()
   // Live incident lifecycle feed — opens/resolves push here so the list reflects
   // them within ~1s instead of waiting for the fallback poll.
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
@@ -224,7 +225,7 @@ export default function IncidentsPage() {
                 </button>
               ))}
             </div>
-            {!showTrigger && (
+            {isAdmin && !showTrigger && (
               <button
                 type="button"
                 className="sx-btn"

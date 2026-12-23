@@ -39,14 +39,14 @@ async def list_incidents(
         items.append(item)
     return items
 
-@router.post("/trigger", response_model=schemas.IncidentResponse)
+@router.post("/trigger", response_model=schemas.IncidentResponse, dependencies=[Depends(require_admin)])
 async def trigger_incident(
     cluster_id: uuid.UUID,
     payload: schemas.IncidentCreate,
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db)
 ):
-    """Manually trigger the SRE Agent for a cluster."""
+    """Manually trigger the SRE Agent for a cluster. Admin only: a run costs money."""
     cluster = await crud.get_cluster_by_id(db, cluster_id)
     if not cluster or cluster.org_id != user.org_id:
         raise HTTPException(status_code=404, detail="Cluster not found")

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { api } from "@/lib/auth-context"
+import { api, useAuth } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { type Job, RunCompare, RunDetail, investigated } from "@/components/console/RunDetail"
@@ -35,6 +35,7 @@ const MEANING: Record<Group | "all", string> = {
 
 export default function JobsPage() {
   const { id } = useParams<{ id: string }>()
+  const { isAdmin } = useAuth()
   // Jobs are created by the alert pipeline, so an incident lifecycle event is a
   // reliable cue that the list has changed.
   const { received, connected } = useLiveStream(undefined, { channel: "incidents" })
@@ -159,7 +160,7 @@ export default function JobsPage() {
         </div>
         {open && (
           <div ref={detailRef} className="sx-run" id={`run-${j.id}`}>
-            {stoppable && (
+            {stoppable && isAdmin && (
               <div className="sx-btnrow" style={{ alignItems: "center" }}>
                 <button className="sx-btn danger" onClick={() => cancel(j.id)} disabled={cancelling === j.id || !!j.cancel_requested_at}>
                   {j.cancel_requested_at ? "Stop requested" : cancelling === j.id ? "Asking it to stop" : "Stop this run"}
