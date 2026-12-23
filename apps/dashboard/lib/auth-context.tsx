@@ -78,16 +78,21 @@ async function restoreSession(): Promise<void> {
 
 // Single-flight refresh so concurrent 401s don't stampede /auth/refresh.
 let refreshPromise: Promise<string | null> | null = null
+// The server refused the session, as opposed to not answering. Only then is
+// the cookie gone too; with it still here /login would lead straight back.
+let sessionRefused = false
 function refreshAccessToken(): Promise<string | null> {
   if (!refreshPromise) {
     refreshPromise = axios
       .post("/auth/refresh", {}, { withCredentials: true })
       .then((r) => {
         accessToken = r.data.access_token as string
+        sessionRefused = false
         return accessToken
       })
-      .catch(() => {
+      .catch((e) => {
         accessToken = null
+        sessionRefused = axios.isAxiosError(e) && e.response?.status === 401
         return null
       })
       .finally(() => {
@@ -110,6 +115,13 @@ function endSession() {
   sessionEndListeners.forEach((listener) => listener())
 }
 
+// A full page load, not router.push. The router remembers where a link led: once
+// /login was followed while signed in it means the dashboard, and signing out
+// went back there. Loading the page also drops everything the last user saw.
+function leaveForLogin() {
+  window.location.assign("/login")
+}
+
 api.interceptors.response.use(
   (r) => r,
   async (error) => {
@@ -122,7 +134,7 @@ api.interceptors.response.use(
         original.headers["Authorization"] = `Bearer ${t}`
         return api(original)
       }
-      onAuthFail()
+      if (sessionRefused) onAuthFail()
     }
     return Promise.reject(error)
   },
@@ -143,11 +155,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     onAuthFail = () => {
       endSession()
       setUser(null)
-      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-        router.push("/login")
-      }
+      if (!window.location.pathname.startsWith("/login")) leaveForLogin()
     }
-  }, [router])
+  }, [])
 
   useEffect(() => {
     if (isPublicPage) return
@@ -184,9 +194,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     endSession()
     setUser(null)
-    router.push("/login")
+    leaveForLogin()
     return null
-  }, [router])
+  }, [])
 
   const value = useMemo<AuthContextValue>(() => ({ user, login, logout }), [user, login, logout])
 

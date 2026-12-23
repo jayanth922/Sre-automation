@@ -689,10 +689,20 @@ def test_a_failed_sign_out_does_not_look_like_one():
     """The browser used to drop its token and show /login whatever the server
     said, leaving the session and its cookie live."""
     auth = _AUTH.read_text()
-    logout = auth.split("const logout = ", 1)[1].split("}, [router])", 1)[0]
+    logout = auth.split("const logout = ", 1)[1].split("}, [])", 1)[0]
     failed = logout.split("} catch {", 1)[1].split("}", 1)[0]
     assert "return " in failed and "still signed in" in failed
-    assert logout.index("catch") < logout.index("endSession()") < logout.index('router.push("/login")')
+    assert logout.index("catch") < logout.index("endSession()") < logout.index("leaveForLogin()")
+    # The router caches where /login led. Followed while signed in, that was the
+    # dashboard, so a client-side push after sign-out went back to it.
+    assert 'router.push("/login")' not in auth
+    assert 'window.location.assign("/login")' in auth
+    # A server that did not answer has not ended the session: the cookie is
+    # still here, and a full load of /login would loop back to the dashboard.
+    assert "if (sessionRefused) onAuthFail()" in auth
+    # An invitee must not land in the session of whoever used this browser.
+    accept = (_DASH / "app" / "(auth)" / "accept-invite" / "page.tsx").read_text()
+    assert "<SignOut" in accept.split("if (done)", 1)[1].split("return (", 2)[1]
     # Every sign-out control goes through the one that shows the reason.
     callers = [p.name for d in ("app", "components") for p in (_DASH / d).rglob("*.tsx") if "logout" in p.read_text()]
     assert callers == ["SignOut.tsx"]
