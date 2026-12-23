@@ -53,11 +53,12 @@ Rule: batch fixes, verify offline, then spend.
   27-30 minutes before the OOM-kill. Never run by the agent.
 - **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22): a 429 made
   an existing runbook look missing.
-- **Dashboard redesigned** (DECISIONS.md, 2026-12-22): every page, desktop and
-  mobile, checked in a browser on real data and stubbed open states.
-- **Preflight at $0, 2026-12-22** on `1b537a6`: all eight scenarios pass and
+- **Dashboard redesigned** (DECISIONS.md, 2026-12-22), browser-checked.
+- **Preflight at $0, 2026-12-22** on `a0b59e3`: all eight scenarios pass and
   the edge servers use and reach the saved Prometheus/Loki URLs. Checkout
-  traffic was 2.24/s; the leak needs 2. Rehearsal: nothing failed.
+  traffic was 2.20/s; the leak needs 2. Rehearsal: nothing failed.
+- **Owner flags 1-14** (PR #88) deployed, migration `a4b5c6d7e8f9`; audit and
+  runbook flags are in PR #89. Deferred work: `docs/ai/LATER.md`.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
@@ -65,7 +66,7 @@ Rule: batch fixes, verify offline, then spend.
   (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
   work pauses. Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `1b537a6` (boot restores
+  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `ff5528c` (boot restores
   it). Meridian saves `github_repo` only, so
   `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
   placeholder, so no real PR can be raised.
@@ -80,21 +81,20 @@ Rule: batch fixes, verify offline, then spend.
   unmet** (DECISIONS.md, 2026-12-20).
 
 ## Relevant files
-- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx` (audit:
-  `docs/ai/FRONTEND_AUDIT.md`),
+- Dashboard: `apps/dashboard/app/(dashboard)/**/page.tsx`,
   `components/console/` (`WhyPanel.tsx`), `lib/{account,audit,console,markdown,why}`.
 - API: `src/sre_agent/api/v1/`; wiring tests `tests/test_console_wiring.py`.
 - Bound writes: `src/sre_agent/{rollback_binding,write_preconditions,executor}.py`.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4034 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
+- Full suite: 4155 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (87 cases) pass.
-- CI: Quality gate and Release evaluation contract fail by design on PRs
-  touching prompts or models.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (148 cases) pass.
+- PR #88 changed protected prompts and merged with the release evaluation gate
+  red (owner approved): no benchmark evidence yet.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
@@ -109,6 +109,5 @@ Rule: batch fixes, verify offline, then spend.
 
 ## Next bounded task
 **No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-Deploy the CI release with the redesigned dashboard, repeat preflight and
-rehearsal at $0, then get the owner's approval for `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
+Finish the owner's flags, deploy, repeat preflight and rehearsal at $0, then get the owner's approval for `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
 leak, cap $15).
