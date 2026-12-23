@@ -15,9 +15,11 @@ the same incident workflow.
 - Approve a proposed fix, acknowledge a verified fix, or mark a human-resolved
   incident closed.
 
-Every privileged command resolves the Slack user's profile email to a platform
-user in the incident's organization. Missing identity or insufficient role
-fails closed. Slack does not create a second remediation path: decisions reuse
+Anyone in the channel can talk to the agent. Only an admin can approve, deny,
+acknowledge or close: the Slack account must be a full member of the connected
+workspace with a confirmed email, and that email must belong to one active admin
+of the incident's organization. Anyone else is told that it still needs an
+admin, nothing changes, and the gate keeps waiting. Slack does not create a second remediation path: decisions reuse
 the same persisted gates and mutation boundary as the API.
 
 ## Runtime components
@@ -33,19 +35,19 @@ the same persisted gates and mutation boundary as the API.
 
 ## Configuration
 
-An administrator can store a verified organization bot token through the Team
-or connection settings. Socket Mode also requires a process-level
-`SLACK_APP_TOKEN`, because one running process owns the workspace connection.
-The bot needs only the scopes used to read mentions/profile email and post
-thread replies.
+An admin connects Slack on the Team page:
 
-For a direct development run:
+1. Create the app from the link there. It carries the manifest: Socket Mode, the
+   events and the scopes.
+2. Install it to the workspace and copy the bot token (`xoxb-`).
+3. Generate an app-level token (`xapp-`) with `connections:write`.
+4. Invite the bot to the incident channel, then save both tokens and the channel.
 
-```bash
-export SLACK_BOT_TOKEN=xoxb-...
-export SLACK_APP_TOKEN=xapp-...
-uv run python -m sre_agent.integrations.slack_bot
-```
+Saving checks both tokens, posts one message to the channel, and starts
+listening without a restart. Tokens are stored encrypted and never returned. The
+page then says whether replies are heard and which admins have a matching Slack
+account. `SLACK_APP_TOKEN` still works as a fallback for an organization that
+has saved only a bot token.
 
 Do not place real Slack tokens in documentation, fixtures, screenshots, or
 terminal captures. The bot is optional and failures to post must not change the

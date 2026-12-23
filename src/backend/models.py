@@ -95,12 +95,13 @@ class Organization(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     api_key: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # Slack OAuth ("Add to Slack"): one Sentinel-owned Slack app installed by
-    # each org's own workspace, replacing the single global SLACK_BOT_TOKEN
-    # env var (self-hosted-only model) with a per-org bot token. Null =
-    # this org hasn't installed via OAuth; falls back to SLACK_BOT_TOKEN.
+    # The org's own Slack app, connected by an admin on the Team page. The bot
+    # token posts, the app-level token (Socket Mode) hears replies, and
+    # incidents open in slack_channel. Null = Slack is not connected.
     slack_bot_token: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True)
     slack_team_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    slack_app_token: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True)
+    slack_channel: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     # Per-org Langfuse tracing project (see src/sre_agent/tracing.py). Null = this
     # org hasn't configured Langfuse; investigations for this org simply run
     # untraced rather than falling back to any operator-wide default project

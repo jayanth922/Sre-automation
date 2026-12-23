@@ -12,7 +12,7 @@ import asyncio
 import logging
 import os
 import uuid
-from typing import Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -195,10 +195,11 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
     """Open a Slack war-room thread for this incident and stream its events.
 
     No-op unless the owning cluster's organization has a Slack bot token
-    configured (OAuth-installed or pasted manually in Settings) — there is no
+    connected on the Team page — there is no
     process-wide SLACK_BOT_TOKEN fallback here: each org's war-room messages
     must post with that org's own token, never another org's or the operator's."""
     token: Optional[str] = None
+    channel: Optional[str] = None
     try:
         from backend import crud, database
 
@@ -210,6 +211,7 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
                     from sre_agent.multitenant.slack_oauth import resolve_slack_bot_token
 
                     token = resolve_slack_bot_token(org)
+                    channel = getattr(org, "slack_channel", None)
     except Exception as e:
         logger.debug(f"war-room: cluster/org Slack token lookup skipped ({e})")
     if not token:
@@ -224,7 +226,7 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
         from sre_agent.war_room import ThreadRef, forward_events
 
         app = AsyncApp(token=token)
-        channel = os.getenv("SLACK_WAR_ROOM_CHANNEL", "#incidents")
+        channel = channel or os.getenv("SLACK_WAR_ROOM_CHANNEL", "#incidents")
         opened = await app.client.chat_postMessage(
             channel=channel,
             text=_opening_text(summary),
@@ -261,43 +263,68 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
         logger.warning(f"war-room: could not open Slack thread (non-fatal): {e}")
 
 
+# One Socket Mode connection per organization, in the API process, beside the
+# registry that says which thread belongs to which incident.
+_bots: Dict[str, Any] = {}
+_connecting: set = set()
+
+
+async def start_slack_bot(organization: Any) -> bool:
+    """Listen to this organization's Slack, replacing any earlier connection.
+
+    Returns False when it cannot: without the app-level token incidents are
+    still posted, but no reply is heard. SLACK_APP_TOKEN serves an organization
+    connected before the token was stored here.
+    """
+    app_token = getattr(organization, "slack_app_token", None) or os.getenv("SLACK_APP_TOKEN")
+    if not app_token or not getattr(organization, "slack_bot_token", None):
+        return False
+    from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+
+    from sre_agent.integrations.slack_bot import build_slack_app
+
+    registry = await _get_registry()
+    handler = AsyncSocketModeHandler(build_slack_app(registry, organization=organization), app_token)
+    key = str(organization.id)
+    previous, _bots[key] = _bots.get(key), handler
+    if previous is not None:
+        try:
+            await previous.close_async()
+        except Exception as e:
+            logger.warning(f"slack bot: old connection did not close cleanly: {e}")
+    # Connecting retries until Slack answers, so the caller must not wait for it.
+    task = asyncio.create_task(handler.connect_async())
+    _connecting.add(task)
+    task.add_done_callback(_connecting.discard)
+    logger.info("slack bot: connecting (socket mode)")
+    return True
+
+
+async def slack_bot_listening(organization_id: Any) -> bool:
+    """Whether replies are being heard right now."""
+    handler = _bots.get(str(organization_id))
+    try:
+        return handler is not None and await handler.client.is_connected()
+    except Exception:
+        return False
+
+
 async def run_slack_bot() -> None:
-    """Start the Slack bot (socket mode) so on-call engineers can reply in a
-    war-room thread — "approve fix", "approve/deny {gate}", "ack", or a plain
-    question routed to the memory-backed investigation handler. This is the
-    only inbound channel in the Slack-only approval/communication design, so
-    it must start whenever a bot is actually installed.
+    """At startup, listen to every organization that connected Slack.
 
-    Requires SLACK_APP_TOKEN (the Slack app's Socket Mode app-level token,
-    xapp-..., generated once in the Slack app's settings — distinct from any
-    org's installed bot token). The bot token itself comes from whichever
-    organization has one installed (OAuth or manually pasted in Settings), not
-    from a global env var: a single process serves one Slack app connection,
-    so with multiple orgs the first one with a token installed is used."""
-    app_token = os.getenv("SLACK_APP_TOKEN")
-    if not app_token:
-        return
+    Slack is the only place a fix is approved, so a failure for one
+    organization is logged and must not stop the others or the API."""
     try:
-        from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
-        from sre_agent.integrations.slack_bot import build_slack_app
+        from backend import crud, database
+
+        async with database.AsyncSessionLocal() as db:
+            organizations = await crud.get_orgs_with_slack_bot_token(db)
     except Exception as e:
-        logger.info(f"slack bot: not started ({e})")
+        logger.warning(f"slack bot: not started: {e}")
         return
-    try:
-        organization = None
-        if not os.getenv("SLACK_BOT_TOKEN"):
-            from backend import crud, database
-
-            async with database.AsyncSessionLocal() as db:
-                organization = await crud.get_org_with_slack_bot_token(db)
-            if organization is None:
-                logger.info("slack bot: not started (no organization has a Slack bot token installed)")
-                return
-
-        registry = await _get_registry()
-        app = build_slack_app(registry, organization=organization)
-        handler = AsyncSocketModeHandler(app, app_token)
-        logger.info("🤖 Slack bot connecting (socket mode)…")
-        await handler.start_async()  # long-running
-    except Exception as e:
-        logger.warning(f"slack bot failed to start (non-fatal): {e}")
+    for organization in organizations:
+        try:
+            if not await start_slack_bot(organization):
+                logger.warning("slack bot: an organization has no app-level token; replies are not heard")
+        except Exception as e:
+            logger.warning(f"slack bot failed to start (non-fatal): {e}")

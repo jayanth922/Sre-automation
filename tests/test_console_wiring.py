@@ -722,9 +722,10 @@ def test_signed_out_pages_do_not_ask_for_a_session():
 
 def test_the_slack_token_has_one_control():
     team = _TEAM_PAGE.read_text()
-    assert "slack/bot-token" not in team
-    assert "/settings?tab=integrations" in team
+    assert "<SlackConnection" in team
+    control = (_DASH / "components" / "console" / "SlackConnection.tsx").read_text()
+    assert 'api.post<SlackStatus>("/organization/slack"' in control
     settings = (_TEAM_PAGE.parent.parent / "settings" / "page.tsx").read_text()
-    assert "slack/bot-token" in settings
-    assert '.get("tab") === "integrations"' in settings
+    assert "set-slack" not in settings
+    assert "/team#connections" in settings
     assert "unknown: ${slackLoadErr}" in settings

@@ -86,11 +86,11 @@ class MemberStatusUpdate(BaseModel):
     is_active: bool
 
 
-class SlackBotTokenSet(BaseModel):
-    # Manual bot-token path for self-hosted, single-org deployments that
-    # register their own Slack app directly (Install to Workspace) instead
-    # of going through the multi-tenant OAuth "Add to Slack" flow.
-    bot_token: str
+class SlackConnect(BaseModel):
+    # A token left out keeps the saved one, so the channel can change alone.
+    bot_token: Optional[str] = None
+    app_token: Optional[str] = None
+    channel: str = Field(min_length=1, max_length=80)
 
 
 class LangfuseConfigSet(BaseModel):
@@ -160,6 +160,8 @@ class OrgResponse(BaseModel):
     # Public key only — never expose langfuse_secret_key here.
     langfuse_public_key: Optional[str] = None
     langfuse_host: Optional[str] = None
+    # Named only in the answer to saving the keys.
+    langfuse_project: Optional[str] = None
 
 # ----------------------------------------------------------------------
 # Cluster Schemas

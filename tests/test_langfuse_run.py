@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
 from sre_agent import langfuse_run
 
@@ -115,3 +116,63 @@ def test_an_internal_address_is_refused():
         )
     )
     assert out["state"] == "error" and out["traces"] == []
+
+
+def _check(monkeypatch, handler, public="pk-lf-1", secret="sk-lf-1", host="langfuse.example.com/"):
+    def client(timeout):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+
+    monkeypatch.setattr(langfuse_run, "tenant_client", client)
+    monkeypatch.setattr(langfuse_run, "check_tenant_url", lambda url, label: url.rstrip("/"))
+    return asyncio.run(langfuse_run.check_keys(public, secret, host))
+
+
+def test_working_keys_name_their_project(monkeypatch):
+    assert _check(monkeypatch, _project) == ("https://langfuse.example.com", "Sentinel")
+    assert _check(monkeypatch, _project, host=None) == (None, "Sentinel")
+    # A self-hosted server may hand out keys without the usual prefixes.
+    assert _check(monkeypatch, _project, public="lf_pk_1", secret="lf_sk_1")[1] == "Sentinel"
+
+
+@pytest.mark.parametrize(
+    "handler, keys, expected",
+    [
+        (lambda r: httpx.Response(401), {}, "did not accept"),
+        (lambda r: httpx.Response(500), {}, "could not be reached"),
+        (lambda r: httpx.Response(200, text="<html>"), {}, "could not be reached"),
+        (lambda r: httpx.Response(200, json={"data": []}), {}, "no project"),
+        (_project, {"public": "sk-lf-1", "secret": "pk-lf-1"}, "swapped"),
+    ],
+)
+def test_keys_that_do_not_work_are_refused(monkeypatch, handler, keys, expected):
+    with pytest.raises(langfuse_run.LangfuseKeysError, match=expected) as caught:
+        _check(monkeypatch, handler, **keys)
+    assert "sk-lf-1" not in str(caught.value)
+
+
+def test_refused_keys_are_not_saved(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from backend import crud, schemas
+    from sre_agent.api.v1 import members
+
+    async def refuse(*_):
+        raise langfuse_run.LangfuseKeysError("Langfuse did not accept these keys.")
+
+    async def save(*_, **__):  # pragma: no cover - must never run
+        raise AssertionError("saved refused keys")
+
+    monkeypatch.setattr(members, "check_keys", refuse)
+    monkeypatch.setattr(crud, "set_org_langfuse_config", save)
+    db = SimpleNamespace(add=save)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(
+            members.set_langfuse_config(
+                schemas.LangfuseConfigSet(public_key="pk-lf-1", secret_key="sk-lf-1"),
+                admin=SimpleNamespace(org_id="o", id="a"),
+                db=db,
+            )
+        )
+    assert caught.value.status_code == 400

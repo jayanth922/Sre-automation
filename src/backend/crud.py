@@ -51,24 +51,32 @@ async def get_org_by_slack_team_id(db: AsyncSession, slack_team_id: str):
     return result.scalars().first()
 
 
-async def get_org_with_slack_bot_token(db: AsyncSession):
-    """First organization with an installed Slack bot token (OAuth or manually
-    pasted). Used by the single-process Socket Mode listener, which serves one
-    Slack app connection per process regardless of how many orgs exist."""
+async def get_orgs_with_slack_bot_token(db: AsyncSession):
+    """Every organization that connected Slack, oldest first."""
     result = await db.execute(
-        select(models.Organization).filter(models.Organization.slack_bot_token.isnot(None))
+        select(models.Organization)
+        .filter(models.Organization.slack_bot_token.isnot(None))
+        .order_by(models.Organization.created_at)
     )
-    return result.scalars().first()
+    return list(result.scalars().all())
 
 
 async def set_org_slack_installation(
-    db: AsyncSession, org_id: uuid.UUID, *, bot_token: str, team_id: str
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    bot_token: str,
+    team_id: str,
+    app_token: str,
+    channel: str,
 ):
     org = await get_org_by_id(db, org_id)
     if not org:
         return None
     org.slack_bot_token = bot_token
     org.slack_team_id = team_id
+    org.slack_app_token = app_token
+    org.slack_channel = channel
     await db.commit()
     await db.refresh(org)
     return org

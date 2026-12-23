@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -122,6 +122,47 @@ def _result(state: str, detail: Optional[str] = None, **extra: Any) -> Dict[str,
         "partial": False,
         **extra,
     }
+
+
+class LangfuseKeysError(ValueError):
+    """The keys do not work; the message is ready to show to the admin."""
+
+
+async def check_keys(
+    public_key: str, secret_key: str, host: Optional[str]
+) -> Tuple[Optional[str], str]:
+    """(address to save, project name) once Langfuse accepts the keys.
+
+    Tracing swallows its own failures, so a wrong key saved without a check
+    reads "connected" while every run goes untraced.
+    """
+    # A self-hosted server may use keys of any shape, so only a swap is refused.
+    if public_key.startswith("sk-lf-") or secret_key.startswith("pk-lf-"):
+        raise LangfuseKeysError("The two keys are swapped. The public key starts with pk-lf-.")
+    host = (host or "").strip().rstrip("/") or None
+    if host and "://" not in host:
+        host = f"https://{host}"
+    try:
+        base = check_tenant_url(host or DEFAULT_HOST, "Langfuse address")
+        async with tenant_client(TIMEOUT_SECONDS) as client:
+            answer = await client.get(
+                f"{base}/api/public/projects", auth=httpx.BasicAuth(public_key, secret_key)
+            )
+            if answer.status_code in (401, 403):
+                raise LangfuseKeysError(
+                    "Langfuse did not accept these keys. Check both, and that the region is the one your project is in."
+                )
+            answer.raise_for_status()
+            project = (answer.json().get("data") or [None])[0]
+    except UnsafeTenantURLError as exc:
+        raise LangfuseKeysError(str(exc)) from exc
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        if isinstance(exc, LangfuseKeysError):
+            raise
+        raise LangfuseKeysError("Langfuse could not be reached at this address. Nothing was saved.") from exc
+    if not isinstance(project, dict) or not project.get("id"):
+        raise LangfuseKeysError("These keys belong to no project. Create them in a project's settings.")
+    return host, str(project.get("name") or project["id"])
 
 
 async def read_run(

@@ -58,11 +58,12 @@ class _Cluster:
 
 
 class _User:
-    def __init__(self, role):
+    def __init__(self, role, is_active=True):
         self.id = uuid.uuid4()
         self.org_id = ORG_ID
         self.email = APPROVER
         self.role = role
+        self.is_active = is_active
 
 
 class _Session:
@@ -82,14 +83,14 @@ class _Session:
         return _Result(self._user)
 
 
-def _install(monkeypatch, *, decide, user_role=None, pending_id="approval-1"):
+def _install(monkeypatch, *, decide, user_role=None, pending_id="approval-1", is_active=True):
     """Point the real handler at fakes, leaving its own logic intact."""
     from backend import crud, database, models
 
     from sre_agent import approval_flow
 
     role = models.UserRole.ADMIN if user_role is None else user_role
-    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: _Session(_User(role)))
+    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: _Session(_User(role, is_active)))
 
     async def _cluster(_db, _cluster_id):
         return _Cluster()
@@ -257,6 +258,21 @@ def test_a_non_admin_never_sees_an_approval_receipt(monkeypatch):
     assert len(posts) == 1
     assert "Only admins" in posts[0]
     assert "running now" not in posts[0]
+
+
+def test_a_deactivated_admin_cannot_approve(monkeypatch):
+    """Turning a login off on the Team page left its Slack yes working."""
+
+    async def decide(**_kw):  # pragma: no cover - must not be reached
+        raise AssertionError("a deactivated admin reached the approval")
+
+    _install(monkeypatch, decide=decide, is_active=False)
+    result, posts = _run()
+
+    assert result["status"] == "denied"
+    assert posts == [
+        "Only admins can approve a fix, so nothing has changed. This still needs an admin."
+    ]
 
 
 def test_no_pending_approval_posts_only_the_explanation(monkeypatch):

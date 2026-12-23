@@ -56,6 +56,8 @@ const EVENTS: Record<string, string> = {
   ORG_INVITATION_CREATED: "created an invitation",
   ORG_INVITATION_REVOKED: "revoked an invitation",
   ORG_INVITATION_ACCEPTED: "accepted an invitation",
+  ORG_SLACK_CONNECTED: "connected Slack",
+  ORG_LANGFUSE_CONNECTED: "connected Langfuse",
   EMERGENCY_LOCK_TOGGLE: "switched the emergency lock",
 }
 

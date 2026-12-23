@@ -1,10 +1,9 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
-import Link from "next/link"
-import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
+import { SlackConnection } from "@/components/console/SlackConnection"
 import { SectionTitle, Spinner, Empty, ErrorNote, Pager, usePaged } from "@/components/console/ui"
 import { fmtDateTimeUTC, timeAgo, type Org } from "@/lib/console"
 
@@ -37,6 +36,13 @@ interface PendingInvitation {
   invited_by_email: string | null
 }
 
+const LANGFUSE_REGIONS = [
+  ["https://cloud.langfuse.com", "Langfuse Cloud, Europe"],
+  ["https://us.cloud.langfuse.com", "Langfuse Cloud, United States"],
+  ["https://jp.cloud.langfuse.com", "Langfuse Cloud, Japan"],
+  ["own", "Our own Langfuse"],
+]
+
 function errorDetail(e: unknown, fallback: string): string {
   const ax = e as { response?: { status?: number; data?: { detail?: unknown } } }
   const detail = ax.response?.data?.detail
@@ -46,7 +52,6 @@ function errorDetail(e: unknown, fallback: string): string {
 }
 
 export default function TeamPage() {
-  const { id } = useParams<{ id: string }>()
   const { user } = useAuth()
   const isAdmin = (user?.role ?? "member") === "admin"
   const meId = user?.user_id ?? ""
@@ -58,6 +63,8 @@ export default function TeamPage() {
   const [langfusePublicKey, setLangfusePublicKey] = useState("")
   const [langfuseSecretKey, setLangfuseSecretKey] = useState("")
   const [langfuseHost, setLangfuseHost] = useState("")
+  const [langfuseRegion, setLangfuseRegion] = useState(LANGFUSE_REGIONS[0][0])
+  const [langfuseDone, setLangfuseDone] = useState<string | null>(null)
   const [langfuseSaving, setLangfuseSaving] = useState(false)
   const [langfuseErr, setLangfuseErr] = useState<string | null>(null)
   const [inviteEmail, setInviteEmail] = useState("")
@@ -245,13 +252,15 @@ export default function TeamPage() {
   const saveLangfuse = async () => {
     setLangfuseSaving(true)
     setLangfuseErr(null)
+    setLangfuseDone(null)
     try {
       const { data } = await api.post<Org>("/organization/langfuse", {
         public_key: langfusePublicKey.trim(),
         secret_key: langfuseSecretKey.trim(),
-        host: langfuseHost.trim() || null,
+        host: langfuseRegion === "own" ? langfuseHost.trim() : langfuseRegion,
       })
       setOrg(data)
+      setLangfuseDone(`Connected to the project ${data.langfuse_project}. The next run is traced there.`)
       setLangfusePublicKey("")
       setLangfuseSecretKey("")
       setLangfuseHost("")
@@ -445,28 +454,18 @@ export default function TeamPage() {
         </>
       )}
 
+      <div id="connections" style={{ scrollMarginTop: 16 }} />
       <SectionTitle title="Connected for the whole organization" />
       {orgErr && <ErrorNote>{orgErr}</ErrorNote>}
       <div className="sx-list">
-        <div className="sx-rec">
-          <div style={{ minWidth: 0 }}>
-            <b>Slack</b>
-            <div className="m">
-              Incident messages and approvals. The bot token is set in{" "}
-              <Link className="sx-link" href={`/clusters/${id}/settings?tab=integrations`}>Settings, on the Integrations tab</Link>.
-            </div>
-          </div>
-          <div className="when">
-            <span className={`sx-badge ${org?.slack_team_id ? "ok" : "neutral"}`}>
-              {org?.slack_team_id ? "Connected" : org ? "Not connected" : orgErr ? "Unknown" : "Loading"}
-            </span>
-            {org?.slack_team_id && <span>Workspace {org.slack_team_id}</span>}
-          </div>
-        </div>
+        <SlackConnection
+          isAdmin={isAdmin}
+          team={(members ?? []).map((m) => `${m.id}${m.role}${m.is_active}`).join()}
+        />
         <div className="sx-rec">
           <div style={{ minWidth: 0 }}>
             <b>Langfuse</b>
-            <div className="m">Keeps a trace of every model call the agent makes. Until it is connected, runs are not traced.</div>
+            <div className="m">Keeps a trace of every model call the agent makes. Until it is connected, runs are not traced. The keys are in your Langfuse project, under Settings, API Keys.</div>
             {isAdmin ? (
               <details className="sx-raw" style={{ marginTop: 8 }}>
                 <summary>{org?.langfuse_public_key ? "Change the keys" : "Connect Langfuse"}</summary>
@@ -487,13 +486,20 @@ export default function TeamPage() {
                     <input id="lf-secret" className="sx-input" type="password" autoComplete="new-password" placeholder="sk-lf-…" value={langfuseSecretKey} onChange={(e) => setLangfuseSecretKey(e.target.value)} disabled={langfuseSaving} />
                   </div>
                   <div>
-                    <label className="sx-label" htmlFor="lf-host">Host (optional)</label>
-                    <input id="lf-host" className="sx-input" placeholder="cloud.langfuse.com" value={langfuseHost} onChange={(e) => setLangfuseHost(e.target.value)} disabled={langfuseSaving} />
+                    <label className="sx-label" htmlFor="lf-region">Where your project is</label>
+                    <select id="lf-region" className="sx-select" value={langfuseRegion} onChange={(e) => setLangfuseRegion(e.target.value)} disabled={langfuseSaving}>
+                      {LANGFUSE_REGIONS.map(([url, name]) => (
+                        <option key={name} value={url}>{name}</option>
+                      ))}
+                    </select>
+                    {langfuseRegion === "own" && (
+                      <input aria-label="Address of your Langfuse" className="sx-input" style={{ marginTop: 8 }} placeholder="https://langfuse.example.com" value={langfuseHost} onChange={(e) => setLangfuseHost(e.target.value)} disabled={langfuseSaving} />
+                    )}
                   </div>
                   {langfuseErr && <ErrorNote>{langfuseErr}</ErrorNote>}
                   <div>
-                    <button type="submit" className="sx-btn primary" disabled={langfuseSaving || !langfusePublicKey.trim() || !langfuseSecretKey.trim()}>
-                      {langfuseSaving ? "Saving" : "Save keys"}
+                    <button type="submit" className="sx-btn primary" disabled={langfuseSaving || !langfusePublicKey.trim() || !langfuseSecretKey.trim() || (langfuseRegion === "own" && !langfuseHost.trim())}>
+                      {langfuseSaving ? "Checking with Langfuse" : "Save keys"}
                     </button>
                   </div>
                 </form>
@@ -501,6 +507,7 @@ export default function TeamPage() {
             ) : (
               <div className="m">Only admins can connect it.</div>
             )}
+            {langfuseDone && <p className="sx-help ok" role="status">{langfuseDone}</p>}
           </div>
           <div className="when">
             <span className={`sx-badge ${org?.langfuse_public_key ? "ok" : "neutral"}`}>
