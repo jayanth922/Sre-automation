@@ -9,13 +9,11 @@ Three rules, each from a failure the old lookup allowed:
   to be treated as naming none, so a public repo the dashboard called
   accessible answered "client not initialized" for a whole investigation. It
   is now read anonymously.
-- Anonymous means anonymous. The host's own token is never spent on a
-  repository a tenant named, or naming someone else's private repository would
-  be enough to read it. The one exception is the host's own configured repo,
-  which is what a single-tenant deployment is.
+- Anonymous means anonymous. This server holds no token of its own, so naming
+  someone else's private repository is never enough to read it.
 - A repository that can't be read is an error, never a different repository.
-  The old fallback answered with the host's static repo, so a typo or an
-  expired token returned another codebase's commits as evidence.
+  Answering from another one would present another codebase's commits as
+  evidence after a typo or an expired token.
 """
 
 from typing import Any, Callable, Dict, Optional
@@ -32,30 +30,18 @@ class RepositoryResolver:
         self,
         *,
         open_repo: Callable[[Optional[str], str], Any],
-        static_repo: Any = None,
-        static_repo_name: str = "",
         max_cached: int = 8,
     ) -> None:
         self._open_repo = open_repo
-        self._static_repo = static_repo
-        self._static_repo_name = static_repo_name
         self._max_cached = max_cached
         self._cache: Dict[tuple, Any] = {}
 
     def resolve(self, token: Optional[str], repo_name: Optional[str]) -> Any:
         if not repo_name:
-            if self._static_repo is None:
-                raise RepositoryUnavailable(
-                    "GitHub client not initialized: no repository is set for this "
-                    "cluster, and this server has no working GITHUB_TOKEN and GITHUB_REPO."
-                )
-            return self._static_repo
-        if (
-            not token
-            and self._static_repo is not None
-            and repo_name.lower() == self._static_repo_name.lower()
-        ):
-            return self._static_repo
+            raise RepositoryUnavailable(
+                "No GitHub repository is saved for this cluster. Save one in the "
+                "cluster's settings."
+            )
 
         key = (token, repo_name)
         if key in self._cache:

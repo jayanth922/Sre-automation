@@ -26,11 +26,7 @@ check_no_meridian "$root/infra/k8s/config.yaml"
 check_no_meridian "$root/infra/k8s/rbac.yaml"
 check_no_meridian "$root/infra/helm/sentinel/values.yaml"
 
-# Compose may mention Meridian only as documentation pointing at the example.
-if grep -n 'EXECUTOR_ALLOWED_NAMESPACES=meridian' "$root/services/edge_mcp_servers/docker-compose.yaml" >/dev/null 2>&1; then
-  echo "edge compose still hardcodes EXECUTOR_ALLOWED_NAMESPACES=meridian" >&2
-  fail=1
-fi
+check_no_meridian "$root/services/edge_mcp_servers/docker-compose.yaml"
 
 # Overlay must exist and mention meridian (positive control).
 if ! grep -ri 'meridian' "$root/examples/meridian/deployment" >/dev/null; then

@@ -32,20 +32,7 @@ router = APIRouter(
 )
 
 
-def _github_token(cluster: Any) -> Optional[str]:
-    """The credential the agent will actually use, in the order it uses it.
-
-    Settings stores an encrypted per-cluster PAT and
-    `ExecutionContext.from_cluster` reads it. A preflight that consults only
-    `GITHUB_TOKEN` therefore grades a credential nobody uses: red for a tenant
-    who configured one correctly, green for a tenant who configured nothing on
-    a host that exports the variable. The env var stays as a fallback for
-    single-tenant local runs, where `from_environment` is the context in play.
-    """
-    return getattr(cluster, "github_token", None) or os.getenv("GITHUB_TOKEN")
-
-
-def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) -> tuple[bool, str]:
+def _github_verdict(status_code: int, *, saved_token: bool) -> tuple[bool, str]:
     """(healthy, detail) for a repository probe, naming the credential it used.
 
     "Repo accessible." was the answer for a public repository with no token
@@ -54,18 +41,16 @@ def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) ->
     if status_code == 200:
         if saved_token:
             return True, "Repo accessible."
-        if host_token:
-            return True, "Repo accessible with this server's own token. None is saved for this cluster."
         return True, (
             "Public repo, read without a token, so GitHub allows about 60 requests an hour. "
             "Save a token to lift that."
         )
     if status_code in (401, 403):
-        if saved_token or host_token:
+        if saved_token:
             return False, "Token missing or invalid."
         return False, "GitHub refused a read without a token. Save a token for this cluster."
     if status_code == 404:
-        if saved_token or host_token:
+        if saved_token:
             return False, "Repo not found — check the name or the token's scope."
         return False, "Repo not found — check the name, or save a token if the repo is private."
     return False, f"Responded {status_code}."
@@ -94,8 +79,8 @@ def _failure_reason(exc: BaseException) -> str:
 def _executor_verdict(payload: Optional[Dict[str, Any]], namespace: str) -> tuple[Optional[bool], str]:
     """(healthy, detail) for the executor's write-path report on one namespace.
 
-    The executor is the only process that writes to Kubernetes, with its own
-    service account, so this grades that path and not the evidence reads.
+    The executor is the only process that writes to Kubernetes, with the token
+    saved for the cluster, so this grades what that token may change.
     """
     if payload is None:
         return False, "The executor's answer could not be read."
@@ -103,23 +88,20 @@ def _executor_verdict(payload: Optional[Dict[str, Any]], namespace: str) -> tupl
         return False, f"The executor cannot reach the Kubernetes API: {payload.get('detail') or 'no reason given'}."
     allowed = [str(n) for n in payload.get("allowed_namespaces") or []]
     if namespace not in allowed:
-        return False, (
-            f"{namespace} is not on the executor's namespace allow-list "
-            f"({', '.join(allowed) or 'empty'}), so every write there is refused."
-        )
+        return False, f"The executor did not accept {namespace} as this cluster's namespace, so every write there is refused."
     permissions = payload.get("permissions")
     if not isinstance(permissions, dict) or not permissions:
         return None, (
-            f"Connected, and {namespace} is on the allow-list. This executor build does not "
-            "report its permissions, so whether its writes would be allowed is unknown."
+            "Connected. This executor build does not report its permissions, so whether "
+            f"writes to {namespace} would be allowed is unknown."
         )
     denied = [name for name, ok in permissions.items() if ok is not True]
     if denied:
         return False, (
-            f"Connected, but the executor's service account may not {', '.join(denied)} "
+            f"Connected, but the saved Kubernetes token may not {', '.join(denied)} "
             f"in {namespace}, so writes there will fail."
         )
-    return True, f"Connected. {namespace} is on the allow-list, and the executor may {', '.join(permissions)} there."
+    return True, f"Connected. The saved Kubernetes token may {', '.join(permissions)} in {namespace}."
 
 
 def _llm_verdict(
@@ -133,8 +115,7 @@ def _llm_verdict(
     """(healthy, detail) for an Anthropic models probe, naming the key it used.
 
     Without a key saved for the cluster the agent falls back to this server's
-    own ANTHROPIC_API_KEY, exactly as the GitHub check falls back to the host's
-    token, so the detail says which one answered.
+    own ANTHROPIC_API_KEY, so the detail says which one answered.
     """
     whose = "" if saved_key else " This server's own key answered: none is saved for this cluster."
     if status_code == 200:
@@ -162,8 +143,12 @@ _EXECUTOR_PROBE_SECONDS = 8.0
 
 
 async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
-    """The write path: the executor MCP server, its allow-list and its RBAC."""
-    from sre_agent.execution_context import ExecutionContext, operator_mcp_endpoints
+    """The write path: the executor MCP server and what the saved token may do."""
+    from sre_agent.execution_context import (
+        ExecutionContext,
+        cluster_credentials,
+        operator_mcp_endpoints,
+    )
     from sre_agent.executor import _structured_payload, build_executor_tool_caller
     from sre_agent.namespace_scope import namespace_required
 
@@ -173,6 +158,9 @@ async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
         if namespace_required():
             return _conn_row(name, False, False, "No namespace set, so the agent refuses to work on this cluster. Set one on the Infrastructure tab.")
         return _conn_row(name, False, None, "No namespace set. Set one on the Infrastructure tab to check the write path into it.")
+    credentials = cluster_credentials(cluster)
+    if not (credentials.get("k8s_api_server") and credentials.get("k8s_token")):
+        return _conn_row(name, False, False, "No Kubernetes API server and token saved, so the agent can neither read nor change this cluster. Save them on the Infrastructure tab.")
     endpoint = operator_mcp_endpoints().get("executor")
     if not endpoint:
         return _conn_row(name, False, False, "This server has no executor configured (MCP_EXECUTOR_URI), so no write can run.")
@@ -183,6 +171,7 @@ async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
         organization_id=str(cluster.org_id),
         cluster_id=str(cluster.id),
         mcp_endpoints={"executor": endpoint},
+        credentials=credentials,
         namespace=namespace,
     )
 
@@ -660,7 +649,7 @@ async def get_cluster_connections(
     # No platform-wide fallback: each cluster states its own Loki URL.
     loki = (cluster.loki_url or "").rstrip("/")
     repo = cluster.github_repo
-    gh_token = _github_token(cluster)
+    gh_token = cluster.github_token
     notion_db = cluster.notion_database_id
     notion_key = cluster.notion_api_key
     org = await crud.get_org_by_id(db, user.org_id)
@@ -698,8 +687,7 @@ async def get_cluster_connections(
             r = await client.get(f"https://api.github.com/repos/{repo}", headers=headers)
             healthy, detail = _github_verdict(
                 r.status_code,
-                saved_token=bool(getattr(cluster, "github_token", None)),
-                host_token=bool(gh_token),
+                saved_token=bool(gh_token),
             )
             return _row("GitHub", True, healthy, detail)
         except Exception as e:

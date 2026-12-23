@@ -501,7 +501,7 @@ def check_spend(traffic: Traffic, truth: dict[str, Any]) -> dict[str, list[str]]
 
 
 def check_settings(truth: dict[str, Any], *, ran: bool = True) -> dict[str, list[str]]:
-    cluster, bad, seen = truth["cluster"], list(truth["cluster"]["write_target_mismatch"]), []
+    cluster, bad, seen = truth["cluster"], list(truth["cluster"]["missing_write_credentials"]), []
     if cluster["approval_ttl_minutes"] != APPROVAL_TTL_MINUTES:
         bad.append(f"the saved approval window reads {cluster['approval_ttl_minutes']} minutes")
     proposals = [a for i in truth["incidents"].values() for a in i["approvals"]]
@@ -670,7 +670,7 @@ async def main(rehearse: Optional[float]) -> int:
             known = (await traffic.request(owner, "GET", f"{cluster}/incidents")).json()
             traffic.ignore = {i["id"] for i in known}
             saved = await container({"op": "snapshot", "cluster_id": owner.cluster_id, "since": since})
-            if wrong := saved["cluster"]["write_target_mismatch"]:
+            if wrong := saved["cluster"]["missing_write_credentials"]:
                 sys.exit("; ".join(wrong))  # every approved write would be refused
             before = saved["cluster"]["approval_ttl_minutes"]
             try:

@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""The preflight must grade the credential the agent will actually use.
-
-Settings stores an encrypted per-cluster GitHub PAT, and
-`ExecutionContext.from_cluster` reads it. While this check consulted only
-`GITHUB_TOKEN`, the Settings page -- whose whole job is telling a new operator
-whether their setup is wired -- answered about a different credential: red for
-a tenant who configured one correctly, green for a tenant who configured
-nothing on a host that happens to export the variable.
-"""
+"""The preflight must grade the credentials the agent will actually use: the
+ones saved for the cluster, and never the server's own."""
 
 from types import SimpleNamespace
 
@@ -18,58 +11,23 @@ from sre_agent.api.v1 import services
 from sre_agent.api.v1.services import (
     _executor_verdict,
     _failure_reason,
-    _github_token,
     _github_verdict,
     _llm_verdict,
 )
 
 
-class _Cluster:
-    def __init__(self, token):
-        self.github_token = token
-
-
-def test_the_cluster_pat_wins_over_the_process_env(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", "from-the-host")
-    assert _github_token(_Cluster("from-settings")) == "from-settings"
-
-
-def test_the_env_var_is_only_a_fallback(monkeypatch):
-    """Single-tenant local runs still work -- `from_environment` is their context."""
-    monkeypatch.setenv("GITHUB_TOKEN", "from-the-host")
-    assert _github_token(_Cluster(None)) == "from-the-host"
-
-
-def test_nothing_configured_anywhere_is_no_token(monkeypatch):
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    assert _github_token(_Cluster(None)) is None
-
-
-def test_a_row_without_the_attribute_does_not_raise(monkeypatch):
-    """The check runs against whatever `_load_cluster` returns; it must not 500."""
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-
-    class _Bare:
-        pass
-
-    assert _github_token(_Bare()) is None
-
-
 def test_a_public_repo_with_no_token_is_not_reported_as_a_working_token():
     """The check said "Repo accessible." with nothing saved, while every one of
     the agent's GitHub calls failed."""
-    healthy, detail = _github_verdict(200, saved_token=False, host_token=False)
+    healthy, detail = _github_verdict(200, saved_token=False)
     assert healthy
     assert "without a token" in detail and "60 requests an hour" in detail
 
-    assert _github_verdict(200, saved_token=True, host_token=True) == (True, "Repo accessible.")
-    assert "None is saved for this cluster" in _github_verdict(
-        200, saved_token=False, host_token=True
-    )[1]
+    assert _github_verdict(200, saved_token=True) == (True, "Repo accessible.")
 
 
 def test_a_missing_repo_without_a_token_might_just_be_private():
-    healthy, detail = _github_verdict(404, saved_token=False, host_token=False)
+    healthy, detail = _github_verdict(404, saved_token=False)
     assert not healthy
     assert "private" in detail
 
@@ -114,16 +72,16 @@ def _report(**overrides):
     return payload
 
 
-def test_the_write_path_passes_only_with_the_allow_list_and_every_permission():
+def test_the_write_path_passes_only_in_the_clusters_namespace_with_every_permission():
     ok, detail = _executor_verdict(_report(), "shop")
     assert ok is True
     assert "patch deployments" in detail
 
 
-def test_a_namespace_off_the_allow_list_fails_and_names_the_list():
+def test_a_namespace_the_executor_did_not_accept_fails():
     ok, detail = _executor_verdict(_report(allowed_namespaces=["demo-app"]), "shop")
     assert ok is False
-    assert "demo-app" in detail and "shop" in detail
+    assert "shop" in detail
 
 
 def test_a_denied_permission_fails_and_names_it():
@@ -149,7 +107,10 @@ def test_an_unreadable_answer_fails():
 
 
 def _cluster(**kw):
-    base = dict(id="c1", org_id="o1", namespace="shop")
+    base = dict(
+        id="c1", org_id="o1", namespace="shop",
+        k8s_api_server="https://k8s.example:6443", k8s_token="k8s-token",
+    )
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -163,6 +124,7 @@ async def test_the_write_check_asks_the_executor_about_the_clusters_namespace(mo
 
     async def fake_builder(context):
         assert context.mcp_endpoints == {"executor": "http://executor/sse"}
+        assert context.credentials["k8s_token"] == "k8s-token"
 
         async def caller(tool, args):
             calls.append((tool, args))
@@ -201,6 +163,9 @@ async def test_the_write_check_fails_without_an_executor_or_a_namespace(monkeypa
     monkeypatch.setattr(execution_context, "operator_mcp_endpoints", lambda: {})
     row = await services._check_kubernetes_writes(_cluster())
     assert row["ok"] is False and "MCP_EXECUTOR_URI" in row["detail"]
+
+    row = await services._check_kubernetes_writes(_cluster(k8s_token=None))
+    assert row["configured"] is False
 
     monkeypatch.setattr(namespace_scope, "namespace_required", lambda: True)
     row = await services._check_kubernetes_writes(_cluster(namespace=""))

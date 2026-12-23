@@ -45,10 +45,8 @@ class Opener:
         return f"repo:{repo_name}"
 
 
-def _resolver(opener, static_repo="HOST REPO", static_repo_name="host/private"):
-    return access.RepositoryResolver(
-        open_repo=opener, static_repo=static_repo, static_repo_name=static_repo_name
-    )
+def _resolver(opener):
+    return access.RepositoryResolver(open_repo=opener)
 
 
 def test_a_relayed_repo_without_a_token_is_read_anonymously():
@@ -63,16 +61,6 @@ def test_a_relayed_token_is_used_for_its_own_repo():
     assert opener.calls == [("pat", "acme/shop")]
 
 
-def test_the_static_repo_serves_a_deployment_that_relays_nothing():
-    assert _resolver(Opener()).resolve(None, None) == "HOST REPO"
-
-
-def test_a_single_tenant_cluster_naming_the_host_repo_keeps_the_host_credential():
-    opener = Opener()
-    assert _resolver(opener).resolve(None, "Host/Private") == "HOST REPO"
-    assert opener.calls == []
-
-
 @pytest.mark.parametrize("token", [None, "expired"])
 def test_an_unreadable_repo_is_an_error_and_never_another_repo(token):
     """The old fallback answered from the host's repository, so one tenant's
@@ -81,9 +69,12 @@ def test_an_unreadable_repo_is_an_error_and_never_another_repo(token):
         _resolver(Opener(GitHubSays(404))).resolve(token, "acme/shop")
 
 
-def test_nothing_configured_anywhere_says_so():
-    with pytest.raises(access.RepositoryUnavailable, match="no repository is set"):
-        _resolver(Opener(), static_repo=None).resolve(None, None)
+@pytest.mark.parametrize("token", [None, "pat"])
+def test_a_cluster_that_saved_no_repository_says_so(token):
+    opener = Opener()
+    with pytest.raises(access.RepositoryUnavailable, match="No GitHub repository is saved"):
+        _resolver(opener).resolve(token, None)
+    assert opener.calls == []
 
 
 @pytest.mark.parametrize(

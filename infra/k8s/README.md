@@ -20,10 +20,14 @@ console's port-forward is all the browser needs.
 missing. Replace all example values before a real deployment. Anthropic is the
 only supported model provider.
 
-The Kubernetes MCP server uses the read-only `sentinel-observer` service
-account. Mutating executor operations use `sentinel-actuator`, namespace
-allowlists, policy/approval checks, and the runtime mutation gateway. No
-kubeconfig is mounted into these pods.
+The tool servers have no Kubernetes identity of their own; each call uses the API
+server, token and CA certificate saved for its cluster in the dashboard. To
+connect the cluster Sentinel runs in, create a token for `sentinel-observer`
+(read only) or `sentinel-actuator` (read and change, in one namespace):
+
+```bash
+kubectl -n sentinel create token sentinel-actuator --duration=8760h
+```
 
 For remote clusters, publish the images to a reachable registry and update the
 manifest image references. Remove the installation with:

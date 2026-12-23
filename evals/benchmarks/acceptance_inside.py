@@ -215,7 +215,7 @@ async def snapshot(args: dict[str, Any]) -> dict[str, Any]:
     from backend import database, models
     from sre_agent import spend_guard
     from sre_agent.execution_context import ExecutionContext
-    from sre_agent.write_target import write_target_mismatch
+    from sre_agent.write_target import missing_write_credentials
 
     cluster_id = uuid.UUID(args["cluster_id"])
     since = datetime.fromisoformat(args["since"])
@@ -232,8 +232,8 @@ async def snapshot(args: dict[str, Any]) -> dict[str, Any]:
             "llm_model": cluster.llm_model,
             "router": bool(cluster.llm_router_enabled),
             "saves": [f for f in ("k8s_api_server", "github_repo") if getattr(cluster, f)],
-            "write_target_mismatch": [
-                m for m in (write_target_mismatch(k, context) for k in ("rollback", "code_fix")) if m
+            "missing_write_credentials": [
+                m for m in (missing_write_credentials(k, context) for k in ("rollback", "code_fix")) if m
             ],
         }
         for incident in await rows(

@@ -38,13 +38,7 @@ kubectl apply -k examples/meridian/deployment
 
 This patches the base ConfigMap + RBAC only; it does not reinstall datastores.
 
-## Edge Compose (local Docker topology)
-
-In `services/edge_mcp_servers/.env`:
-
-```bash
-EXECUTOR_ALLOWED_NAMESPACES=meridian
-```
+## Signals MCP
 
 Register the signals MCP via platform `MCP_SERVERS_JSON` (or Helm
 `mcp.extraServersJson`) using the URL in the contract table — Compose does not
@@ -62,7 +56,6 @@ before a bench trial can resolve:
   engine measures nothing, every incident is graded `UNKNOWN`, and every plan
   waits for a human. Send it as the cluster's `metrics_config` object.
 - **Runbook source.** The Notion integration key and runbook database id
-  (`notion_api_key`, `notion_database_id`), or the static `NOTION_API_KEY` /
-  `NOTION_DATABASE_ID` in the edge `.env`. Without them the runbook search
+  (`notion_api_key`, `notion_database_id`). Without them the runbook search
   reports `source_unavailable`, and remediation escalates as "could not check
   the runbooks" rather than running a prescribed fix.

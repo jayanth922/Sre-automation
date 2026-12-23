@@ -205,8 +205,7 @@ async def emit_gate_event_activity(
 
 
 def _repo_clone_url(repo: str, token: str = "") -> str:
-    """`repo` is always `owner/repo` form (the existing GITHUB_REPO convention
-    — see services/edge_mcp_servers/mcp_servers/github_real/README.md). Pure so the
+    """`repo` is always `owner/repo` form (as saved on the cluster). Pure so the
     credential-embedding logic is unit-testable without a real clone.
     """
     return f"https://{token}@github.com/{repo}.git" if token else f"https://github.com/{repo}.git"
@@ -308,7 +307,6 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
     the agent, since nothing else in the pipeline can produce them (see the
     Phase F "verified gap" writeup in docs/ai/PROJECT_STATE.md).
     """
-    import os
     import shutil
     import tempfile
     import uuid as _uuid
@@ -333,18 +331,21 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
 
     if not params.repo:
         return await _finish(
-            PatchGenerationResult("FAILED", detail="No repo configured (GITHUB_REPO env var); cannot generate a patch.")
+            PatchGenerationResult("FAILED", detail="No GitHub repository is saved for this cluster, so no patch can be made. Save one in the cluster's settings.")
         )
 
-    from .write_target import write_target_mismatch
+    from .write_target import changed_write_target, missing_write_credentials
 
-    # Before any model call: a fix for another repository could not be raised.
+    # Before any model call: a fix with nowhere to go could not be raised.
     context = await _execution_context_for(params.organization_id, params.cluster_id)
-    mismatch = write_target_mismatch("code_fix", context)
-    if mismatch:
-        return await _finish(PatchGenerationResult("FAILED", detail=f"target_mismatch: {mismatch}"))
+    missing = missing_write_credentials("code_fix", context)
+    if missing:
+        return await _finish(PatchGenerationResult("FAILED", detail=f"target_not_saved: {missing}"))
+    changed = changed_write_target(params.repo, "code_fix", context)
+    if changed:
+        return await _finish(PatchGenerationResult("FAILED", detail=f"target_changed: {changed}"))
 
-    token = os.getenv("GITHUB_TOKEN", "")
+    token = context.credentials["github_token"]
     repo_url = _repo_clone_url(params.repo, token)
 
     clone_dir = tempfile.mkdtemp(prefix=f"sentinel-patchgen-{_uuid.uuid4().hex[:8]}-")
@@ -433,13 +434,16 @@ async def raise_pr_activity(params: IncidentRemediationInput) -> PrResult:
     """
     from .executor import _structured_payload, build_github_exec_tool_caller
     from .mutation_gateway import MutationRejected, _incident_mutation_guard
-    from .write_target import write_target_mismatch
+    from .write_target import changed_write_target, missing_write_credentials
 
     try:
         ctx = await _execution_context_for(params.organization_id, params.cluster_id)
-        mismatch = write_target_mismatch("code_fix", ctx)
-        if mismatch:
-            return PrResult("PR_CREATION_FAILED", f"target_mismatch: {mismatch}")
+        missing = missing_write_credentials("code_fix", ctx)
+        if missing:
+            return PrResult("PR_CREATION_FAILED", f"target_not_saved: {missing}")
+        changed = changed_write_target(params.repo, "code_fix", ctx)
+        if changed:
+            return PrResult("PR_CREATION_FAILED", f"target_changed: {changed}")
         github_caller = await build_github_exec_tool_caller(ctx)
     except Exception as exc:
         return PrResult("PR_CREATION_FAILED", f"Could not build github-exec tool caller: {exc}")

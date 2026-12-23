@@ -30,7 +30,8 @@ independent** envelope that the LLM cannot widen:
   maps to the Kubernetes API server-side dry-run (`dryRun=All`) — the apiserver
   validates but persists nothing.
 - **Guardrails** (`guardrails.py`, operator-owned env vars):
-  - `EXECUTOR_ALLOWED_NAMESPACES` (default `demo-app`) — refuse anything outside.
+  - Only the namespace saved for the cluster; with none saved, every write is
+    refused.
   - `EXECUTOR_MIN_REPLICAS` (default `1`) — refuse scale below the floor
     (scale-to-0 / outage guard).
   - Action allow-list: `restart`, `scale`, `rollback`, `patch_resource_limits`,
@@ -48,15 +49,17 @@ independent** envelope that the LLM cannot widen:
     after checking the template; scale tests `/spec/replicas` itself; the
     pod delete sends the UID as its own precondition. A write whose end
     state already holds returns `ALREADY_AT_TARGET` without writing.
-- **Least-privilege RBAC.** Grant this server only `patch`/`get` on
+- **Least-privilege RBAC.** The token saved for a cluster needs only `patch`/`get` on
   `deployments` (scale is a guarded patch, so no `deployments/scale`), `list`
-  on `replicasets` (rollout history), and `delete`/`get` on `pods`, in the demo namespace. Do not give it cluster-admin.
+  on `replicasets` (rollout history), and `delete`/`get` on `pods`, in the
+  workload namespace. Do not give it cluster-admin.
 
 ## Configuration
 
 - `HOST` / `HTTP_PORT` — bind address / port (container listens on 3000).
-- `KUBERNETES_API_SERVER_HOST` — Docker Desktop host alias (as with `k8s_real`).
-- `EXECUTOR_ALLOWED_NAMESPACES`, `EXECUTOR_MIN_REPLICAS` — safety envelope.
+- The Kubernetes API server, token, CA certificate and namespace are saved for the cluster in the dashboard and sent with each call.
+  This server has no Kubernetes access of its own.
+- `EXECUTOR_MIN_REPLICAS` — scale floor.
 
 ## Run
 

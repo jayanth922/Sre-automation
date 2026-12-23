@@ -72,9 +72,11 @@ helm upgrade sentinel infra/helm/sentinel -n sentinel -f my-values.yaml
 helm uninstall sentinel -n sentinel
 ```
 
-The agent reaches Kubernetes via in-cluster ServiceAccounts (read-only
-`observer` for the k8s tool, `actuator` for scale/restart) — no kubeconfig is
-mounted. Both are restricted to `rbac.namespaced.namespace` (`default` by
+The tool servers have no Kubernetes identity of their own; each call uses the API
+server, token and CA certificate saved for its cluster in the dashboard. To
+connect the cluster Sentinel runs in, create a token for the chart's `observer`
+(read only) or `actuator` (read, scale and restart) ServiceAccount and save it
+there. Both are restricted to `rbac.namespaced.namespace` (`default` by
 default; set it to your workload namespace), while their ServiceAccounts remain
 in the release namespace. Delete is granted only for pods; services, nodes,
 events, and namespaces cannot be deleted. Disable with `rbac.create=false` if

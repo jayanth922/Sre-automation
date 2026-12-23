@@ -12,8 +12,8 @@ different MCP connections. The bearer-auth ASGI middleware in
 ``mcp_auth.py`` captures each connection's relayed credential headers into a
 ``contextvar`` here before handing off to the FastMCP app; tool handlers
 running within that same connection's async call chain can then read them
-back via ``get_relay_credential`` and prefer them over a static,
-single-tenant environment-variable fallback.
+back via ``get_relay_credential``. They are the only credentials used: a
+cluster that saved none gets a clear refusal, never this server's own.
 """
 
 from __future__ import annotations
@@ -25,20 +25,25 @@ GITHUB_TOKEN_HEADER = b"x-sentinel-relay-github-token"
 GITHUB_REPO_HEADER = b"x-sentinel-relay-github-repo"
 K8S_API_SERVER_HEADER = b"x-sentinel-relay-k8s-api-server"
 K8S_TOKEN_HEADER = b"x-sentinel-relay-k8s-token"
+K8S_CA_CERT_HEADER = b"x-sentinel-relay-k8s-ca"
 NOTION_API_KEY_HEADER = b"x-sentinel-relay-notion-key"
 NOTION_DATABASE_ID_HEADER = b"x-sentinel-relay-notion-database"
 PROMETHEUS_URL_HEADER = b"x-sentinel-relay-prometheus-url"
 LOKI_URL_HEADER = b"x-sentinel-relay-loki-url"
+# Sent with every tenant connection, not only when a credential is relayed.
+NAMESPACE_HEADER = b"x-sentinel-namespace"
 
 _RELAY_HEADER_NAMES = {
     GITHUB_TOKEN_HEADER: "github_token",
     GITHUB_REPO_HEADER: "github_repo",
     K8S_API_SERVER_HEADER: "k8s_api_server",
     K8S_TOKEN_HEADER: "k8s_token",
+    K8S_CA_CERT_HEADER: "k8s_ca_cert",
     NOTION_API_KEY_HEADER: "notion_api_key",
     NOTION_DATABASE_ID_HEADER: "notion_database_id",
     PROMETHEUS_URL_HEADER: "prometheus_url",
     LOKI_URL_HEADER: "loki_url",
+    NAMESPACE_HEADER: "namespace",
 }
 
 _relay_credentials: "ContextVar[Dict[str, str]]" = ContextVar(

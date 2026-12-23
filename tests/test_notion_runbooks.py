@@ -529,7 +529,7 @@ async def test_without_credentials_every_search_says_the_source_is_unavailable(m
     payload = json.loads(await getattr(server, tool)(**args))
     assert payload["source_unavailable"] is True
     assert payload["results"] == []
-    assert payload["error"].startswith("Runbook source unavailable: no Notion credentials")
+    assert payload["error"].startswith("Runbook source unavailable: no Notion key and database are saved")
 
 
 @pytest.mark.asyncio

@@ -57,11 +57,6 @@ def _normalized_environment(value: Any) -> str:
     return aliases.get(raw, "production")
 
 
-def operator_cluster_environment() -> str:
-    """Trusted policy environment; unknown or absent values fail to production."""
-    return _normalized_environment(os.getenv("SENTINEL_CLUSTER_ENVIRONMENT"))
-
-
 def _value(source: Any, name: str) -> Optional[str]:
     value = getattr(source, name, None) if source is not None else None
     if value is None or not str(value).strip():
@@ -70,17 +65,35 @@ def _value(source: Any, name: str) -> Optional[str]:
 
 
 def cluster_environment(cluster: Any) -> str:
-    """This cluster's own environment label, falling back to the operator's.
+    """This cluster's own environment label.
 
-    Per-cluster because one process-wide env var cannot describe a platform
-    where every Cluster row is a different tenant's namespace. The fallback
-    order ends in _normalized_environment, so an unset column, an unset env
-    var and an unrecognised value all still resolve to "production": a typo
-    cannot quietly relabel a production cluster as staging.
+    An unset or unrecognised value resolves to "production": a typo cannot
+    quietly relabel a production cluster as staging.
     """
-    return _normalized_environment(
-        _value(cluster, "environment") or os.getenv("SENTINEL_CLUSTER_ENVIRONMENT")
-    )
+    return _normalized_environment(_value(cluster, "environment"))
+
+
+# Cluster columns that name or open one of its systems.
+_CLUSTER_CREDENTIALS = (
+    "k8s_api_server",
+    "k8s_token",
+    "k8s_ca_cert",
+    "github_token",
+    "github_repo",
+    "notion_api_key",
+    "notion_database_id",
+    "prometheus_url",
+    "loki_url",
+)
+
+
+def cluster_credentials(cluster: Any) -> dict[str, str]:
+    """What this cluster saved, without the entries it left empty."""
+    return {
+        name: value
+        for name in _CLUSTER_CREDENTIALS
+        if (value := _value(cluster, name))
+    }
 
 
 def is_production_runtime() -> bool:
@@ -136,17 +149,9 @@ class ExecutionContext:
         from .cluster_context import resolve_authorized_llm
 
         llm = resolve_authorized_llm(cluster)
-        credentials = {
+        credentials = cluster_credentials(cluster) | {
             name: value
             for name, value in {
-                "k8s_token": _value(cluster, "k8s_token"),
-                "k8s_api_server": _value(cluster, "k8s_api_server"),
-                "github_token": _value(cluster, "github_token"),
-                "github_repo": _value(cluster, "github_repo"),
-                "notion_api_key": _value(cluster, "notion_api_key"),
-                "notion_database_id": _value(cluster, "notion_database_id"),
-                "prometheus_url": _value(cluster, "prometheus_url"),
-                "loki_url": _value(cluster, "loki_url"),
                 "llm_api_key": llm.get("api_key") or _value(cluster, "llm_api_key"),
                 "langfuse_public_key": _value(organization, "langfuse_public_key"),
                 "langfuse_secret_key": _value(organization, "langfuse_secret_key"),
@@ -194,12 +199,10 @@ class ExecutionContext:
 
     @classmethod
     def from_environment(cls) -> "ExecutionContext":
-        """Build a local-development context from process environment."""
+        """A local-development context: the model settings, and no cluster."""
         from .cluster_context import resolve_authorized_llm
 
         endpoints = operator_mcp_endpoints()
-        namespace = os.getenv("EXECUTOR_ALLOWED_NAMESPACES", "").strip()
-        allowlist = tuple(item.strip() for item in namespace.split(",") if item.strip())
         llm = resolve_authorized_llm(None)
         return cls(
             organization_id="local",
@@ -209,20 +212,14 @@ class ExecutionContext:
                 name: value
                 for name, value in {
                     "llm_api_key": llm.get("api_key") or os.getenv("LLM_API_KEY"),
-                    "github_token": os.getenv("GITHUB_TOKEN"),
-                    "notion_api_key": os.getenv("NOTION_API_KEY"),
-                    "notion_database_id": os.getenv("NOTION_DATABASE_ID"),
                 }.items()
                 if value
             },
-            namespace=allowlist[0] if len(allowlist) == 1 else None,
-            allowlist=allowlist,
             llm_provider=llm["provider"],
             llm_model=llm["model"],
             llm_base_url=llm["base_url"],
             llm_router_enabled=os.getenv("MODEL_ROUTER_ENABLED", "true").strip().lower()
             in ("1", "true", "yes"),
-            environment=operator_cluster_environment(),
             key_version=int(os.getenv("CREDENTIAL_ENCRYPTION_KEY_VERSION", "1")),
         )
 

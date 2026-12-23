@@ -91,8 +91,7 @@ def asked(monkeypatch):
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
     monkeypatch.setenv("PROMETHEUS_URL", "http://deployment.example")
-    monkeypatch.setattr(prom, "prom_client", None)
-    monkeypatch.setattr(prom, "last_connection_attempt", 0)
+    monkeypatch.setenv("LOKI_URL", "http://deployment.example")
     telemetry_target._targets.clear()
     return sent
 
@@ -162,10 +161,22 @@ def test_concurrent_requests_do_not_mix_clusters(asked):
         assert f"metric_{name}" in request.url
 
 
-def test_a_cluster_that_saved_none_reads_the_deployments(asked):
+@pytest.mark.parametrize("tool", METRIC_TOOLS)
+def test_a_cluster_that_saved_no_prometheus_is_told_so(asked, tool):
     with cluster():
-        asyncio.run(prom.get_alert_rule("High"))
-    assert hosts(asked) == {"deployment.example"}
+        try:
+            said = asyncio.run(METRIC_TOOLS[tool]())
+        except telemetry_target.RefusedTargetError as exc:
+            said = str(exc)
+    assert "No Prometheus URL is saved" in said
+    assert asked == []
+
+
+def test_a_cluster_that_saved_no_loki_is_told_so(asked):
+    with cluster():
+        with pytest.raises(requests.exceptions.RequestException, match="No Loki URL is saved"):
+            loki._fetch_logs('{app="x"}', 10, "1h", None)
+    assert asked == []
 
 
 def test_a_login_in_the_url_is_sent_as_a_header_and_not_shown(asked):

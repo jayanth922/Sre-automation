@@ -20,12 +20,11 @@ spec:
       {{- with $root.Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if eq (.serviceAccount | default "") "observer" }}
-      serviceAccountName: {{ include "sentinel.observerSA" $root }}
-      {{- else if eq (.serviceAccount | default "") "actuator" }}
-      serviceAccountName: {{ include "sentinel.actuatorSA" $root }}
-      {{- else if eq (.serviceAccount | default "") "sandbox" }}
+      {{- if eq (.serviceAccount | default "") "sandbox" }}
       serviceAccountName: {{ include "sentinel.sandboxSA" $root }}
+      {{- else }}
+      # Only the credentials saved for a cluster reach that cluster.
+      automountServiceAccountToken: false
       {{- end }}
       containers:
         - name: {{ .name }}

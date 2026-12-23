@@ -51,12 +51,6 @@ secrets:
   # `provider_config` rejects at startup.
   llmApiKey: ""
   anthropicApiKey: ""
-  githubToken: ""
-  # Static single-tenant fallback for the runbooks server; SaaS clusters relay
-  # per-cluster Notion creds over MCP instead (blank is fine for self-hosted
-  # deployments with no Notion runbook database — generation/lookup just skips).
-  notionApiKey: ""
-  notionDatabaseId: ""
   # Optional Slack war-room (bot token enables incident mirroring; app token for replies)
   slackBotToken: ""
   slackAppToken: ""
@@ -95,21 +89,16 @@ mcp:
       requests: { cpu: "25m", memory: "96Mi" }
       limits: { cpu: "500m", memory: "512Mi" }
     servers:
-      - { name: mcp-k8s, image: mcp-k8s, serviceAccount: observer }
-      - { name: mcp-executor, image: mcp-executor, serviceAccount: actuator,
-          configEnv: [ EXECUTOR_ALLOWED_NAMESPACES, EXECUTOR_MIN_REPLICAS ] }
-      - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ PROMETHEUS_URL, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-loki, image: mcp-loki, configEnv: [ LOKI_URL, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-github, image: mcp-github, secretEnv: [ GITHUB_TOKEN ] }
-      - { name: mcp-github-exec, image: mcp-github-exec, configEnv: [ GITHUB_REPO ], secretEnv: [ GITHUB_TOKEN ] }
-      - { name: mcp-runbooks, image: mcp-runbooks, secretEnv: [ NOTION_API_KEY, NOTION_DATABASE_ID ] }
+      - { name: mcp-k8s, image: mcp-k8s, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-executor, image: mcp-executor,
+          configEnv: [ EXECUTOR_MIN_REPLICAS, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-loki, image: mcp-loki, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-github, image: mcp-github }
+      - { name: mcp-github-exec, image: mcp-github-exec }
+      - { name: mcp-runbooks, image: mcp-runbooks }
       - { name: mcp-sandbox, image: mcp-sandbox, serviceAccount: sandbox,
           configEnv: [ SANDBOX_NAMESPACE, SANDBOX_ALLOWED_IMAGES, SANDBOX_MAX_ACTIVE_DEADLINE_SECONDS ] }
-
-# ── Observability defaults (per-cluster settings live in the console) ─────────
-observability:
-  prometheusUrl: ""
-  lokiUrl: ""
 
 # ── URLs saved by cluster admins ─────────────────────────────────────────────
 # Sentinel never calls its own machine or a cloud metadata address. Private
@@ -150,14 +139,8 @@ features:
   # EXECUTION of gate-approved reversible actions on the live cluster. Read-only
   # by default; high severities always require human approval.
   executorLive: "false"
-  # Namespaces the executor may act on (comma-separated) — the client's blast
-  # radius. Empty means the executor refuses every action (safe default).
-  # Set per-client via overlay / --set (see examples/).
-  executorAllowedNamespaces: ""
-  # The Kubernetes API server and repository this deployment writes to. A
-  # cluster that saves its own is refused writes unless they match.
-  executorK8sApiServer: ""
-  githubRepo: ""
+  # Which namespaces and repository it may change is saved per cluster in the
+  # dashboard.
   executorMinReplicas: "1"
   # Durability on by default (enables human-approval resume + interrupted-run
   # continuation). PostgreSQL survives API restarts and uses the same database
@@ -279,14 +262,16 @@ temporal:
   external:
     host: ""                   # e.g. temporal.mycorp:7233
 
-# ── RBAC for the agent's k8s tools ────────────────────────────────────────────
+# ── Identities a cluster can be connected with ────────────────────────────────────────────
 rbac:
   create: true
-  # Default: both tool identities are restricted to one workload namespace.
+  # The tool servers do not run as these. Create a token for one of them
+  # (observer: read only; actuator: read and change) and save it in the cluster's
+  # settings to connect the cluster Sentinel itself runs in.
+  # Default: both are restricted to one workload namespace.
   namespaced:
     enabled: true
-    # Existing workload namespace that the observer/executor may access.
-    # Keep aligned with features.executorAllowedNamespaces when you enable ACT.
+    # Existing workload namespace that the observer/actuator may access.
     # Override per client with an example overlay under examples/.
     namespace: "default"
   # Explicit opt-in for observing/mutating resources across all namespaces.

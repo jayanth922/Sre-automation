@@ -75,7 +75,6 @@ EDGE_DIR="$repo_root/services/edge_mcp_servers"
 if [ ! -f "$EDGE_DIR/.env" ] && [ -f "$EDGE_DIR/.env.example" ]; then
     cp "$EDGE_DIR/.env.example" "$EDGE_DIR/.env"
     echo -e "${GREEN}✅ services/edge_mcp_servers/.env created.${NC}"
-    echo -e "${YELLOW}   For code context, save a GitHub repository and token per cluster in the dashboard, or set GITHUB_TOKEN and GITHUB_REPO there.${NC}"
 fi
 # Both files hold secrets this script generates or syncs. A plain cp takes the
 # caller's umask, and a Codespace's default ACL makes that 0666, so set the

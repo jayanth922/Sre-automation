@@ -2,9 +2,9 @@
 
 One edge server answers for many clusters. The control plane relays each
 cluster's own URL (see ``relay_credentials``); a tool then reads that one and no
-other. If it cannot be used, the tool returns the reason. It never falls back to
-the deployment's ``PROMETHEUS_URL`` or ``LOKI_URL``, whose data would describe
-another system. Those serve only a cluster that saved no URL.
+other. If it cannot be used, or the cluster saved none, the tool returns the
+reason. This server has no Prometheus or Loki of its own to answer from: their
+data would describe another system.
 
 The URL is tenant input, so requests to it use a session that checks where each
 connection goes (``tenant_url``), refuses redirects, and ignores the operator's
@@ -78,13 +78,13 @@ class _CheckedHTTPSPool(HTTPSConnectionPool):
     ConnectionCls = _CheckedHTTPSConnection
 
 
+CHECKED_POOLS = {"http": _CheckedHTTPPool, "https": _CheckedHTTPSPool}
+
+
 class _CheckedAdapter(HTTPAdapter):
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {
-            "http": _CheckedHTTPPool,
-            "https": _CheckedHTTPSPool,
-        }
+        self.poolmanager.pool_classes_by_scheme = CHECKED_POOLS
 
 
 class CheckedSession(requests.Session):
@@ -124,16 +124,18 @@ _targets: Dict[tuple, Target] = {}
 _lock = threading.Lock()
 
 
-def saved_target(name: str) -> Optional[Target]:
+def saved_target(name: str) -> Target:
     """Where this request's cluster keeps ``prometheus_url`` or ``loki_url``.
 
-    None when it saved none. Raises ``RefusedTargetError`` when it saved one
-    that may not be called. Read it in the request's own task: a worker thread
+    Raises ``RefusedTargetError`` when it saved none, or one that may not be
+    called. Read it in the request's own task: a worker thread
     does not see the request's context.
     """
     saved = get_relay_credential(name)
     if not saved:
-        return None
+        raise RefusedTargetError(
+            f"No {_LABELS[name]} is saved for this cluster. Save one in the cluster's settings."
+        )
     try:
         checked = check_tenant_url(saved, _LABELS[name], login_allowed=True)
     except UnsafeTenantURLError as exc:

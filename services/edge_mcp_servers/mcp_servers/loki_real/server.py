@@ -25,27 +25,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Loki configuration
-LOKI_URL = os.getenv("LOKI_URL", "http://localhost:3100")
-LOKI_QUERY_ENDPOINT = f"{LOKI_URL}/loki/api/v1/query_range"
-LOKI_LABELS_ENDPOINT = f"{LOKI_URL}/loki/api/v1/labels"
-LOKI_LABEL_VALUES_ENDPOINT = LOKI_URL + "/loki/api/v1/label/{name}/values"
-
+LOKI_QUERY_ENDPOINT = "/loki/api/v1/query_range"
+LOKI_LABELS_ENDPOINT = "/loki/api/v1/labels"
+LOKI_LABEL_VALUES_ENDPOINT = "/loki/api/v1/label/{name}/values"
 
 
 def _loki_get(endpoint: str, *, params: dict, timeout: int) -> requests.Response:
-    """GET one of the endpoints above, on the Loki this request's cluster saved.
+    """GET one of the paths above, on the Loki this request's cluster saved.
 
-    The endpoints name the deployment's Loki, which answers only for a cluster
-    that saved none. A saved one that cannot be used raises: logs from another
+    Raises when it saved none or one that cannot be used: logs from another
     system are worse than no logs.
     """
     target = saved_target("loki_url")
-    if target is None:
-        return requests.get(endpoint, params=params, timeout=timeout)
-    return target.session.get(
-        target.url + endpoint[len(LOKI_URL):], params=params, timeout=timeout
-    )
+    return target.session.get(target.url + endpoint, params=params, timeout=timeout)
 
 
 # Initialize FastMCP server
@@ -616,7 +608,7 @@ def query_logs(
         logql: LogQL query string. Streams are selected by label; this
             Loki indexes container, filename, job, level, namespace, pod,
             service and stream. There is NO `app` label - use `service`, e.g.
-            '{service="payment-service"} |= "error"'. A selector naming a label
+            '{service="<service>"} |= "error"'. A selector naming a label
             that does not exist matches nothing and proves nothing.
         limit: Maximum number of log lines (1-1000)
         start_time: Start time (RFC3339, relative like '1h', or unix timestamp)

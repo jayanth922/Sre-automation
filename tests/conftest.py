@@ -31,7 +31,20 @@ def _spend_ledger(monkeypatch):
 
 
 @pytest.fixture
-def server(monkeypatch):
+def saved():
+    """Bind what one cluster saved, as the edge middleware does per request.
+
+    `saved(namespace="shop")` replaces whatever was bound before it.
+    """
+    import relay_credentials
+
+    before = relay_credentials._relay_credentials.set({})
+    yield lambda **credentials: relay_credentials._relay_credentials.set(credentials)
+    relay_credentials._relay_credentials.reset(before)
+
+
+@pytest.fixture
+def server(monkeypatch, saved):
     """executor_real's server module, loaded over a faked kubernetes client.
 
     Shared here, not imported from the module that builds it, so a test
@@ -39,4 +52,5 @@ def server(monkeypatch):
     """
     from test_executor_rollout import load_executor_server
 
+    saved(namespace="meridian")
     return load_executor_server(monkeypatch)

@@ -9,11 +9,12 @@ the reasoning side can never make the executor do something outside a hard,
 operator-controlled envelope:
 
 - only an explicit allow-list of action types may run,
-- only inside an allow-list of namespaces (default: the demo namespace),
+- only inside the namespace saved for the cluster the request is for,
 - never scale a deployment below a floor (scale-to-0 / outage guard),
 - never write without naming the state the write was approved against.
 
-All limits are environment variables so the operator — not the LLM — owns them.
+The numeric limits are environment variables with safe defaults, so the
+operator — not the LLM — owns them.
 Pure stdlib, so this is unit-testable without a cluster.
 """
 
@@ -65,8 +66,11 @@ _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def allowed_namespaces() -> set[str]:
-    raw = os.getenv("EXECUTOR_ALLOWED_NAMESPACES", "demo-app")
-    return {n.strip() for n in raw.split(",") if n.strip()}
+    """The namespace saved for the cluster this request is for, and no other."""
+    from relay_credentials import get_relay_credential
+
+    namespace = (get_relay_credential("namespace") or "").strip()
+    return {namespace} if namespace else set()
 
 
 def min_replicas() -> int:
@@ -148,8 +152,10 @@ def guardrail_check(action: str, namespace: str, params: Dict[str, Any] | None =
         return False, f"action '{action}' is not in the executor allow-list {sorted(ALLOWED_ACTIONS)}"
 
     ns_allow = allowed_namespaces()
+    if not ns_allow:
+        return False, "no namespace is saved for this cluster, so nothing may be changed in it"
     if namespace not in ns_allow:
-        return False, f"namespace '{namespace}' is not in the executor allow-list {sorted(ns_allow)}"
+        return False, f"namespace '{namespace}' is not this cluster's own {sorted(ns_allow)}"
 
     if action == "scale":
         replicas = params.get("replicas")

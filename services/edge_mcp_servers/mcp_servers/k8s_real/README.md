@@ -4,8 +4,7 @@ This service exposes Kubernetes cluster operations over MCP using the official K
 
 ## Responsibilities
 
-- Read the local kubeconfig from the mounted home directory.
-- Resolve the Kubernetes API server through Docker Desktop or another reachable host context.
+- Connect to the Kubernetes API server saved for the cluster, checking its certificate.
 - Serve cluster, namespace, pod, deployment, event, and resource-related tools through FastMCP.
 - Return structured cluster data that the platform can fold into an incident narrative.
 
@@ -17,14 +16,12 @@ That separation matters because the graph can ask for cluster state as one evide
 
 ## Configuration
 
-- The compose stack mounts `${HOME}/.kube` read-only into the container.
-- `KUBERNETES_API_SERVER_HOST` defaults to `host.docker.internal`.
+- The API server, token and CA certificate are saved for the cluster in the dashboard and sent with each call. No kubeconfig is read.
 - `HOST` defaults to `0.0.0.0`.
 - The service is published on host port `4000`.
 
 ## Operational Notes
 
-- The server assumes a reachable Kubernetes context from the host machine.
 - The agent uses this server when it needs current cluster state, pod details, rollout information, or event history.
 - The tool surface should stay focused on read-style evidence rather than becoming a cluster administration API.
 

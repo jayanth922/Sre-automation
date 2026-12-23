@@ -37,7 +37,6 @@ auth:
 features:
   clusterEnvironment: "production"
   executorLive: "false"
-  executorAllowedNamespaces: ""
   liveBusBackend: "redis"
   debug: "false"
 

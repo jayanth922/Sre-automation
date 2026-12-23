@@ -40,10 +40,6 @@ data:
   TEMPORAL_HOST: {{ include "sentinel.temporalHost" . | quote }}
   TEMPORAL_NAMESPACE: {{ .Values.temporal.namespace | quote }}
 
-  # Observability fallback (per-cluster settings live in the console)
-  PROMETHEUS_URL: {{ .Values.observability.prometheusUrl | quote }}
-  LOKI_URL: {{ .Values.observability.lokiUrl | quote }}
-
   # Checks on the Prometheus, Loki and LLM URLs saved per cluster
   SENTINEL_TENANT_URL_DENY_PRIVATE: {{ .Values.tenantUrls.denyPrivate | quote }}
   SENTINEL_TENANT_URL_ALLOWED_HOSTS: {{ .Values.tenantUrls.allowedHosts | quote }}
@@ -63,9 +59,6 @@ data:
   # Remediation + feature flags
   SENTINEL_CLUSTER_ENVIRONMENT: {{ .Values.features.clusterEnvironment | quote }}
   EXECUTOR_LIVE: {{ .Values.features.executorLive | quote }}
-  EXECUTOR_ALLOWED_NAMESPACES: {{ .Values.features.executorAllowedNamespaces | quote }}
-  EXECUTOR_K8S_API_SERVER: {{ .Values.features.executorK8sApiServer | quote }}
-  GITHUB_REPO: {{ .Values.features.githubRepo | quote }}
   EXECUTOR_MIN_REPLICAS: {{ .Values.features.executorMinReplicas | quote }}
   CHECKPOINTER_ENABLED: {{ .Values.features.checkpointerEnabled | quote }}
   CHECKPOINTER_BACKEND: {{ .Values.features.checkpointerBackend | quote }}

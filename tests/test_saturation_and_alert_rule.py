@@ -225,11 +225,11 @@ def _rule_lookup(payload):
     response = MagicMock()
     response.json.return_value = payload
     response.raise_for_status.return_value = None
-    return patch("requests.get", return_value=response)
+    get = MagicMock(return_value=response)
+    return patch.object(prom, "_prometheus_get", lambda: ("http://prometheus:9090", get))
 
 
-def test_get_alert_rule_returns_only_the_named_alerting_rule(monkeypatch):
-    monkeypatch.setenv("PROMETHEUS_URL", "http://prometheus:9090")
+def test_get_alert_rule_returns_only_the_named_alerting_rule():
     with _rule_lookup(RULES):
         payload = json.loads(asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate")))
 
@@ -250,8 +250,7 @@ def test_rule_duration_reads_as_it_was_written(seconds, written):
 
 def _tool_answer():
     with _rule_lookup(RULES):
-        with patch.dict("os.environ", {"PROMETHEUS_URL": "http://prometheus:9090"}):
-            return asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate"))
+        return asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate"))
 
 
 def test_the_rule_renders_as_the_condition_that_fired_the_alert():

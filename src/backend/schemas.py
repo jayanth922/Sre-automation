@@ -181,6 +181,7 @@ class ClusterCreate(BaseModel):
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
     k8s_token: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
     notion_api_key: Optional[str] = None
@@ -205,6 +206,7 @@ class ClusterUpdate(BaseModel):
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
     k8s_token: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
     notion_api_key: Optional[str] = None
@@ -232,6 +234,7 @@ class ClusterResponse(BaseModel):
     prometheus_url: Optional[str] = None
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_repo: Optional[str] = None
     notion_database_id: Optional[str] = None
     metrics_config: Optional[str] = None

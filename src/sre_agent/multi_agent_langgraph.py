@@ -79,10 +79,9 @@ async def build_mcp_server_config(
     service_token: Optional[str] = None,
 ) -> dict[str, dict[str, Any]]:
     """Build a tenant-bound MCP config with mandatory bearer auth."""
-    from .multitenant.relay_auth import build_relay_headers
+    from .multitenant.relay_auth import relay_headers
 
     server_config: dict[str, dict[str, Any]] = {}
-    relay_headers: Optional[dict[str, str]] = None
     for name, uri in context.mcp_endpoints.items():
         if uri.startswith("stdio://"):
             if is_production_runtime():
@@ -97,12 +96,10 @@ async def build_mcp_server_config(
             }
             continue
         uri = require_operator_mcp_endpoint(name, uri)
-        if relay_headers is None:
-            relay_headers = await build_relay_headers(context, service_token=service_token)
         server_config[name] = {
             "url": uri,
             "transport": "sse",
-            "headers": dict(relay_headers),
+            "headers": relay_headers(name, context, service_token=service_token),
         }
     if not server_config:
         raise ValueError(

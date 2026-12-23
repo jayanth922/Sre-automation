@@ -1,10 +1,10 @@
 # =============================================================================
-# In-cluster identities for the agent's Kubernetes tools. No kubeconfig is
-# mounted — the k8s / executor MCP servers use their ServiceAccount token and
-# the cluster API via in-cluster config.
+# Identities for connecting the cluster Sentinel itself runs in. The tool servers
+# do not run as observer or actuator: create a token for one of them and save it
+# in the cluster's settings, like for any other cluster.
 #
-#   sentinel-observer : read-only (used by the read k8s tool server)
-#   sentinel-actuator : read + scale/restart (used by the executor tool server)
+#   sentinel-observer : read-only
+#   sentinel-actuator : read + scale/restart
 #   sentinel-sandbox  : batch/jobs + pods/log only, confined to the dedicated
 #                       sentinel-sandbox namespace (used by the sandbox tool
 #                       server to run untrusted AI-generated code fixes for

@@ -428,10 +428,6 @@ def test_a_rehearsal_makes_no_model_call_and_every_approver_loses(bench, monkeyp
         asyncio.run(p.accept(2))
     calls = len(p.h.api.calls)
     spend_guard.get_spend_ledger().halt(reason="rehearsal", actor="test")
-    with monkeypatch.context() as elsewhere:
-        elsewhere.setenv("GITHUB_REPO", "somebody/else")
-        with pytest.raises(SystemExit, match="this deployment writes to 'somebody/else'"):
-            asyncio.run(p.accept(2))
     code, report = asyncio.run(p.accept(4))
     assert code == 0, _why(report)
     assert len(p.h.api.calls) == calls
@@ -490,7 +486,7 @@ def _traffic(**changes):
 def _truth():
     write = {"incident_id": "i", "action": "rollback", "target": "checkout", "command": "undo", "human_approved": True}
     return {
-        "cluster": {"approval_ttl_minutes": 47, "llm_model": "m", "write_target_mismatch": []},
+        "cluster": {"approval_ttl_minutes": 47, "llm_model": "m", "missing_write_credentials": []},
         "incidents": {
             "i": {
                 "human_modes": {"incoming": 1},
@@ -561,7 +557,7 @@ def test_the_settings_check_wants_every_saved_value_used():
     for change in (
         lambda t: t["cluster"].update(approval_ttl_minutes=30),
         lambda t: t["cluster"].update(llm_model="other"),
-        lambda t: t["cluster"].update(write_target_mismatch=["saved elsewhere"]),
+        lambda t: t["cluster"].update(missing_write_credentials=["saved elsewhere"]),
         lambda t: t["incidents"]["i"]["approvals"][0].update(ttl_minutes=30.0),
     ):
         truth = _truth()

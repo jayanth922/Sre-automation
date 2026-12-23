@@ -93,10 +93,9 @@ def test_compose_ports_are_loopback_only_and_require_token():
 
 def test_mcp_client_threads_bearer_header_through_server_config():
     source = (_ROOT / "src" / "sre_agent" / "multi_agent_langgraph.py").read_text()
-    assert '"headers": dict(relay_headers)' in source
-    assert "build_relay_headers(context, service_token=service_token)" in source
+    assert "relay_headers(name, context, service_token=service_token)" in source
     executor_source = (_ROOT / "src" / "sre_agent" / "executor.py").read_text()
-    assert 'headers = execution_context.transport_headers()' in executor_source
+    assert 'relay_headers(server_name, execution_context)' in executor_source
     assert "require_operator_mcp_endpoint(server_name, endpoint)" in executor_source
     assert "require_operator_mcp_endpoint(name, uri)" in source
     relay_auth_source = (_ROOT / "src" / "sre_agent" / "multitenant" / "relay_auth.py").read_text()

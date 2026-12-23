@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
@@ -27,11 +26,6 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-# Initialize Prometheus client
-prom_client = None
-last_connection_attempt = 0
-CONNECTION_RETRY_INTERVAL = 10  # Seconds between retries
 
 # A high-cardinality query (broad label matcher) crossed with a fine step over
 # a long window can return thousands of series x thousands of points each —
@@ -277,62 +271,20 @@ def _saved_client(target: Target) -> PrometheusConnect:
     return PrometheusConnect(url=target.url, session=target.session)
 
 
-def _prometheus_get() -> "tuple[Optional[str], Any]":
+def _prometheus_get() -> "tuple[str, Any]":
     """(base URL, GET function) for this request. Call it before entering a
     worker thread, which does not see which cluster is asking."""
-    import requests
-
     target = saved_target("prometheus_url")
-    if target is not None:
-        return target.url, target.session.get
-    return (os.getenv("PROMETHEUS_URL") or "").rstrip("/") or None, requests.get
+    return target.url, target.session.get
 
 
-def get_prom_client() -> Optional[PrometheusConnect]:
+def get_prom_client() -> PrometheusConnect:
+    """A client for the Prometheus this request's cluster saved.
+
+    Raises when it saved none, or one that may not be called: any other
+    describes another system, so none is read instead.
     """
-    Get Prometheus client, attempting to initialize if necessary.
-    Implements lazy loading and backoff to handle startup race conditions.
-
-    A cluster that saved its own Prometheus gets a client for that one. This
-    raises when it saved one that may not be called: the deployment's own
-    describes another system, so it is never read instead.
-    """
-    target = saved_target("prometheus_url")
-    if target is not None:
-        return _saved_client(target)
-
-    global prom_client, last_connection_attempt
-
-    if prom_client:
-        return prom_client
-        
-    # Check if we should retry
-    now = time.time()
-    if now - last_connection_attempt < CONNECTION_RETRY_INTERVAL:
-        logger.warning(f"⚠️ Prometheus client not ready, waiting for retry interval ({int(CONNECTION_RETRY_INTERVAL - (now - last_connection_attempt))}s)")
-        return None
-        
-    last_connection_attempt = now
-    
-    prometheus_url = os.getenv("PROMETHEUS_URL")
-    if not prometheus_url:
-        logger.warning("⚠️ PROMETHEUS_URL not set, server will not function")
-        return None
-
-    try:
-        logger.info(f"🔄 Attempting to connect to Prometheus at {prometheus_url}...")
-        client = PrometheusConnect(url=prometheus_url, disable_ssl=False)
-        # Test connection
-        if client.check_prometheus_connection():
-            logger.info(f"✅ Connected to Prometheus at {prometheus_url}")
-            prom_client = client
-            return prom_client
-        else:
-            logger.error(f"❌ Connection check failed for {prometheus_url}")
-            return None
-    except Exception as e:
-        logger.error(f"❌ Failed to connect to Prometheus: {e}")
-        return None
+    return _saved_client(saved_target("prometheus_url"))
 
 
 def _coerce_with_reason(
@@ -490,38 +442,25 @@ async def check_prometheus_health() -> str:
     Check the health of the Prometheus connection.
     Returns the status and URL being used.
     """
-    client = get_prom_client()
-    url = os.getenv("PROMETHEUS_URL", "NOT_SET")
-    target = saved_target("prometheus_url")
-    if target is not None:
-        url = target.url
-        try:
-            # Not check_prometheus_connection(): it asks for "/", which
-            # Prometheus answers with a redirect to its web page.
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: target.session.get(
-                    f"{target.url}/api/v1/query", params={"query": "1"}, timeout=10
-                ),
-            )
-            response.raise_for_status()
-        except Exception as e:
-            logger.warning(f"Saved Prometheus is unreachable: {e}")
-            client = None
-    
-    if client:
-        return json.dumps({
-            "status": "healthy",
-            "url": url,
-            "message": "Connected to Prometheus"
-        }, separators=(",", ":"))
-    else:
-        return json.dumps({
-            "status": "unhealthy",
-            "url": url,
-            "message": "Failed to connect to Prometheus. Check PROMETHEUS_URL and network connectivity."
-        }, separators=(",", ":"))
+    try:
+        # Not check_prometheus_connection(): it asks for "/", which
+        # Prometheus answers with a redirect to its web page.
+        url, http_get = _prometheus_get()
+        response = await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: http_get(f"{url}/api/v1/query", params={"query": "1"}, timeout=10),
+        )
+        response.raise_for_status()
+    except Exception as e:
+        logger.warning(f"Prometheus is unreachable: {e}")
+        return json.dumps(
+            {"status": "unhealthy", "message": str(e)}, separators=(",", ":")
+        )
+    return json.dumps(
+        {"status": "healthy", "url": url, "message": "Connected to Prometheus"},
+        separators=(",", ":"),
+    )
+
 
 @mcp.tool()
 async def get_metric(query: str, time: str = None) -> str:
@@ -541,8 +480,6 @@ async def get_metric(query: str, time: str = None) -> str:
     not describe.
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     logger.info(f"Querying Prometheus: {query} (time={time})")
 
@@ -615,8 +552,6 @@ async def get_metric_range(query: str, start_time: str, end_time: str, step: str
         step: Query resolution step width (default: 15s)
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     # The prometheus_api_client library expects datetime objects for
     # start_time / end_time and calls .timestamp() on them. LLMs pass
@@ -705,8 +640,6 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
             result carries `query_scope.evaluated_at` saying which instant you got.
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     logger.info(f"Getting Golden Signals for service: {service}")
 
@@ -886,8 +819,6 @@ async def get_alert_rule(alert_name: str) -> str:
     """
     try:
         prometheus_url, http_get = _prometheus_get()
-        if not prometheus_url:
-            return json.dumps({"alert_name": alert_name, "rules": [], "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
@@ -919,11 +850,8 @@ async def list_metric_names() -> str:
     catalog), so a caller can validate a generated PromQL query against what
     this cluster actually has rather than a fixed guess.
     """
-    client = get_prom_client()
-    if not client:
-        return json.dumps({"metric_names": [], "error": "Could not connect to Prometheus"})
-
     try:
+        client = get_prom_client()
         loop = asyncio.get_event_loop()
         names = await loop.run_in_executor(None, client.all_metrics)
         return json.dumps({"metric_names": sorted(names)})
@@ -942,8 +870,6 @@ async def validate_promql_syntax(query: str) -> str:
     """
     try:
         prometheus_url, http_get = _prometheus_get()
-        if not prometheus_url:
-            return json.dumps({"valid": False, "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
@@ -969,10 +895,6 @@ async def validate_promql_syntax(query: str) -> str:
 
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
-    
-    # Try initial connection non-blocking intended, but get_prom_client is sync for now
-    # We can try once at startup to warm up
-    get_prom_client()
     
     from mcp_auth import run_authenticated_sse
     run_authenticated_sse(mcp, host=host, port=port)

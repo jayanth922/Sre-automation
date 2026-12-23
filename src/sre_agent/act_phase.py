@@ -71,6 +71,7 @@ from .policy_gate import (
     unfit_remedy_reason,
 )
 from .write_preconditions import addresses_pod
+from .write_target import changed_write_target
 from .severity_engine import (
     EvidenceLink,
     IncidentSignals,
@@ -1143,6 +1144,8 @@ def build_live_action_requests(
                 },
                 "action_payload": action_payload,
                 "idempotency_key": idempotency_key,
+                # The server or repository the plan was made for.
+                "write_target": arep.get("write_target"),
                 "gate_context": {
                     "decision": str(arep.get("decision", "")),
                     "severity": report.policy_severity or report.severity,
@@ -1210,6 +1213,11 @@ async def execute_live_action_request(
     gate_context = MutationGateContext(**dict(request.get("gate_context") or {}))
     index = int(request.get("action_index", 0))
     try:
+        changed = changed_write_target(
+            request.get("write_target"), action_data.get("action_type", ""), context
+        )
+        if changed:
+            raise MutationRejected("target_changed", changed)
         res = await authorize_and_execute(
             action,
             gate_context,

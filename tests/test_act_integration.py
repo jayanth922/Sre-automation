@@ -42,6 +42,17 @@ except Exception as exc:  # pragma: no cover - env-dependent
 
 
 # ── Phase F: shared sandbox-readiness gate (pure, no I/O) ────────────────────
+SAVED = {
+    "k8s_api_server": "https://k8s.test",
+    "k8s_token": "k8s-token",
+    "github_repo": "org/repo",
+    "github_token": "gh-token",
+}
+CONTEXT = SimpleNamespace(
+    organization_id="org-1", cluster_id="cluster-1", environment="production", credentials=SAVED
+)
+
+
 def test_sandbox_params_ready_requires_runner_image_and_failure_signature():
     assert not _sandbox_params_ready("", [], [], "", "sig")
     assert not _sandbox_params_ready("img", [], [], "", "")
@@ -99,6 +110,7 @@ def test_resolved_incident_never_creates_an_approval(monkeypatch):
     state = _state(_plan("restart", "inventory-service"), alert)
     state["incident_id"] = "incident-resolved-before-approval"
     context = SimpleNamespace(
+        credentials=SAVED,
         environment="production",
         cluster_id="22222222-2222-2222-2222-222222222222",
     )
@@ -127,6 +139,7 @@ def test_resolved_incident_does_not_start_deterministic_code_fix(monkeypatch):
     state = _state(_plan("code_fix", "checkout-service"), alert)
     state["incident_id"] = "incident-resolved-before-act"
     context = SimpleNamespace(
+        credentials=SAVED,
         environment="production",
         cluster_id="22222222-2222-2222-2222-222222222222",
     )
@@ -157,6 +170,7 @@ def test_human_reopen_clears_checkpointed_suppression(monkeypatch):
         "remediation_suppressed": {"reason": "incident_resolved"}
     }
     context = SimpleNamespace(
+        credentials=SAVED,
         environment="production",
         cluster_id="22222222-2222-2222-2222-222222222222",
     )
@@ -255,7 +269,7 @@ def test_low_severity_reversible_runs_autonomously_and_records_skill(monkeypatch
     )
     state = _state(_plan("restart", "inventory-service"), alert)
     state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
-    report = asyncio.run(_act_gate_node(state))["metadata"]["act_report"]
+    report = asyncio.run(_act_gate_node(state, CONTEXT))["metadata"]["act_report"]
     assert report["aggregate_decision"] == "autonomous"
     assert len(report["executed"]) == 1
     assert report["executed"][0]["command"].startswith("kubectl rollout restart")
@@ -377,6 +391,7 @@ def test_live_act_hands_the_exact_action_batch_to_temporal(monkeypatch):
         "confidence_calibrated": True,
     }
     context = SimpleNamespace(
+        credentials=SAVED,
         organization_id="org-1",
         cluster_id="cluster-1",
         environment="production",
@@ -453,7 +468,7 @@ def test_low_severity_reversible_waits_without_calibration():
         },
         annotations={},
     )
-    report = asyncio.run(_act_gate_node(_state(_plan("restart", "inventory-service"), alert)))["metadata"]["act_report"]
+    report = asyncio.run(_act_gate_node(_state(_plan("restart", "inventory-service"), alert), CONTEXT))["metadata"]["act_report"]
     assert report["aggregate_decision"] == "requires_approval"
     assert report["executed"] == []
     assert report["confidence_status"] == "uncalibrated"
@@ -477,7 +492,7 @@ def test_critical_production_rollback_is_held_for_a_human_not_blocked():
         "to_template_hash": "aaa111", "expected_template_hash": "bbb222"}}
     plan = _plan("rollback", "checkout-service", risk="high", rollback="redeploy",
                  parameters=bound)
-    report = asyncio.run(_act_gate_node(_state(plan, alert)))["metadata"]["act_report"]
+    report = asyncio.run(_act_gate_node(_state(plan, alert), CONTEXT))["metadata"]["act_report"]
     assert report["aggregate_decision"] == "requires_approval"
     assert len(report["executed"]) == 0
 
@@ -487,7 +502,7 @@ def test_no_plan_skips_act_cleanly():
                          labels={"service": "inventory-service"}, annotations={})
     state = {"alert_context": alert, "remediation_plan": None, "agent_results": {},
              "reflector_analysis": None, "incident_id": None, "metadata": {}}
-    report = asyncio.run(_act_gate_node(state))["metadata"]["act_report"]
+    report = asyncio.run(_act_gate_node(state, CONTEXT))["metadata"]["act_report"]
     assert report["plan_present"] is False
 
 
@@ -594,7 +609,7 @@ def _live_error_rate_run(monkeypatch, started):
     state = _state(plan, alert)
     state["incident_id"] = "incident-live-error-rate"
     state["reflector_analysis"] = {"confidence": 0.9, "confidence_calibrated": True}
-    context = SimpleNamespace(organization_id="org-1", cluster_id="cluster-1", environment="production")
+    context = SimpleNamespace(credentials=SAVED, organization_id="org-1", cluster_id="cluster-1", environment="production")
     report = asyncio.run(_act_gate_node(state, context))["metadata"]["act_report"]
     return report, events
 

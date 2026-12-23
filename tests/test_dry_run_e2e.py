@@ -88,8 +88,16 @@ CONTEXT = ExecutionContext(
     llm_model=ANCHOR,
     llm_router_enabled=True,
     environment="production",
-    # Where a verified recovery's generated runbook is published.
-    credentials={"notion_api_key": "secret_dry_run_not_a_key", "notion_database_id": "dry-run-runbooks"},
+    credentials={
+        # Where a verified recovery's generated runbook is published.
+        "notion_api_key": "secret_dry_run_not_a_key",
+        "notion_database_id": "dry-run-runbooks",
+        # What an approved write needs.
+        "k8s_api_server": "https://k8s.dry-run:6443",
+        "k8s_token": "dry-run-k8s-token",
+        "github_repo": "dry-run/shop",
+        "github_token": "dry-run-github-token",
+    },
 )
 
 # The runbook's step-1 query, which is also its verification probe.

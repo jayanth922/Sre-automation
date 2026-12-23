@@ -19,14 +19,15 @@ Safety model (defense in depth):
   server-side dry-run (``dryRun=All``) — the apiserver validates the change but
   persists nothing — so even a "dry run" is a real, honest validation.
 - Every tool passes through ``guardrails.guardrail_check`` first: action
-  allow-list, namespace allow-list, and a scale-to-0 floor. These are operator-
-  owned env vars, independent of the LLM.
+  allow-list, the cluster's own namespace, and a scale-to-0 floor. None of
+  them is up to the LLM.
 - Every write names the state it was approved against (a pod-template-hash, a
   replica count, a pod UID) and runs only while that state holds: it re-reads,
   decides, and writes with a compare-and-swap (``preconditions.py``,
   ``rollout.py``). Otherwise it is refused as state drift.
-- The server should be granted least-privilege RBAC (patch on Deployments in
-  the demo namespace only) — see README.
+- It holds no Kubernetes credentials. Each request carries the address, token
+  and CA certificate its cluster saved, and that token's RBAC is the last word;
+  grant it only what the README lists.
 
 Returns JSON strings (matching the other edge servers), each including the
 ``kubectl`` equivalent for transparency and audit.
@@ -39,13 +40,14 @@ import os
 from datetime import datetime, timezone
 from typing import Optional
 
-from kubernetes import client, config
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 from mcp.server.fastmcp import FastMCP
 
 import preconditions
 import rollout
 from guardrails import allowed_namespaces, guardrail_check
+from k8s_target import KubernetesTargetError, saved_api_client, unavailable_reason
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,66 +55,27 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-k8s_client = None
 
-
-def _initialize_client() -> None:
-    """Initialize the Kubernetes client (mirrors k8s_real's connection logic)."""
-    global k8s_client
-
-    api_server_host = os.getenv("KUBERNETES_API_SERVER_HOST")
-    kubeconfig_path = os.getenv("KUBECONFIG") or os.path.expanduser("~/.kube/config")
-
-    if api_server_host and os.path.exists(kubeconfig_path):
-        import yaml
-
-        logger.info(f"🔧 Patching kubeconfig to use host: {api_server_host}")
-        with open(kubeconfig_path, "r") as f:
-            config_data = yaml.safe_load(f)
-        for cluster in config_data.get("clusters", []):
-            server_url = cluster.get("cluster", {}).get("server", "")
-            if "127.0.0.1" in server_url or "localhost" in server_url:
-                cluster["cluster"]["server"] = server_url.replace(
-                    "127.0.0.1", api_server_host
-                ).replace("localhost", api_server_host)
-        patched = "/tmp/kubeconfig_patched"
-        with open(patched, "w") as f:
-            yaml.dump(config_data, f)
-        config.load_kube_config(config_file=patched)
-        cfg = client.Configuration.get_default_copy()
-        cfg.verify_ssl = False
-        cfg.assert_hostname = False
-        client.Configuration.set_default(cfg)
-    else:
-        try:
-            config.load_incluster_config()
-        except config.ConfigException:
-            config.load_kube_config(config_file=kubeconfig_path)
-
-    k8s_client = client.ApiClient()
-    logger.info("✅ Executor Kubernetes client initialized")
+def _saved(api_class):
+    """The API of this request's own cluster, or None (see ``k8s_target``)."""
+    try:
+        return api_class(saved_api_client())
+    except KubernetesTargetError as e:
+        logger.warning("Kubernetes unavailable: %s", e)
+        return None
 
 
 def _apps_api() -> Optional[client.AppsV1Api]:
-    global k8s_client
-    if k8s_client is None:
-        try:
-            _initialize_client()
-        except Exception as e:
-            logger.error(f"❌ Failed to initialize Kubernetes client: {e}")
-            return None
-    return client.AppsV1Api(k8s_client)
+    return _saved(client.AppsV1Api)
 
 
 def _core_api() -> Optional[client.CoreV1Api]:
-    global k8s_client
-    if k8s_client is None:
-        try:
-            _initialize_client()
-        except Exception as e:
-            logger.error(f"❌ Failed to initialize Kubernetes client: {e}")
-            return None
-    return client.CoreV1Api(k8s_client)
+    return _saved(client.CoreV1Api)
+
+
+def _own_namespace(namespace: str) -> str:
+    """The namespace asked for, or the cluster's own when none was named."""
+    return (namespace or "").strip() or next(iter(allowed_namespaces()), "")
 
 
 def _refused(action: str, namespace: str, reason: str) -> str:
@@ -211,14 +174,7 @@ _WRITE_PATH_ACCESS = (
 
 
 def _authz_api():
-    global k8s_client
-    if k8s_client is None:
-        try:
-            _initialize_client()
-        except Exception as e:
-            logger.error(f"❌ Failed to initialize Kubernetes client: {e}")
-            return None
-    return client.AuthorizationV1Api(k8s_client)
+    return _saved(client.AuthorizationV1Api)
 
 
 def _review_allowed(review) -> bool:
@@ -270,7 +226,7 @@ async def executor_health(namespace: str = "") -> str:
         payload["namespace_allowed"] = namespace in allowed
         api = _authz_api()
         if api is None:
-            return _dump({**payload, "status": "unhealthy", "detail": "client not initialized"})
+            return _dump({**payload, "status": "unhealthy", "detail": unavailable_reason()})
         try:
             payload["permissions"] = await _namespace_access(api, namespace)
         except ApiException as e:
@@ -281,7 +237,7 @@ async def executor_health(namespace: str = "") -> str:
 
     api = _apps_api()
     ok = False
-    detail = "client not initialized"
+    detail = "" if api else unavailable_reason()
     if api:
         try:
             await asyncio.to_thread(api.list_deployment_for_all_namespaces, limit=1)
@@ -294,7 +250,7 @@ async def executor_health(namespace: str = "") -> str:
 @mcp.tool()
 async def restart_deployment(
     name: str, expected_template_hash: Optional[str] = None,
-    namespace: str = "demo-app", dry_run: bool = True,
+    namespace: str = "", dry_run: bool = True,
 ) -> str:
     """Rolling-restart a deployment, only while it runs ``expected_template_hash``.
 
@@ -303,6 +259,7 @@ async def restart_deployment(
     deploy, a rollback, another restart), restarting it is no longer the
     approved action, and it is refused as state drift.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check(
         "restart", namespace, {"expected_template_hash": expected_template_hash}
     )
@@ -311,7 +268,7 @@ async def restart_deployment(
 
     api = _apps_api()
     if not api:
-        return _refused("restart", namespace, "Kubernetes client unavailable")
+        return _refused("restart", namespace, unavailable_reason())
 
     now = datetime.now(timezone.utc).isoformat()
     base = {
@@ -332,7 +289,7 @@ async def restart_deployment(
 @mcp.tool()
 async def scale_deployment(
     name: str, replicas: int, expected_replicas: Optional[int] = None,
-    namespace: str = "demo-app", dry_run: bool = True,
+    namespace: str = "", dry_run: bool = True,
 ) -> str:
     """Scale a deployment from ``expected_replicas`` to ``replicas``.
 
@@ -341,6 +298,7 @@ async def scale_deployment(
     the scale is refused as drift instead of overriding them. The patch tests
     ``/spec/replicas`` itself, as `kubectl scale --current-replicas` does.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check(
         "scale", namespace, {"replicas": replicas, "expected_replicas": expected_replicas}
     )
@@ -349,7 +307,7 @@ async def scale_deployment(
 
     api = _apps_api()
     if not api:
-        return _refused("scale", namespace, "Kubernetes client unavailable")
+        return _refused("scale", namespace, unavailable_reason())
 
     replicas = int(replicas)
     base = {
@@ -372,7 +330,7 @@ async def scale_deployment(
 async def patch_resource_limits(
     name: str, container: str, memory: Optional[str] = None, cpu: Optional[str] = None,
     expected_template_hash: Optional[str] = None,
-    namespace: str = "demo-app", dry_run: bool = True,
+    namespace: str = "", dry_run: bool = True,
 ) -> str:
     """Patch a container's resource limits (e.g. memory='512Mi', cpu='500m'),
     only while the deployment runs ``expected_template_hash``.
@@ -380,6 +338,7 @@ async def patch_resource_limits(
     Every other resource field is kept, and the limits it replaces are
     returned as ``prior_limits``: an exact inverse, not just "roll back".
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check(
         "patch_resource_limits", namespace, {"expected_template_hash": expected_template_hash}
     )
@@ -390,7 +349,7 @@ async def patch_resource_limits(
 
     api = _apps_api()
     if not api:
-        return _refused("patch_resource_limits", namespace, "Kubernetes client unavailable")
+        return _refused("patch_resource_limits", namespace, unavailable_reason())
 
     limits = {}
     if memory:
@@ -430,7 +389,7 @@ async def patch_resource_limits(
 
 @mcp.tool()
 async def get_deployment_config(
-    name: str, container: Optional[str] = None, namespace: str = "demo-app",
+    name: str, container: Optional[str] = None, namespace: str = "",
 ) -> str:
     """Read a deployment's runtime configuration: env vars, resources, image.
 
@@ -439,13 +398,14 @@ async def get_deployment_config(
     change it, without that inspection being modelled as a mutation and gated
     behind a human approval it does not need.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check("get_deployment_config", namespace)
     if not allowed:
         return _refused("get_deployment_config", namespace, reason)
 
     api = _apps_api()
     if not api:
-        return _refused("get_deployment_config", namespace, "Kubernetes client unavailable")
+        return _refused("get_deployment_config", namespace, unavailable_reason())
 
     kubectl = f"kubectl get deployment/{name} -n {namespace} -o yaml"
     try:
@@ -480,7 +440,7 @@ async def get_deployment_config(
 @mcp.tool()
 async def patch_deployment_env(
     name: str, container: str, env: dict, expected_template_hash: Optional[str] = None,
-    namespace: str = "demo-app", dry_run: bool = True,
+    namespace: str = "", dry_run: bool = True,
 ) -> str:
     """Set environment variables on a deployment's container (runtime config).
 
@@ -499,6 +459,7 @@ async def patch_deployment_env(
     ``expected_template_hash``, and returns the exact values it replaced as
     ``prior_env`` (an absent key is null: restoring means removing it).
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check(
         "patch_deployment_env", namespace,
         {"env": env, "expected_template_hash": expected_template_hash},
@@ -508,7 +469,7 @@ async def patch_deployment_env(
 
     api = _apps_api()
     if not api:
-        return _refused("patch_deployment_env", namespace, "Kubernetes client unavailable")
+        return _refused("patch_deployment_env", namespace, unavailable_reason())
 
     desired = {str(k): (None if v is None else str(v)) for k, v in env.items()}
     base = {
@@ -571,7 +532,7 @@ async def _read_rollout(api: client.AppsV1Api, name: str, namespace: str):
 
 
 @mcp.tool()
-async def get_rollout_state(name: str, namespace: str = "demo-app") -> str:
+async def get_rollout_state(name: str, namespace: str = "") -> str:
     """Read a deployment's revision history: each ReplicaSet's template hash,
     revision, images, and which one the deployment currently runs.
 
@@ -579,13 +540,14 @@ async def get_rollout_state(name: str, namespace: str = "demo-app") -> str:
     target by pod-template-hash (revision numbers renumber on every rollback)
     and the template it expects to replace; both come from this read.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check("get_rollout_state", namespace)
     if not allowed:
         return _refused("get_rollout_state", namespace, reason)
 
     api = _apps_api()
     if not api:
-        return _refused("get_rollout_state", namespace, "Kubernetes client unavailable")
+        return _refused("get_rollout_state", namespace, unavailable_reason())
 
     kubectl = f"kubectl rollout history deployment/{name} -n {namespace}"
     try:
@@ -607,7 +569,7 @@ async def rollback_deployment(
     name: str,
     to_template_hash: str,
     expected_template_hash: str,
-    namespace: str = "demo-app",
+    namespace: str = "",
     dry_run: bool = True,
 ) -> str:
     """Roll a deployment back to the ReplicaSet with ``to_template_hash``,
@@ -620,6 +582,7 @@ async def rollback_deployment(
     was approved against. Dry-run validates the write server-side
     (``dryRun=All``) without persisting it.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check(
         "rollback",
         namespace,
@@ -630,7 +593,7 @@ async def rollback_deployment(
 
     api = _apps_api()
     if not api:
-        return _refused("rollback", namespace, "Kubernetes client unavailable")
+        return _refused("rollback", namespace, unavailable_reason())
 
     kubectl = rollout.rollback_command(name, namespace, to_template_hash, expected_template_hash)
     base = {
@@ -654,19 +617,20 @@ async def rollback_deployment(
 
 
 @mcp.tool()
-async def get_pod_state(name: str, namespace: str = "demo-app") -> str:
+async def get_pod_state(name: str, namespace: str = "") -> str:
     """Read one pod's identity: UID, phase, node, owning controller, readiness.
 
     Read-only — the evidence a pod recreation is bound to. A pod name is not an
     identity (a StatefulSet reuses names across incarnations); its UID is.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check("get_pod_state", namespace)
     if not allowed:
         return _refused("get_pod_state", namespace, reason)
 
     api = _core_api()
     if not api:
-        return _refused("get_pod_state", namespace, "Kubernetes client unavailable")
+        return _refused("get_pod_state", namespace, unavailable_reason())
 
     kubectl = f"kubectl get pod/{name} -n {namespace} -o yaml"
     try:
@@ -686,7 +650,7 @@ async def get_pod_state(name: str, namespace: str = "demo-app") -> str:
 @mcp.tool()
 async def recreate_pod(
     name: str, expected_uid: Optional[str] = None,
-    namespace: str = "demo-app", dry_run: bool = True,
+    namespace: str = "", dry_run: bool = True,
 ) -> str:
     """Delete a single pod so its controller (ReplicaSet/StatefulSet) recreates it.
 
@@ -703,13 +667,14 @@ async def recreate_pod(
     name (409), means the approved pod no longer exists: nothing is deleted,
     and the result says so.
     """
+    namespace = _own_namespace(namespace)
     allowed, reason = guardrail_check("recreate_pod", namespace, {"expected_uid": expected_uid})
     if not allowed:
         return _refused("recreate_pod", namespace, reason)
 
     api = _core_api()
     if not api:
-        return _refused("recreate_pod", namespace, "Kubernetes client unavailable")
+        return _refused("recreate_pod", namespace, unavailable_reason())
 
     base = {
         "tool": "recreate_pod", "name": name, "namespace": namespace, "dry_run": dry_run,
@@ -731,9 +696,5 @@ async def recreate_pod(
 
 if __name__ == "__main__":
     logger.info("Starting Executor MCP server...")
-    try:
-        _initialize_client()
-    except Exception as e:
-        logger.warning(f"Deferred client init (will retry lazily): {e}")
     from mcp_auth import run_authenticated_sse
     run_authenticated_sse(mcp, host=host, port=port)

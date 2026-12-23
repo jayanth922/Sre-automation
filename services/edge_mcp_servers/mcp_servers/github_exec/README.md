@@ -18,15 +18,14 @@ Port **4006**. Tools:
 - **Dry-run by default** — returns the exact operation it would perform.
 - **Guardrails** (`guardrails.py`): allow-list of actions (`create_revert_pr`,
   `comment_on_pr` only — never force-push / delete / close arbitrary PRs) and an
-  allow-list of repos (`GITHUB_EXEC_ALLOWED_REPOS`, default `GITHUB_REPO`).
+  single repository: the one saved for the cluster.
 - A revert PR is safe by construction: it *proposes* an undo a human/CI merges.
-- Least-privilege GitHub auth (`GITHUB_TOKEN`, ideally a scoped GitHub App).
+- The token saved for the cluster should be scoped to that repository.
 
 ## Config
 
-`GITHUB_REPO`, `GITHUB_TOKEN`, and `GITHUB_EXEC_ALLOWED_REPOS` (required for live
-writes — empty allow-list refuses mutations). Optional
-`GITHUB_EXEC_REVERT_LABEL` triggers an external CI workflow and returns
+The repository and token are saved for the cluster in the dashboard and sent with each call; without them every write is refused.
+Optional `GITHUB_EXEC_REVERT_LABEL` triggers an external CI workflow and returns
 `WORKFLOW_TRIGGERED` (not `CREATED`). Live `create_revert_pr` returns:
 
 | Status | Meaning |
