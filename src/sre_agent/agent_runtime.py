@@ -2022,12 +2022,12 @@ async def _run_graph_impl(
                 
                     # Format a clean log line for the UI
                     timestamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
-                    log_line = f"[{timestamp}] 🤖 AGENT_{node_name.upper()}: Step execution started."
+                    log_line = f"[{timestamp}] 🤖 AGENT_{node_name.upper()}: Step finished."
                 
                     if node_name in ("investigation_swarm", "evidence_team"):
-                        log_line = f"[{timestamp}] 🔍 INVESTIGATION: Querying K8s, Metrics, and Logs in parallel..."
+                        log_line = f"[{timestamp}] 🔍 INVESTIGATION: Specialists finished checking their sources."
                     elif node_name == "reflector":
-                        log_line = f"[{timestamp}] 🧠 REFLECTOR: Correlating findings and forming hypothesis..."
+                        log_line = f"[{timestamp}] 🧠 REFLECTOR: Finished weighing the findings."
                 
                     # Push to Redis for potential low-latency UI needs
                     state_store.append_log(session_id, log_line)

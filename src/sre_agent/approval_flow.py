@@ -196,6 +196,7 @@ _DECISION_MARK = {
 # here so the message that asks for approval and the handler that grants it
 # cannot drift apart.
 APPROVAL_COMMAND = "approve fix"
+DECLINE_COMMAND = "cancel fix"
 
 
 def _images_text(images: Any) -> str:
@@ -401,8 +402,8 @@ def format_approval_request(
 
         lines.append(describe_approval_effects(reports))
     lines.append(
-        f"Reply `{APPROVAL_COMMAND}` in this thread to authorize. "
-        "No reply means nothing runs."
+        f"Reply `{APPROVAL_COMMAND}` in this thread to authorize, or "
+        f"`{DECLINE_COMMAND}` to turn it down. No reply means nothing runs."
     )
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
@@ -1378,6 +1379,63 @@ async def find_latest_pending_action_approval(*, incident_id: str) -> Optional[s
         )
         row_id = result.scalar_one_or_none()
         return str(row_id) if row_id is not None else None
+
+
+async def decline_action_approval(
+    *, incident_id: str, cluster_id: str, approver_user_id: str, decided_by: str = "human"
+) -> bool:
+    """Record a person's no to the pending fix. False when none was pending.
+
+    Takes the same incident lock as an approval, so of an approval and a
+    decline sent together only one counts. The paused graph is left paused, as
+    it is when an offer lapses: nothing can resume it once the row is REJECTED.
+    """
+    from sqlalchemy import update
+
+    from backend import crud, database, models
+
+    incident_uuid = uuid.UUID(str(incident_id))
+    async with database.AsyncSessionLocal() as db:
+        await _lock_incident_for_remediation(db, incident_uuid, uuid.UUID(str(cluster_id)))
+        declined = await db.execute(
+            update(models.ApprovalRequest)
+            .where(
+                models.ApprovalRequest.incident_id == incident_uuid,
+                models.ApprovalRequest.status == models.ApprovalStatus.PENDING,
+            )
+            .values(
+                status=models.ApprovalStatus.REJECTED,
+                approver_user_id=uuid.UUID(str(approver_user_id)),
+                decided_by=decided_by,
+                decided_at=utc_now(),
+            )
+        )
+        if not declined.rowcount:
+            await db.rollback()
+            return False
+        await db.execute(
+            update(models.Incident)
+            .where(
+                models.Incident.id == incident_uuid,
+                models.Incident.status == models.IncidentStatus.AWAITING_APPROVAL,
+            )
+            .values(status=models.IncidentStatus.INVESTIGATED)
+        )
+        await db.commit()
+        try:
+            await crud.create_incident_timeline_event(
+                db,
+                incident_uuid,
+                event_type="approval_declined",
+                speaker_role="system",
+                title="Fix declined",
+                content="The on-call person declined the fix in Slack. Nothing was run.",
+                payload={"decided_by": decided_by},
+            )
+        except Exception:
+            # The decision is committed; a missing timeline line must not undo it.
+            logger.warning("Decline of %s not written to its timeline", incident_id, exc_info=True)
+    return True
 
 
 async def notify_authorized(

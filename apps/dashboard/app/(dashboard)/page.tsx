@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { SignOut } from "@/components/console/SignOut"
-import { ErrorNote, Spinner } from "@/components/console/ui"
+import { ErrorNote, Pager, Spinner, usePaged } from "@/components/console/ui"
 import { clusterStatusTone, type Cluster } from "@/lib/console"
 
 /** The receiver block for alertmanager.yml. The webhook authenticates the
@@ -27,6 +27,7 @@ export default function HomeGate() {
   const router = useRouter()
   const { user } = useAuth()
   const [clusters, setClusters] = useState<Cluster[] | null>(null)
+  const paged = usePaged(clusters ?? [])
   const [creating, setCreating] = useState(false)
   const [token, setToken] = useState<string | null>(null)
   const [form, setForm] = useState({ name: "" })
@@ -132,7 +133,7 @@ export default function HomeGate() {
       "Choose a cluster",
       <>
         <div className="sx-list" style={{ marginTop: 22 }}>
-          {clusters.map((c) => (
+          {paged.rows.map((c) => (
             <button key={c.id} className="sx-pick" onClick={() => router.push(`/clusters/${c.id}`)}>
               <span style={{ minWidth: 0 }}>
                 <b>{c.name}</b>
@@ -145,6 +146,7 @@ export default function HomeGate() {
             </button>
           ))}
         </div>
+        <Pager {...paged} what="clusters" />
         <div className="sx-btnrow">
           <button className="sx-btn" onClick={() => setAdding(true)}>Connect another cluster</button>
         </div>

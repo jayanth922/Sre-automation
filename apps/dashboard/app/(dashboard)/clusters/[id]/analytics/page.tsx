@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { Bar } from "@/components/console/Chart"
 import { Markdown } from "@/components/console/Markdown"
 import { SEV, apiErrorDetail, fmtDateTimeUTC, incidentName, incidentService, timeAgo, type Analytics, type Incident, type Recommendations } from "@/lib/console"
@@ -112,6 +112,7 @@ export default function AnalyticsPage() {
   const ended = incidents && endings(incidents)
   const fixed = ended?.find((e) => e.ending === "fixed")?.count ?? 0
   const again = incidents && repeats(incidents)
+  const paged = usePaged(again || [])
 
   return (
     <ConsolePage title="Trends and advice" live={connected} updated={freshness}>
@@ -191,7 +192,7 @@ export default function AnalyticsPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {again.map((t) => (
+                      {paged.rows.map((t) => (
                         <tr key={t.title}>
                           <td className="l">
                             <b style={{ fontWeight: 600 }}>{incidentName(t.title)}</b>
@@ -221,6 +222,7 @@ export default function AnalyticsPage() {
                       ))}
                     </tbody>
                   </table>
+                  <Pager {...paged} what="alerts" />
                 </div>
               )}
             </>

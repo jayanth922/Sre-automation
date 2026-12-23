@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { IncidentRow } from "@/components/console/IncidentRow"
 import { BudgetRow } from "@/components/console/Budgets"
 import { Chart } from "@/components/console/Chart"
@@ -32,7 +32,6 @@ const RANGES: [number, string, string][] = [
   [24, "24 hours", "the last 24 hours"],
   [72, "3 days", "the last 3 days"],
 ]
-const SHOWN = 5
 
 const STATE: Record<string, [string, string]> = {
   inactive: ["Quiet", ""],
@@ -173,6 +172,7 @@ export default function ServiceDetailPage() {
   const related = (incidents ?? [])
     .filter((i) => incidentService(i.title) === name.toLowerCase())
     .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
+  const paged = usePaged(related, name)
   const open = related.filter((i) => i.status !== "resolved").length
   const current = history?.hours === hours ? history : null
   const trends = current?.trends ?? null
@@ -329,16 +329,9 @@ export default function ServiceDetailPage() {
           ) : (
             <>
               <div className="sx-list">
-                {related.slice(0, SHOWN).map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} showService={false} />)}
+                {paged.rows.map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} showService={false} />)}
               </div>
-              {related.length > SHOWN && (
-                <details className="sx-raw" style={{ marginTop: 12 }}>
-                  <summary>Show {related.length - SHOWN} older</summary>
-                  <div className="sx-list">
-                    {related.slice(SHOWN).map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} showService={false} />)}
-                  </div>
-                </details>
-              )}
+              <Pager {...paged} what="incidents" />
             </>
           )}
         </>

@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { Spinner, Empty, ErrorNote } from "@/components/console/ui"
+import { Spinner, Empty, ErrorNote, Pager, usePaged } from "@/components/console/ui"
 import { cap, type Runbook } from "@/lib/console"
 
 export default function RunbooksPage() {
@@ -33,6 +33,7 @@ export default function RunbooksPage() {
   }, [load])
 
   const shown = runbooks.filter((r) => `${r.title} ${r.service} ${r.incident_type} ${r.id}`.toLowerCase().includes(q.toLowerCase()))
+  const paged = usePaged(shown, q)
 
   return (
     <ConsolePage title="Runbooks">
@@ -56,6 +57,7 @@ export default function RunbooksPage() {
               No runbook matches “{q}”. <button className="sx-link" onClick={() => setQ("")}>Clear the search</button>
             </Empty>
           ) : (
+            <>
             <div className="sx-tblwrap">
               <table className="sx-tbl">
                 <thead>
@@ -67,7 +69,7 @@ export default function RunbooksPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((r) => {
+                  {paged.rows.map((r) => {
                     const href = `/clusters/${id}/runbooks/${encodeURIComponent(r.id)}`
                     return (
                       <tr key={r.id} className="click" onClick={() => router.push(href)}>
@@ -81,6 +83,8 @@ export default function RunbooksPage() {
                 </tbody>
               </table>
             </div>
+            <Pager {...paged} what="runbooks" />
+            </>
           )}
         </>
       )}

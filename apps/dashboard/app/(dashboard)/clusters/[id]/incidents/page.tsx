@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { IncidentRow } from "@/components/console/IncidentRow"
 import { type Incident, type Severity, incidentName, sev } from "@/lib/console"
 
@@ -77,6 +77,10 @@ export default function IncidentsPage() {
     if (ql && !`${i.title} ${incidentName(i.title)} ${i.id} ${i.description ?? ""} ${i.summary ?? ""}`.toLowerCase().includes(ql)) return false
     return true
   })
+  const paged = usePaged(
+    filtered.slice().sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)),
+    `${tab} ${sevFilter} ${ql}`,
+  )
   const filtersActive = ql !== "" || sevFilter !== "all"
   const freshness = useFreshness(updatedAt)
 
@@ -282,12 +286,10 @@ export default function IncidentsPage() {
               )}
             </Empty>
           ) : (
-            <div className="sx-list">
-              {filtered
-                .slice()
-                .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))
-                .map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} />)}
-            </div>
+            <>
+              <div className="sx-list">{paged.rows.map((i) => <IncidentRow key={i.id} inc={i} clusterId={id} />)}</div>
+              <Pager {...paged} what="incidents" />
+            </>
           )}
         </>
       )}

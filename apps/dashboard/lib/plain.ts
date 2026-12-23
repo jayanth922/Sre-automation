@@ -3,7 +3,7 @@
 // report, so a line never says more than the record does.
 
 import { type Incident, incidentName, incidentService } from "./console.ts"
-import { changesMade, askedForPerson } from "./account.ts"
+import { type OutcomeLite, changesMade, askedForPerson } from "./account.ts"
 import { plainText } from "./markdown.ts"
 
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
@@ -39,6 +39,13 @@ const DID: Record<string, (on: string) => string> = {
   revert_commit: (on) => `undid a code change in ${on}`,
 }
 
+/** What the agent changed, as "restarted checkout". Null when it changed nothing. */
+export function didText(outcome: OutcomeLite): string | null {
+  const did = [...new Set(changesMade(outcome).map((a) =>
+    DID[a.action_type ?? ""]?.(a.target ? shortName(a.target) : "the service") ?? "made a change"))]
+  return did.length ? did.join(" and ") : null
+}
+
 /** What came of it. Null when this server does not send the outcome. */
 export function outcomeText(inc: Pick<Incident, "status" | "summary" | "outcome">): string | null {
   switch (inc.status) {
@@ -50,10 +57,9 @@ export function outcomeText(inc: Pick<Incident, "status" | "summary" | "outcome"
   if (/^Investigation stopped\b/.test(inc.summary)) return "The agent was stopped before it finished."
   if (inc.outcome === undefined) return null
   if (inc.outcome === null) return "No fix is on record."
-  const did = [...new Set(changesMade(inc.outcome).map((a) =>
-    DID[a.action_type ?? ""]?.(a.target ? shortName(a.target) : "the service") ?? "made a change"))]
-  if (did.length) {
-    const what = `The agent ${did.join(" and ")}`
+  const did = didText(inc.outcome)
+  if (did) {
+    const what = `The agent ${did}`
     const verdict = inc.outcome.verification?.status?.toUpperCase()
     if (verdict === "RESOLVED") return `${what}, and it recovered.`
     if (verdict === "FAILED") return `${what}, but that did not fix it.`

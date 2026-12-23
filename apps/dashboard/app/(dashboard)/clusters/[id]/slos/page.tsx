@@ -6,7 +6,7 @@ import { useParams } from "next/navigation"
 import { api } from "@/lib/auth-context"
 import { useLiveStream } from "@/lib/useLiveStream"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, useFreshness, Pager, usePaged } from "@/components/console/ui"
 import { ServiceBudgetList } from "@/components/console/Budgets"
 import { type SLO, type SLOStatus, type BudgetView, type ServiceBudgets, apiErrorDetail, budgetView, burnText, round, windowText } from "@/lib/console"
 
@@ -215,6 +215,7 @@ export default function SlosPage() {
     </div>
   )
 
+  const paged = usePaged(rows)
   return (
     <ConsolePage title="SLOs" live={connected} updated={freshness}>
       {loading ? (
@@ -253,7 +254,7 @@ export default function SlosPage() {
               {form_panel}
               {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
               <div className="sx-list">
-                {rows.map((r) => (
+                {paged.rows.map((r) => (
                   <div key={r.slo.id} className="sx-rec">
                     <div style={{ minWidth: 0 }}>
                       <b>{r.slo.name}</b>
@@ -308,6 +309,7 @@ export default function SlosPage() {
                   </div>
                 ))}
               </div>
+              <Pager {...paged} what="SLOs" />
             </>
           )}
         </>

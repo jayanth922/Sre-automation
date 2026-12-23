@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { ConsolePage } from "@/components/console/ConsolePage"
-import { SectionTitle, Spinner, Empty, ErrorNote } from "@/components/console/ui"
+import { SectionTitle, Spinner, Empty, ErrorNote, Pager, usePaged } from "@/components/console/ui"
 import { fmtDateTimeUTC, timeAgo, type Org } from "@/lib/console"
 
 interface Member {
@@ -214,6 +214,9 @@ export default function TeamPage() {
     loadOrg()
   }, [load, loadOrg])
 
+  const paged = usePaged(members ?? [])
+  const invited = usePaged(pending ?? [])
+
   // The rail links to #account, which sits below a list that loads later.
   useEffect(() => {
     if (members !== null && window.location.hash === "#account") document.getElementById("account")?.scrollIntoView()
@@ -281,7 +284,7 @@ export default function TeamPage() {
               </tr>
             </thead>
             <tbody>
-              {members.map((m) => {
+              {paged.rows.map((m) => {
                 const isMe = m.id === meId
                 const rowBusy = busy === m.id
                 const who = m.full_name?.trim() || m.email
@@ -324,6 +327,7 @@ export default function TeamPage() {
               })}
             </tbody>
           </table>
+          <Pager {...paged} what="members" />
         </div>
       )}
       <p className="sx-help">
@@ -408,7 +412,7 @@ export default function TeamPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {pending.map((inv) => (
+                  {invited.rows.map((inv) => (
                     <tr key={inv.id}>
                       <td className="l" style={{ fontWeight: 600 }}>{inv.email}</td>
                       <td className="l">{inv.role === "admin" ? "Admin" : "Member"}</td>
@@ -423,6 +427,7 @@ export default function TeamPage() {
                   ))}
                 </tbody>
               </table>
+              <Pager {...invited} what="invitations" />
             </div>
           )}
         </>

@@ -190,7 +190,9 @@ def test_the_console_reaches_every_jobs_endpoint_it_should():
     page = _JOBS_PAGE.read_text()
     assert "api.get<Job[]>(`/clusters/${id}/jobs`)" in page
     assert "api.post(`/clusters/${id}/jobs/${jobId}/cancel`)" in page
-    assert "/manifest/compare/${against}" in page
+    assert "<RunCompare" in page
+    detail = (_DASH / "components" / "console" / "RunDetail.tsx").read_text()
+    assert "/jobs/${job.id}/manifest/compare/${other.id}" in detail
     assert "/jobs/trigger" not in page
     router = _ROOT / "src" / "sre_agent" / "api" / "v1" / "jobs.py"
     assert "/jobs/trigger" not in router.read_text()
@@ -658,7 +660,7 @@ def test_jobs_page_opens_the_job_named_in_the_url():
     src = _JOBS_PAGE.read_text()
     assert 'new URLSearchParams(window.location.search).get("job")' in src
     assert "ref={detailRef}" in src
-    assert "is not in this cluster&apos;s job list" in src
+    assert "is not one of this cluster&apos;s runs" in src
 
 
 def test_lib_unit_tests_pass():

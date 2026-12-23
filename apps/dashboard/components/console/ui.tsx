@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState, type ReactNode } from "react"
+import { pageNumbers, pageOf } from "@/lib/paging"
 
 /**
  * Live "updated Ns ago" label that ticks every second, so the header always
@@ -43,5 +44,33 @@ export function ErrorNote({ children }: { children: ReactNode }) {
     <div className="sx-empty err" role="alert">
       {children}
     </div>
+  )
+}
+
+/** Ten rows of a list at a time. `key` names what is being listed: when it
+ *  changes, as with a new filter, the list starts again at its first page. */
+export function usePaged<T>(all: T[], key = "") {
+  const [at, setAt] = useState({ key, page: 1 })
+  const view = pageOf(all, at.key === key ? at.page : 1)
+  return { ...view, go: (page: number) => setAt({ key, page }) }
+}
+
+/** Nothing to show for a list that fits on one page. */
+export function Pager({ page, pages, first, last, total, go, what }: {
+  page: number; pages: number; first: number; last: number; total: number; go: (page: number) => void; what: string
+}) {
+  if (pages < 2) return null
+  return (
+    <nav className="sx-pager" aria-label={`Pages of ${what}`}>
+      <span>{first} to {last} of {total} {what}</span>
+      <div>
+        <button type="button" onClick={() => go(page - 1)} disabled={page === 1}>Previous</button>
+        {pageNumbers(page, pages).map((n, i) =>
+          n === 0 ? <i key={`gap${i}`} aria-hidden="true">…</i> : (
+            <button key={n} type="button" className={n === page ? "on" : ""} aria-label={`Page ${n}`} aria-current={n === page ? "page" : undefined} onClick={() => go(n)}>{n}</button>
+          ))}
+        <button type="button" onClick={() => go(page + 1)} disabled={page === pages}>Next</button>
+      </div>
+    </nav>
   )
 }

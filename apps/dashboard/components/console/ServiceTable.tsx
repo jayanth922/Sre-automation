@@ -1,5 +1,6 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
+import { Pager, usePaged } from "@/components/console/ui"
 import { type AlertRule, niceTop, watching } from "@/lib/chart"
 import { LEVELS, type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, timeAgo, trendLines } from "@/lib/console"
 
@@ -17,7 +18,9 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
   rules?: AlertRule[] | null
 }) {
   const router = useRouter()
+  const paged = usePaged(services)
   return (
+    <>
     <div className="sx-tblwrap">
       <table className="sx-tbl">
         <thead>
@@ -33,7 +36,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
           </tr>
         </thead>
         <tbody>
-          {services.map((s) => {
+          {paged.rows.map((s) => {
             const href = `/clusters/${clusterId}/services/${encodeURIComponent(s.name)}`
             const last = incidents
               ?.filter((i) => incidentService(i.title) === s.name.toLowerCase())
@@ -87,5 +90,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
         </tbody>
       </table>
     </div>
+    <Pager {...paged} what="services" />
+    </>
   )
 }

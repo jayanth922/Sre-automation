@@ -501,6 +501,28 @@ class RunManifestComparisonResponse(BaseModel):
     input_differences: List[Dict[str, Any]]
 
 
+class RunApproval(BaseModel):
+    status: str
+    decided_by: Optional[str] = None
+    asked_at: Optional[datetime] = None
+    decided_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+
+
+class RunOutcome(IncidentOutcome):
+    """What came of a run. ``JobResponse.status`` only says how its process ended."""
+
+    state: Literal[
+        "queued", "running", "waiting_approval", "applying", "fixed", "fix_failed",
+        "fix_unconfirmed", "nothing_ran", "declined", "approval_expired", "withdrawn",
+        "handed_over", "no_fix", "stopped", "error",
+    ]
+    stopped_by: Optional[str] = None
+    approval: Optional[RunApproval] = None
+    acted_at: Optional[datetime] = None
+    alert_cleared: bool = False
+
+
 class JobResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -524,3 +546,4 @@ class JobResponse(BaseModel):
     lease_expires_at: Optional[datetime] = None
     cancel_requested_at: Optional[datetime] = None
     last_error: Optional[str] = None
+    outcome: Optional[RunOutcome] = None

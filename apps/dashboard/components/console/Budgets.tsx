@@ -1,6 +1,6 @@
 import Link from "next/link"
 import { type ServiceBudgets, budgetHistory, serviceBudgetView } from "@/lib/console"
-import { Empty } from "@/components/console/ui"
+import { Empty, Pager, usePaged } from "@/components/console/ui"
 
 export function BudgetRow({ name, href, remaining, tone, left, why }: { name: string; href?: string; remaining: number | null; tone: string; left: string; why: string }) {
   const color = tone === "unknown" ? "var(--ink3)" : `var(--${tone})`
@@ -16,6 +16,7 @@ export function BudgetRow({ name, href, remaining, tone, left, why }: { name: st
 
 /** Every service against the cluster's availability target, the one the agent uses. */
 export function ServiceBudgetList({ budgets, clusterId }: { budgets: ServiceBudgets; clusterId: string }) {
+  const paged = usePaged(budgets.services)
   if (budgets.target_percent === null) {
     return (
       <Empty>
@@ -29,11 +30,12 @@ export function ServiceBudgetList({ budgets, clusterId }: { budgets: ServiceBudg
   return (
     <>
       <div className="sx-bud wide">
-        {budgets.services.map((s) => {
+        {paged.rows.map((s) => {
           const { remaining, tone, left, why } = serviceBudgetView(s, budgets.target_percent ?? 100, budgets.window_days)
           return <BudgetRow key={s.name} name={s.name} href={`/clusters/${clusterId}/services/${encodeURIComponent(s.name)}`} {...{ remaining, tone, left, why }} />
         })}
       </div>
+      <Pager {...paged} what="services" />
       <p className="sx-help" style={{ marginTop: 12 }}>
         The agent raises an incident&apos;s severity when a service fails faster than this target allows.
         {history && ` ${history}`}
