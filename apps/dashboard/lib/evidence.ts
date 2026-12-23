@@ -264,7 +264,9 @@ function signal(t: string): string {
   const [, key, v, rest] = /^(\w+)=([-\d.e+]+)(.*)$/.exec(t) ?? []
   if (key === "latency_p99_seconds") return `99 in 100 requests took ${figure(v)} seconds or less${rest}`
   if (key === "traffic_rps") return `${figure(v)} requests a second${rest}`
-  if (key === "errors_5xx_rps") return `${figure(v)} server errors a second${rest}`
+  // Runs before 2026-12-23 called it errors_5xx_rps.
+  if (key === "errors_rps" || key === "errors_5xx_rps") return `${figure(v)} failed requests a second${rest}`
+  if (key === "saturation_ratio") return `Using ${figure(Number(v) * 100)}% of its capacity${rest}`
   if (key === "scrape_up") return Number(v) === 1 ? "Its metrics were being collected" : "Its metrics were not being collected"
   const load = /^saturation MEASURED: cpu_cores=(\S+) of limit ([^,\s]+), memory_bytes=(\S+) of limit (\S+)$/.exec(t)
   if (load) return `Using ${figure(load[1])} of ${load[2]} CPU cores and ${MB(load[3])} of ${MB(load[4])} memory`

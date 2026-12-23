@@ -1121,7 +1121,7 @@ async def fire_external_alert_clear_side_effects(
     # An incident that cleared while its investigation was still queued never
     # opened a war room, so there is no thread to tell and nobody who was told
     # it had started. That is not a lost notice; logging it as one at ERROR
-    # (2026-09-29, the queued sibling payment incidents) buried the real ones.
+    # (2026-09-29, the queued sibling incidents) buried the real ones.
     has_thread = bool(
         getattr(incident, "slack_channel", None)
         and getattr(incident, "slack_thread_ts", None)

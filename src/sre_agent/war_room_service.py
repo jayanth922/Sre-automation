@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import uuid
 from typing import Any, Dict, Optional
 
@@ -130,18 +129,35 @@ def investigation_failed_text(error: str) -> str:
     )
 
 
-def _opening_text(summary: str) -> str:
-    """Compose the Slack open message, mentioning on-call when configured."""
-    mention = ""
-    try:
-        from sre_agent.oncall import format_slack_mention, resolve_oncall
+async def admin_emails(db: Any, organization_id: Any) -> list:
+    """The active admins: the only people whose decisions count."""
+    from backend import crud, models
 
-        handle = resolve_oncall()
-        if handle:
-            mention = f"\nOn-call: {format_slack_mention(handle)}"
-    except Exception as exc:  # pragma: no cover - never block war-room open
-        logger.debug("war-room: on-call resolve skipped (%s)", exc)
-    return f":rotating_light: *Incident opened*\n{summary}{mention}"
+    return [
+        user.email
+        for user in await crud.get_users_for_org(db, organization_id)
+        if user.is_active and user.role == models.UserRole.ADMIN
+    ]
+
+
+async def _admin_mentions(organization: Any, emails: list) -> str:
+    """Mention each admin found in Slack, so whoever can decide is notified."""
+    from sre_agent.multitenant.slack_oauth import who_can_approve
+
+    try:
+        found = await who_can_approve(
+            organization.slack_bot_token, getattr(organization, "slack_team_id", None), emails
+        )
+    except Exception as exc:  # never block opening the thread
+        logger.warning("war-room: could not look up admins in Slack (%s)", exc)
+        return ""
+    return " ".join(f"<@{a['slack_id']}>" for a in found if a.get("slack_id"))
+
+
+def _opening_text(summary: str, admins: str = "") -> str:
+    """Compose the Slack open message, naming who can approve a fix."""
+    who = f"\nCan approve a fix: {admins}" if admins else ""
+    return f":rotating_light: *Incident opened*\n{summary}{who}"
 
 
 async def post_deferred_fold_notices(incident_id: str, post) -> int:
@@ -200,6 +216,8 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
     must post with that org's own token, never another org's or the operator's."""
     token: Optional[str] = None
     channel: Optional[str] = None
+    org: Any = None
+    admins: list = []
     try:
         from backend import crud, database
 
@@ -212,6 +230,8 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
 
                     token = resolve_slack_bot_token(org)
                     channel = getattr(org, "slack_channel", None)
+                    if token:
+                        admins = await admin_emails(db, org.id)
     except Exception as e:
         logger.debug(f"war-room: cluster/org Slack token lookup skipped ({e})")
     if not token:
@@ -226,10 +246,10 @@ async def maybe_open_war_room(incident_id: str, cluster_id: str, summary: str) -
         from sre_agent.war_room import ThreadRef, forward_events
 
         app = AsyncApp(token=token)
-        channel = channel or os.getenv("SLACK_WAR_ROOM_CHANNEL", "#incidents")
+        channel = channel or "#incidents"
         opened = await app.client.chat_postMessage(
             channel=channel,
-            text=_opening_text(summary),
+            text=_opening_text(summary, await _admin_mentions(org, admins)),
         )
         thread_ts = opened.get("ts")
         resolved_channel = opened.get("channel", channel)
@@ -273,10 +293,9 @@ async def start_slack_bot(organization: Any) -> bool:
     """Listen to this organization's Slack, replacing any earlier connection.
 
     Returns False when it cannot: without the app-level token incidents are
-    still posted, but no reply is heard. SLACK_APP_TOKEN serves an organization
-    connected before the token was stored here.
+    still posted, but no reply is heard.
     """
-    app_token = getattr(organization, "slack_app_token", None) or os.getenv("SLACK_APP_TOKEN")
+    app_token = getattr(organization, "slack_app_token", None)
     if not app_token or not getattr(organization, "slack_bot_token", None):
         return False
     from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler

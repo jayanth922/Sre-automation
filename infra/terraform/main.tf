@@ -100,11 +100,8 @@ resource "helm_release" "sentinel" {
       error_message = "existing_secret_name is required (name of a Secret already present in the target namespace)."
     }
     precondition {
-      condition = contains(
-        ["anthropic", "gemini"],
-        var.llm_provider
-      )
-      error_message = "llm_provider must be one of: anthropic, gemini."
+      condition     = var.llm_provider == "anthropic"
+      error_message = "llm_provider must be anthropic."
     }
   }
 }

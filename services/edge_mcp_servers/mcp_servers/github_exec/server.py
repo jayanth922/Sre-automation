@@ -11,9 +11,10 @@ here.
 Safety, same model as the k8s executor:
 - **Dry-run by default** — returns the exact operation it *would* perform,
   performs nothing.
-- **Guardrails** (`guardrails.py`) — allow-list of actions + repos; a revert PR
+- **Guardrails** (`guardrails.py`) — allow-list of actions, on the cluster's own repository; a revert PR
   is inherently safe (it proposes an undo a human/CI still merges).
-- Uses the `gh` CLI for the live path (auth via `GITHUB_TOKEN`).
+- Uses the `gh` CLI for the live path (auth via the token the
+  cluster saved, relayed with the request).
 
 Live outcomes are typed and truthful:
 - ``CREATED`` — a revert PR was actually opened (includes ``pr_url``).
@@ -35,12 +36,11 @@ from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from guardrails import allowed_repos, guardrail_check
+from guardrails import guardrail_check
+from relay_credentials import get_relay_credential
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
-
-REPO = os.getenv("GITHUB_REPO", "")
 
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
@@ -49,19 +49,52 @@ mcp = FastMCP("github-exec-mcp-server", host=host, port=port)
 _PR_URL_RE = re.compile(r"https://github\.com/[^\s]+/pull/\d+")
 
 
+def _repo() -> str:
+    """The repository saved for the cluster this request is for."""
+    return (get_relay_credential("github_repo") or "").strip()
+
+
+def _token() -> str:
+    return (get_relay_credential("github_token") or "").strip()
+
+
+def _credential_env() -> dict[str, str]:
+    """This cluster's token for one child process, and no other credential.
+
+    ``gh`` reads GH_TOKEN, and so does the git helper ``gh auth setup-git``
+    installs, so nothing is written to disk or shared between clusters.
+    """
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+    }
+    env.update({"GH_TOKEN": _token(), "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return env
+
+
+def _guard(action: str, params: dict) -> tuple[bool, str]:
+    return guardrail_check(action, _repo(), params, has_token=bool(_token()))
+
+
 def _refused(action: str, reason: str) -> str:
     return json.dumps(
-        {"tool": action, "repo": REPO, "status": "REFUSED", "applied": False, "reason": reason},
+        {"tool": action, "repo": _repo(), "status": "REFUSED", "applied": False, "reason": reason},
         separators=(",", ":"),
     )
 
 
 def _gh(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        ["gh", *args], capture_output=True, text=True, timeout=timeout, env=_credential_env()
+    )
 
 
 def _git(repo_dir: str, args: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", repo_dir, *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        ["git", "-C", repo_dir, *args],
+        capture_output=True, text=True, timeout=timeout, env=_credential_env(),
+    )
 
 
 def _extract_pr_url(text: str) -> Optional[str]:
@@ -81,8 +114,8 @@ async def github_exec_health() -> str:
         {
             "status": "healthy" if gh_ok else "degraded",
             "gh_cli": gh_ok,
-            "repo": REPO,
-            "allowed_repos": sorted(allowed_repos()),
+            "repo": _repo(),
+            "token_saved": bool(_token()),
         },
         separators=(",", ":"),
     )
@@ -97,19 +130,19 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
     success that only labelled a PR unless ``GITHUB_EXEC_REVERT_LABEL`` is set,
     which yields the distinct ``WORKFLOW_TRIGGERED`` status.
     """
-    allowed, reason = guardrail_check("create_revert_pr", REPO, {"identifier": identifier})
+    allowed, reason = _guard("create_revert_pr", {"identifier": identifier})
     if not allowed:
         return _refused("create_revert_pr", reason)
 
     plan = (
-        f"revert {identifier} in {REPO}: create branch revert-{identifier}, "
+        f"revert {identifier} in {_repo()}: create branch revert-{identifier}, "
         f"apply the inverse diff, open a PR titled 'Revert {identifier}'"
     )
     if dry_run:
         return json.dumps(
             {
                 "tool": "create_revert_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "identifier": identifier,
                 "dry_run": True,
                 "applied": False,
@@ -128,7 +161,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
                     "revert",
                     str(identifier),
                     "-R",
-                    REPO,
+                    _repo(),
                     "--title",
                     f"Revert #{identifier}",
                     "--body",
@@ -141,7 +174,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
                 return json.dumps(
                     {
                         "tool": "create_revert_pr",
-                        "repo": REPO,
+                        "repo": _repo(),
                         "identifier": identifier,
                         "dry_run": False,
                         "applied": True,
@@ -156,7 +189,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
                 return json.dumps(
                     {
                         "tool": "create_revert_pr",
-                        "repo": REPO,
+                        "repo": _repo(),
                         "identifier": identifier,
                         "dry_run": False,
                         "applied": False,
@@ -172,13 +205,13 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
             # This is NOT create_revert_pr success — typed distinctly.
             label = os.getenv("GITHUB_EXEC_REVERT_LABEL")
             if label:
-                label_proc = _gh(["pr", "edit", str(identifier), "--add-label", label, "-R", REPO])
+                label_proc = _gh(["pr", "edit", str(identifier), "--add-label", label, "-R", _repo()])
                 label_detail = (label_proc.stdout + label_proc.stderr).strip()
                 if label_proc.returncode == 0:
                     return json.dumps(
                         {
                             "tool": "create_revert_pr",
-                            "repo": REPO,
+                            "repo": _repo(),
                             "identifier": identifier,
                             "dry_run": False,
                             "applied": False,
@@ -197,7 +230,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
             return json.dumps(
                 {
                     "tool": "create_revert_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "identifier": identifier,
                     "dry_run": False,
                     "applied": False,
@@ -213,7 +246,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
         return json.dumps(
             {
                 "tool": "create_revert_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "identifier": identifier,
                 "dry_run": False,
                 "applied": False,
@@ -230,7 +263,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
         return json.dumps(
             {
                 "tool": "create_revert_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "identifier": identifier,
                 "dry_run": False,
                 "applied": False,
@@ -263,21 +296,19 @@ async def create_fix_pr(
     can't open the PR, this returns ``MANUAL_REQUIRED`` or ``ERROR`` — never a
     false ``CREATED``.
     """
-    allowed, reason = guardrail_check(
-        "create_fix_pr", REPO, {"branch_name": branch_name, "patch": patch}
-    )
+    allowed, reason = _guard("create_fix_pr", {"branch_name": branch_name, "patch": patch})
     if not allowed:
         return _refused("create_fix_pr", reason)
 
     plan = (
-        f"clone {REPO}, branch '{branch_name}' off {base_branch or '<default>'}, "
+        f"clone {_repo()}, branch '{branch_name}' off {base_branch or '<default>'}, "
         f"apply the provided patch, push, and open a PR titled '{title}'"
     )
     if dry_run:
         return json.dumps(
             {
                 "tool": "create_fix_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "branch_name": branch_name,
                 "dry_run": True,
                 "applied": False,
@@ -295,15 +326,15 @@ async def create_fix_pr(
         # helper here (idempotent, cheap) lets the later `git push` succeed.
         _gh(["auth", "setup-git"], timeout=30)
 
-        clone_args = ["repo", "clone", REPO, tmpdir, "--", "--depth", "1"]
+        clone_args = ["repo", "clone", _repo(), tmpdir, "--", "--depth", "1"]
         if base_branch:
-            clone_args = ["repo", "clone", REPO, tmpdir, "--", "--depth", "1", "--branch", base_branch]
+            clone_args = ["repo", "clone", _repo(), tmpdir, "--", "--depth", "1", "--branch", base_branch]
         clone_proc = _gh(clone_args, timeout=120)
         if clone_proc.returncode != 0:
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": False,
@@ -318,7 +349,7 @@ async def create_fix_pr(
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": False,
@@ -336,7 +367,7 @@ async def create_fix_pr(
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": False,
@@ -360,7 +391,7 @@ async def create_fix_pr(
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": False,
@@ -375,7 +406,7 @@ async def create_fix_pr(
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": False,
@@ -387,7 +418,7 @@ async def create_fix_pr(
                 separators=(",", ":"),
             )
 
-        pr_args = ["pr", "create", "-R", REPO, "--head", branch_name, "--title", title, "--body", body]
+        pr_args = ["pr", "create", "-R", _repo(), "--head", branch_name, "--title", title, "--body", body]
         if base_branch:
             pr_args += ["--base", base_branch]
         pr_proc = _gh(pr_args)
@@ -397,7 +428,7 @@ async def create_fix_pr(
             return json.dumps(
                 {
                     "tool": "create_fix_pr",
-                    "repo": REPO,
+                    "repo": _repo(),
                     "branch_name": branch_name,
                     "dry_run": False,
                     "applied": True,
@@ -411,7 +442,7 @@ async def create_fix_pr(
         return json.dumps(
             {
                 "tool": "create_fix_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "branch_name": branch_name,
                 "dry_run": False,
                 "applied": False,
@@ -429,7 +460,7 @@ async def create_fix_pr(
         return json.dumps(
             {
                 "tool": "create_fix_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "branch_name": branch_name,
                 "dry_run": False,
                 "applied": False,
@@ -442,7 +473,7 @@ async def create_fix_pr(
         return json.dumps(
             {
                 "tool": "create_fix_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "branch_name": branch_name,
                 "dry_run": False,
                 "applied": False,
@@ -458,14 +489,14 @@ async def create_fix_pr(
 @mcp.tool()
 async def comment_on_pr(pr_number: int, body: str, dry_run: bool = True) -> str:
     """Post a comment on a PR (e.g. the agent's revert rationale)."""
-    allowed, reason = guardrail_check("comment_on_pr", REPO, {"pr_number": pr_number})
+    allowed, reason = _guard("comment_on_pr", {"pr_number": pr_number})
     if not allowed:
         return _refused("comment_on_pr", reason)
     if dry_run:
         return json.dumps(
             {
                 "tool": "comment_on_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "pr_number": pr_number,
                 "dry_run": True,
                 "applied": False,
@@ -475,12 +506,12 @@ async def comment_on_pr(pr_number: int, body: str, dry_run: bool = True) -> str:
             separators=(",", ":"),
         )
     try:
-        proc = _gh(["pr", "comment", str(pr_number), "-R", REPO, "--body", body])
+        proc = _gh(["pr", "comment", str(pr_number), "-R", _repo(), "--body", body])
         ok = proc.returncode == 0
         return json.dumps(
             {
                 "tool": "comment_on_pr",
-                "repo": REPO,
+                "repo": _repo(),
                 "pr_number": pr_number,
                 "dry_run": False,
                 "applied": ok,

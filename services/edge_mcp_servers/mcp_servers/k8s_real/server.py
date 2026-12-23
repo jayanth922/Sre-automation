@@ -11,12 +11,11 @@ import asyncio
 import ipaddress
 import logging
 import os
-import time
 import json
 from typing import Any, Dict, List, Optional
 
-from kubernetes import client, config
-from kubernetes.client.rest import ApiException
+from k8s_target import KubernetesTargetError, saved_api_client, unavailable_reason
+from kubernetes import client
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field, field_validator
 
@@ -35,112 +34,43 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Initialize Kubernetes client
-k8s_client = None
-v1 = None
-last_connection_attempt = 0
-CONNECTION_RETRY_INTERVAL = 10 
 
-# Bounded cache of relayed (api_server, token) -> ApiClient, so a
-# multi-tenant control plane relaying different clusters' credentials across
-# requests doesn't rebuild a client on every tool call.
-_relay_k8s_client_cache: Dict[tuple, Any] = {}
-_RELAY_K8S_CLIENT_CACHE_MAX = 8
+def _why(error: Exception) -> str:
+    """The API server's own sentence, without the HTTP headers around it.
 
-
-def _relay_api_client():
-    """A per-request ApiClient built from relayed cluster credentials, if any.
-
-    Prefers a per-request relayed (api_server, token) pair — one control
-    plane managing many Cluster rows — over this process's static
-    single-tenant KUBECONFIG/in-cluster configuration, which remains the
-    fallback for a self-hosted deployment that never relays per-cluster
-    credentials.
+    A token for one namespace may not list nodes or namespaces. That is a
+    limit on what can be read, not a fault in the cluster, and "forbidden:
+    ... cannot list resource nodes" says so.
     """
+    status = getattr(error, "status", None)
+    if status is None:
+        return str(error)
     try:
-        from relay_credentials import get_relay_credential
-    except ImportError:
+        message = json.loads(getattr(error, "body", None) or "").get("message")
+    except (ValueError, TypeError, AttributeError):
+        message = None
+    return f"({status}) {message or getattr(error, 'reason', None) or 'no reason given'}"
+
+
+def _saved(api_class: Any) -> Any:
+    """The API of this request's own cluster, or None (see ``k8s_target``)."""
+    try:
+        return api_class(saved_api_client())
+    except KubernetesTargetError as e:
+        logger.warning("Kubernetes unavailable: %s", e)
         return None
-
-    host = get_relay_credential("k8s_api_server")
-    token = get_relay_credential("k8s_token")
-    if not host or not token:
-        return None
-
-    cache_key = (host, token)
-    cached = _relay_k8s_client_cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    configuration = client.Configuration()
-    configuration.host = host
-    configuration.api_key = {"authorization": token}
-    configuration.api_key_prefix = {"authorization": "Bearer"}
-    configuration.verify_ssl = os.getenv(
-        "RELAY_K8S_VERIFY_SSL", "true"
-    ).strip().lower() not in ("0", "false", "no")
-    relay_client = client.ApiClient(configuration)
-
-    if len(_relay_k8s_client_cache) >= _RELAY_K8S_CLIENT_CACHE_MAX:
-        _relay_k8s_client_cache.pop(next(iter(_relay_k8s_client_cache)))
-    _relay_k8s_client_cache[cache_key] = relay_client
-    return relay_client
 
 
 def get_k8s_api() -> Optional[client.CoreV1Api]:
-    """
-    Get Kubernetes CoreV1Api, attempting to initialize if necessary.
-    Implements lazy loading and backoff.
-    """
-    relay_client = _relay_api_client()
-    if relay_client is not None:
-        return client.CoreV1Api(relay_client)
+    return _saved(client.CoreV1Api)
 
-    global k8s_client, v1, last_connection_attempt
-
-    if v1:
-        return v1
-
-    # Check retry interval
-    now = time.time()
-    if now - last_connection_attempt < CONNECTION_RETRY_INTERVAL:
-        return None
-
-    last_connection_attempt = now
-
-    try:
-        initialize_kubernetes_client_logic()
-        return v1
-    except Exception as e:
-        logger.error(f"❌ Failed to initialize Kubernetes client: {e}")
-        return None
 
 def get_apps_v1_api() -> Optional[client.AppsV1Api]:
-    """Get AppsV1Api, ensuring connection exists."""
-    relay_client = _relay_api_client()
-    if relay_client is not None:
-        return client.AppsV1Api(relay_client)
-
-    global k8s_client
-    get_k8s_api() # Trigger initialization if needed
-
-    if k8s_client:
-        return client.AppsV1Api(k8s_client)
-    return None
+    return _saved(client.AppsV1Api)
 
 
 def get_networking_v1_api() -> Optional[client.NetworkingV1Api]:
-    """Get NetworkingV1Api, ensuring connection exists."""
-    relay_client = _relay_api_client()
-    if relay_client is not None:
-        return client.NetworkingV1Api(relay_client)
-
-    global k8s_client
-    get_k8s_api()  # Trigger initialization if needed
-
-    if k8s_client:
-        return client.NetworkingV1Api(k8s_client)
-    return None
+    return _saved(client.NetworkingV1Api)
 
 
 def _format_owner_references(owner_references):
@@ -370,68 +300,6 @@ def _format_endpoints_entry(endpoints) -> Dict[str, Any]:
         "subsets": subsets,
     }
 
-def initialize_kubernetes_client_logic():
-    """Internal logic to initialize the client."""
-    global k8s_client, v1
-    
-    # Check for API Server Host override (e.g. for Kind on Docker Host)
-    api_server_host = os.getenv("KUBERNETES_API_SERVER_HOST")
-    kubeconfig_path = os.getenv("KUBECONFIG") or os.path.expanduser("~/.kube/config")
-
-    if api_server_host and kubeconfig_path and os.path.exists(kubeconfig_path):
-        logger.info(f"🔧 Patching kubeconfig to use host: {api_server_host}")
-        import yaml
-        
-        with open(kubeconfig_path, 'r') as f:
-            config_data = yaml.safe_load(f)
-        
-        # Patch the server URL in all clusters
-        for cluster in config_data.get('clusters', []):
-            server_url = cluster.get('cluster', {}).get('server', '')
-            if '127.0.0.1' in server_url or 'localhost' in server_url:
-                # Replace 127.0.0.1 or localhost with the docker host alias
-                new_url = server_url.replace('127.0.0.1', api_server_host).replace('localhost', api_server_host)
-                cluster['cluster']['server'] = new_url
-                logger.info(f"   - Patched cluster '{cluster.get('name')}' server to: {new_url}")
-        
-        # Save patched config to temp file
-        patched_config_path = "/tmp/kubeconfig_patched"
-        with open(patched_config_path, 'w') as f:
-            yaml.dump(config_data, f)
-        
-        # Load the patched config
-        config.load_kube_config(config_file=patched_config_path)
-        configuration = client.Configuration.get_default_copy()
-        configuration.verify_ssl = False
-        configuration.assert_hostname = False
-        client.Configuration.set_default(configuration)
-        logger.info(f"✅ Loaded PATCHED Kubernetes config from {patched_config_path}")
-
-    # Try in-cluster config first (if running in a pod and no override active)
-    elif not os.getenv("KUBERNETES_API_SERVER_HOST"):
-        try:
-            config.load_incluster_config()
-            logger.info("✅ Loaded in-cluster Kubernetes config")
-        except config.ConfigException:
-            # Fall back to local kubeconfig
-            if os.path.exists(kubeconfig_path):
-                config.load_kube_config(config_file=kubeconfig_path)
-                logger.info(f"✅ Loaded Kubernetes config from {kubeconfig_path}")
-            else:
-                logger.warning(f"⚠️ Kubeconfig not found at {kubeconfig_path}")
-                raise Exception(f"Kubeconfig missing at {kubeconfig_path}")
-    else:
-            # Fallback if patch logic didn't trigger but env var was set (e.g. invalid path)
-            if os.path.exists(kubeconfig_path):
-                config.load_kube_config(config_file=kubeconfig_path)
-            else:
-                config.load_kube_config()
-
-    # Create API client
-    k8s_client = client.ApiClient()
-    v1 = client.CoreV1Api(k8s_client)
-    logger.info("✅ Kubernetes client initialized successfully")
-
 
 # Create FastMCP server
 port = int(os.getenv("HTTP_PORT", "3000"))
@@ -569,13 +437,13 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized. Cluster might be unreachable."
+        return f"Error: {unavailable_reason()}"
 
     # Run in thread pool to avoid blocking
     loop = asyncio.get_event_loop()
     try:
         pod = await loop.run_in_executor(
-            None, api.read_namespaced_pod_status, params.pod_name, params.namespace
+            None, api.read_namespaced_pod, params.pod_name, params.namespace
         )
 
         # Format response
@@ -624,7 +492,7 @@ async def handle_get_pod_status(params: GetPodStatusParams) -> str:
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting pod status: {e}")
-        return f"Error getting pod status: {e}"
+        return f"Error getting pod status: {_why(e)}"
 
 
 async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str:
@@ -635,14 +503,14 @@ async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str
 
     apps_v1 = get_apps_v1_api()
     if not apps_v1:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     # Run in thread pool to avoid blocking
     loop = asyncio.get_event_loop()
     try:
         deployment = await loop.run_in_executor(
             None,
-            apps_v1.read_namespaced_deployment_status,
+            apps_v1.read_namespaced_deployment,
             params.deployment_name,
             params.namespace,
         )
@@ -669,7 +537,7 @@ async def handle_get_deployment_status(params: GetDeploymentStatusParams) -> str
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting deployment status: {e}")
-        return f"Error getting deployment status: {e}"
+        return f"Error getting deployment status: {_why(e)}"
 
 
 async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
@@ -680,7 +548,7 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
 
     apps_v1 = get_apps_v1_api()
     if not apps_v1:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         deployment = await asyncio.to_thread(
@@ -690,7 +558,7 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error getting deployment spec: {e}")
-        return f"Error getting deployment spec: {e}"
+        return f"Error getting deployment spec: {_why(e)}"
 
     template_spec = deployment.spec.template.spec
     containers = [
@@ -717,6 +585,13 @@ async def handle_get_deployment_spec(params: GetDeploymentSpecParams) -> str:
         "name": deployment.metadata.name,
         "namespace": deployment.metadata.namespace,
         "replicas": deployment.spec.replicas,
+        # What list_pods needs to find this deployment's pods.
+        "pod_label_selector": ",".join(
+            f"{key}={value}"
+            for key, value in sorted(
+                (getattr(deployment.spec.selector, "match_labels", None) or {}).items()
+            )
+        ),
         "revision": annotations.get("deployment.kubernetes.io/revision"),
         "last_rollout": last_rollout,
         "containers": containers,
@@ -782,7 +657,7 @@ async def handle_get_rollout_history(params: GetRolloutHistoryParams) -> str:
 
     apps_v1 = get_apps_v1_api()
     if not apps_v1:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         deployment, replica_sets = await _read_deployment_and_replica_sets(
@@ -790,7 +665,7 @@ async def handle_get_rollout_history(params: GetRolloutHistoryParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error getting rollout history: {e}")
-        return f"Error getting rollout history: {e}"
+        return f"Error getting rollout history: {_why(e)}"
 
     result = format_rollout_history(deployment, replica_sets, params.limit)
     return json.dumps(result, separators=(",", ":"), default=str)
@@ -801,13 +676,13 @@ async def handle_get_node_status(params: GetNodeStatusParams) -> str:
     
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     loop = asyncio.get_event_loop()
     try:
         if params.node_name:
             logger.info(f"Getting node status: {params.node_name}")
-            node = await loop.run_in_executor(None, api.read_node_status, params.node_name)
+            node = await loop.run_in_executor(None, api.read_node, params.node_name)
             nodes = [node]
         else:
             logger.info("Getting status of all nodes")
@@ -839,7 +714,7 @@ async def handle_get_node_status(params: GetNodeStatusParams) -> str:
         return json.dumps(result, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting node status: {e}")
-        return f"Error getting node status: {e}"
+        return f"Error getting node status: {_why(e)}"
 
 
 async def handle_list_namespaces(params: ListNamespacesParams) -> str:
@@ -848,7 +723,7 @@ async def handle_list_namespaces(params: ListNamespacesParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         namespace_list = await asyncio.to_thread(api.list_namespace)
@@ -856,7 +731,7 @@ async def handle_list_namespaces(params: ListNamespacesParams) -> str:
         return json.dumps({"count": len(namespaces), "namespaces": namespaces}, separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error listing namespaces: {e}")
-        return f"Error listing namespaces: {e}"
+        return f"Error listing namespaces: {_why(e)}"
 
 
 async def handle_list_pods(params: ListPodsParams) -> str:
@@ -868,7 +743,7 @@ async def handle_list_pods(params: ListPodsParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     filters: Dict[str, Any] = {"label_selector": params.label_selector}
     if params.pod_ip:
@@ -891,7 +766,7 @@ async def handle_list_pods(params: ListPodsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing pods: {e}")
-        return f"Error listing pods: {e}"
+        return f"Error listing pods: {_why(e)}"
 
 
 async def handle_list_services(params: ListServicesParams) -> str:
@@ -902,7 +777,7 @@ async def handle_list_services(params: ListServicesParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         if params.namespace:
@@ -925,7 +800,7 @@ async def handle_list_services(params: ListServicesParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing services: {e}")
-        return f"Error listing services: {e}"
+        return f"Error listing services: {_why(e)}"
 
 
 async def handle_list_deployments(params: ListDeploymentsParams) -> str:
@@ -934,7 +809,7 @@ async def handle_list_deployments(params: ListDeploymentsParams) -> str:
 
     apps_v1 = get_apps_v1_api()
     if not apps_v1:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         if params.namespace:
@@ -950,7 +825,7 @@ async def handle_list_deployments(params: ListDeploymentsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing deployments: {e}")
-        return f"Error listing deployments: {e}"
+        return f"Error listing deployments: {_why(e)}"
 
 
 async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str:
@@ -961,7 +836,7 @@ async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str
 
     networking_v1 = get_networking_v1_api()
     if not networking_v1:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         if params.namespace:
@@ -984,7 +859,7 @@ async def handle_list_network_policies(params: ListNetworkPoliciesParams) -> str
         )
     except Exception as e:
         logger.error(f"Error listing network policies: {e}")
-        return f"Error listing network policies: {e}"
+        return f"Error listing network policies: {_why(e)}"
 
 
 async def _replica_sets_named_for(
@@ -997,7 +872,7 @@ async def _replica_sets_named_for(
         return None, "no namespace was given"
     apps_v1 = get_apps_v1_api()
     if not apps_v1:
-        return None, "Kubernetes client not initialized"
+        return None, unavailable_reason()
     try:
         deployment, replica_sets = await _read_deployment_and_replica_sets(
             apps_v1, name, namespace
@@ -1019,7 +894,7 @@ async def handle_list_events(params: ListEventsParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         if params.namespace:
@@ -1045,7 +920,7 @@ async def handle_list_events(params: ListEventsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error listing events: {e}")
-        return f"Error listing events: {e}"
+        return f"Error listing events: {_why(e)}"
 
 
 async def handle_get_service_endpoints(params: GetServiceEndpointsParams) -> str:
@@ -1054,14 +929,14 @@ async def handle_get_service_endpoints(params: GetServiceEndpointsParams) -> str
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         endpoints = await asyncio.to_thread(api.read_namespaced_endpoints, params.service_name, params.namespace)
         return json.dumps(_format_endpoints_entry(endpoints), separators=(",", ":"), default=str)
     except Exception as e:
         logger.error(f"Error getting service endpoints: {e}")
-        return f"Error getting service endpoints: {e}"
+        return f"Error getting service endpoints: {_why(e)}"
 
 
 async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
@@ -1072,7 +947,7 @@ async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
 
     api = get_k8s_api()
     if not api:
-        return "Error: Kubernetes client not initialized."
+        return f"Error: {unavailable_reason()}"
 
     try:
         log_text = await asyncio.to_thread(
@@ -1096,7 +971,7 @@ async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
         )
     except Exception as e:
         logger.error(f"Error reading pod logs: {e}")
-        return f"Error reading pod logs: {e}"
+        return f"Error reading pod logs: {_why(e)}"
 
 
 # fastmcp Tools
@@ -1110,24 +985,24 @@ async def check_k8s_health() -> str:
     api = get_k8s_api()
     if api:
         try:
-            # Quick check
-            await asyncio.to_thread(api.list_node, limit=1)
-            
+            # Any token may ask the version; listing nodes needs more access
+            # than a token for one namespace has.
+            await asyncio.to_thread(client.VersionApi(api.api_client).get_code)
+
             return json.dumps({
                 "status": "healthy",
                 "message": "Connected to Kubernetes Cluster",
-                "mode": "in-cluster" if not os.getenv("KUBECONFIG") else "kubeconfig"
             }, separators=(",", ":"))
         except Exception as e:
              return json.dumps({
                 "status": "unhealthy",
-                "error": str(e),
+                "error": _why(e),
                 "message": "Client initialized but API unreachable"
             }, separators=(",", ":"))
     else:
         return json.dumps({
             "status": "unhealthy",
-            "message": "Failed to initialize Kubernetes client. Retrying automatically..."
+            "message": unavailable_reason()
         }, separators=(",", ":"))
 
 
@@ -1277,7 +1152,5 @@ async def get_node_status(node_name: str = None) -> str:
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
     
-    # Try initial connection to warm up
-    get_k8s_api()
     from mcp_auth import run_authenticated_sse
     run_authenticated_sse(mcp, host=host, port=port)

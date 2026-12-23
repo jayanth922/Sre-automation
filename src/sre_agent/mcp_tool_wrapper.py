@@ -221,8 +221,7 @@ def _result_text(result: Any) -> Any:
     """Unwrap an MCP tool result to the text the server sent.
 
     Adapter results arrive as content blocks -- `[{"type": "text", "text":
-    "<json>"}]` -- not as what the server wrote; the same unwrap
-    `nl_query._parsed_tool_result` needs.
+    "<json>"}]` -- not as what the server wrote.
     """
     if isinstance(result, (list, tuple)) and result:
         first = result[0]

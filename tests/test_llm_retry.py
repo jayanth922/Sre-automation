@@ -175,7 +175,6 @@ def anthropic_transport(monkeypatch):
     # unvendored. Either way this binds to the module the SDK is really using.
     sdk_httpx = getattr(_base_client, "httpx2", None) or _base_client.httpx
 
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-not-a-real-key")
     monkeypatch.setattr(time, "sleep", lambda *_a, **_k: None)
 
     def install(statuses):
@@ -199,8 +198,7 @@ def _anthropic_llm():
     from sre_agent.llm_utils import _create_anthropic_llm
 
     return _create_anthropic_llm(
-        {"model_id": "claude-opus-5", "max_tokens": 64}
-    )
+        {"model_id": "claude-opus-5", "max_tokens": 64, "api_key": "sk-ant-not-a-real-key"})
 
 
 def test_a_529_is_actually_retried_and_the_investigation_survives(

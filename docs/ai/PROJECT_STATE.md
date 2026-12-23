@@ -7,10 +7,9 @@ Deterministic policy and durable state, not model prose, control writes,
 approvals, status and operator-facing claims.
 
 ## Current milestone
-**Production-quality roadmap** (DECISIONS.md, 2026-10-19): steps
-1–6 are done. Step 7:
-replay evals gate CI; judge calibration stays open.
-Rule: batch fixes, verify offline, then spend.
+**Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
+2026-12-23), on branch `generalize-clusters` (it contains PR #92, which is on
+hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespace.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -43,8 +42,6 @@ Rule: batch fixes, verify offline, then spend.
   reflector prompt changed; only the paid run can judge it.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
   replayed in CI at $0. Deliberate grading changes: `replay_eval.py accept`. Record the acceptance run into it.
-- **Settings take effect** (`tests/test_settings_take_effect.py`; DECISIONS.md,
-  2026-12-21/22) (PR #81).
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
   `tests/test_session_signout.py`), with the audit's minor items
   (PR #82).
@@ -53,9 +50,6 @@ Rule: batch fixes, verify offline, then spend.
   27-30 minutes before the OOM-kill. Never run by the agent.
 - **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22).
 - **Dashboard redesigned** (DECISIONS.md, 2026-12-22).
-- **Preflight at $0, 2026-12-22** on `a0b59e3`: all eight scenarios pass and
-  the edge servers reach the saved URLs. Checkout
-  traffic was 2.20/s; the leak needs 2. Rehearsal: nothing failed.
 - **Owner flags** (PRs #88-#90) deployed. Writes are admin only. Deferred:
   `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
@@ -68,9 +62,8 @@ Rule: batch fixes, verify offline, then spend.
   (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
   work pauses. Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Boot restores the recorded CI release. Meridian saves `github_repo` only, so
-  `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
-  placeholder, so no real PR can be raised.
+  (`SENTINEL_ABLATION_ARM=full`). Boot restores the recorded CI release.
+  Its cluster has no GitHub token or model key saved yet: enter both in setup.
   Wake: `codespace_boot.sh` twice.
 
 ## Active problem
@@ -89,18 +82,19 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4275 passed, 33 skipped (CI runs those); replay gate MATCH. Set
+- Full suite: 4339 passed, 0 failed, 33 skipped (2026-12-23); deploy checks pass. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (151 cases) pass.
-- PR #88 changed protected prompts and merged with the release evaluation gate
-  red (owner approved): no benchmark evidence yet.
+- `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
+- Protected prompts and tool servers changed: earlier benchmark evidence does
+  not count for this version.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
-- Writes use the deployment's target; a different saved one is refused
-  (`write_target.py`).
+- Not checked: real Slack, Langfuse or GitHub push, `codespace_boot.sh`
+  namespace lookup.
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
@@ -109,6 +103,8 @@ Rule: batch fixes, verify offline, then spend.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-**No paid run until every fix and feature is done** (owner, 2026-12-21). Order:
-Finish the owner's flags, deploy, repeat preflight and rehearsal at $0, then get the owner's approval for `reports/codespace-acceptance-20261221/paid_run.sh PAY` (about $13 with the
-leak, cap $15).
+Merge and deploy `generalize-clusters` (ask first). Then:
+1. List everything to be cleared, accounts included, and **ask before deleting**.
+2. Set Meridian up again using only the dashboard.
+3. Check every component at $0, then ask approval for 1-2 full paid runs
+   (about $13, cap $15).

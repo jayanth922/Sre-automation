@@ -1,73 +1,91 @@
-"""Refuse a write whose real target is not the one saved on the cluster.
+"""Refuse a write the cluster has not saved the credentials for.
 
-The executor and github-exec servers write with the deployment's own
-credentials: one Kubernetes API server and one repository per deployment. The
-read tools follow the cluster's saved ones. When the two differ, Sentinel would
-investigate one system and change another, so the write is refused.
+Reads and writes both use what is saved on the cluster, so they act on the same
+system. A cluster missing its write credentials is told what to save, before
+anyone is asked to approve a plan that could not run.
+
+A plan is also bound to the server or repository it was made for: saving a
+different one afterwards must not redirect a write someone already approved.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any, Callable, Optional, Tuple
-from urllib.parse import urlsplit
 
 from .execution_context import ExecutionContext
 from .executor import EXECUTOR_TOOL_MAP, GITHUB_EXEC_TOOL_MAP
 
-# The API server the deployment's executor writes to, as the operator names it.
-K8S_WRITE_TARGET_ENV = "EXECUTOR_K8S_API_SERVER"
-# The repository github-exec writes to; the edge stack reads the same variable.
-GITHUB_WRITE_TARGET_ENV = "GITHUB_REPO"
-
 _GITHUB_ACTIONS = frozenset(GITHUB_EXEC_TOOL_MAP) | {"code_fix"}
 
-
-def _server(value: str) -> Any:
-    """An API server address as (scheme, host, port), or its text if unusable."""
-    text = value.strip()
-    try:
-        url = urlsplit(text if "://" in text else f"https://{text}")
-        default = 80 if url.scheme == "http" else 443
-        return url.scheme, url.hostname, url.port or default
-    except ValueError:
-        return text
+_KUBERNETES = {
+    "k8s_api_server": "Kubernetes API server address",
+    "k8s_token": "Kubernetes token",
+}
+_GITHUB = {"github_repo": "GitHub repository", "github_token": "GitHub token"}
 
 
-def _repo(value: str) -> str:
-    return value.strip().casefold()
-
-
-def write_target_mismatch(
+def missing_write_credentials(
     action_type: str, context: Optional[ExecutionContext]
 ) -> Optional[str]:
-    """Why this kind of write would land somewhere else, or None.
-
-    Nothing saved means the cluster uses the deployment's target for reads as
-    well. A saved target the deployment has not named is refused: it cannot be
-    shown to be the same one.
-    """
+    """Why this kind of write cannot run on this cluster, or None."""
     kind = str(action_type or "").lower()
     if kind in EXECUTOR_TOOL_MAP:
-        field, env, label, normal = (
-            "k8s_api_server", K8S_WRITE_TARGET_ENV, "Kubernetes API server", _server,
-        )
+        needed = _KUBERNETES
     elif kind in _GITHUB_ACTIONS:
-        field, env, label, normal = (
-            "github_repo", GITHUB_WRITE_TARGET_ENV, "GitHub repository", _repo,
-        )
+        needed = _GITHUB
     else:
         return None
     credentials = getattr(context, "credentials", None) or {}
-    saved = str(credentials.get(field) or "").strip()
-    if not saved:
-        return None
-    deployed = os.getenv(env, "").strip()
-    if deployed and normal(saved) == normal(deployed):
+    missing = [
+        label
+        for name, label in needed.items()
+        if not str(credentials.get(name) or "").strip()
+    ]
+    if not missing:
         return None
     return (
-        f"this cluster's saved {label} is '{saved}', but this deployment writes to "
-        f"'{deployed or 'an unnamed target'}' ({env})"
+        f"No {' or '.join(missing)} is saved for this cluster. "
+        "Save it in the cluster's settings."
+    )
+
+
+def saved_write_target(
+    action_type: str, context: Optional[ExecutionContext]
+) -> Optional[str]:
+    """The Kubernetes server or GitHub repository this kind of write goes to."""
+    kind = str(action_type or "").lower()
+    if kind in EXECUTOR_TOOL_MAP:
+        name = "k8s_api_server"
+    elif kind in _GITHUB_ACTIONS:
+        name = "github_repo"
+    else:
+        return None
+    credentials = getattr(context, "credentials", None) or {}
+    return str(credentials.get(name) or "").strip().rstrip("/") or None
+
+
+def bind_write_targets(report: Any, context: Optional[ExecutionContext]) -> None:
+    """Record on each planned action where it would write.
+
+    The approval hash covers the action reports, so it covers this too.
+    """
+    for action in report.action_reports:
+        target = saved_write_target(action.get("action_type", ""), context)
+        if target:
+            action["write_target"] = target
+
+
+def changed_write_target(
+    planned: Any, action_type: str, context: Optional[ExecutionContext]
+) -> Optional[str]:
+    """Why a plan made for ``planned`` must not be written now, or None."""
+    planned = str(planned or "").strip().rstrip("/")
+    current = saved_write_target(action_type, context)
+    if not planned or planned == current:
+        return None
+    return (
+        f"This was planned for {planned}, but the cluster now has "
+        f"{current or 'nothing'} saved. Nothing was written."
     )
 
 
@@ -79,9 +97,9 @@ def saved_target_policy(
     def evaluate(action: Any, environment: str, risk_score: float) -> Tuple[bool, str]:
         from .policy_engine import evaluate_action
 
-        mismatch = write_target_mismatch(getattr(action, "action_type", ""), context)
-        if mismatch:
-            return False, mismatch
+        missing = missing_write_credentials(getattr(action, "action_type", ""), context)
+        if missing:
+            return False, missing
         return evaluate_action(action, environment, risk_score)
 
     return evaluate

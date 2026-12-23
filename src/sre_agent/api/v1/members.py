@@ -7,7 +7,6 @@ itself out by demoting or deactivating its last active admin.
 import asyncio
 import json
 import logging
-import os
 import uuid
 from typing import List
 
@@ -80,15 +79,11 @@ def _record_connection(
 async def _slack_status(db: AsyncSession, org: models.Organization) -> dict:
     """What works, and who can approve. Never returns a token."""
     connected = bool(org.slack_bot_token)
-    admins = [
-        u.email
-        for u in await crud.get_users_for_org(db, org.id)
-        if u.is_active and u.role == models.UserRole.ADMIN
-    ]
+    admins = await war_room_service.admin_emails(db, org.id)
     return {
         "connected": connected,
         "listening": await war_room_service.slack_bot_listening(org.id),
-        "has_app_token": bool(org.slack_app_token or os.getenv("SLACK_APP_TOKEN")),
+        "has_app_token": bool(org.slack_app_token),
         "team_id": org.slack_team_id,
         "channel": org.slack_channel,
         "admins": (

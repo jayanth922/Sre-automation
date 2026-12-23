@@ -22,8 +22,8 @@ changed. Every page is then read back and compared, so a page that differs is
 reported rather than overwritten.
 
 Usage (on a host with the platform database and CREDENTIAL_ENCRYPTION_KEY):
-    python scripts/tools/create_runbook_library.py --cluster-id <uuid>
-    python scripts/tools/create_runbook_library.py --cluster-id <uuid> --confirm
+    python examples/meridian/tools/create_runbook_library.py --cluster-id <uuid>
+    python examples/meridian/tools/create_runbook_library.py --cluster-id <uuid> --confirm
 """
 
 from __future__ import annotations
@@ -39,9 +39,9 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
-sys.path.insert(0, str(REPO / "scripts" / "tools"))
+sys.path.insert(0, str(REPO / "examples" / "meridian" / "tools"))
 
 from publish_meridian_runbooks import _round_trips, _title_of, split_draft  # noqa: E402
 

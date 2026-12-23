@@ -102,7 +102,8 @@ _CASE_KEYS = {"recording", "sha256", "expected"}
 # Severity evidence the replay derives again from the alert and the diagnosis.
 # Anything else measured has to be in `telemetry`, or the recording is partial.
 _DERIVED_SOURCES = (
-    "service_catalog:",
+    "service_catalog:",  # recordings made before clusters marked their own
+    "cluster_settings:",
     "alert_label:",
     "alert_labels_or_annotations",
     "reflector_analysis",
@@ -298,6 +299,10 @@ def _sealed(attempts: list[str]) -> Iterator[None]:
         yield
 
 
+# The services the recorded shop treated as critical when the runs were made.
+_CRITICAL_SERVICES = ("checkout", "checkout-service", "payment", "payment-service")
+
+
 # ── The replay ───────────────────────────────────────────────────────────────
 
 
@@ -312,7 +317,10 @@ async def _replay(recording: dict[str, Any], spec: Any) -> dict[str, Any]:
         "alert_context": AlertContext.model_validate(recording["alert"]),
         "reflector_analysis": ReflectorAnalysis.model_validate(recording["reflector"]),
         "agent_results": {},
-        "metadata": {"severity_telemetry": {"metrics": recording["telemetry"]}},
+        "metadata": {
+            "severity_telemetry": {"metrics": recording["telemetry"]},
+            "critical_services": list(_CRITICAL_SERVICES),
+        },
     }
 
     offline_index = mock.Mock(is_available=lambda: False)

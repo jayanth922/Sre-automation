@@ -10,6 +10,7 @@ from backend import schemas, crud, models, database
 from sre_agent.api.v1.auth_deps import get_current_user_and_org, require_admin
 from sre_agent.api.v1.ownership import get_owned_cluster
 from sre_agent.cluster_context import UnauthorizedLLMConfigError
+from sre_agent.k8s_ca import InvalidCACertificate, normalize_ca_cert
 from sre_agent.tenant_url import UnsafeTenantURLError, check_tenant_url
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def _require_callable_urls(
     for value, label, login_allowed in (
         (body.prometheus_url, "Prometheus URL", True),
         (body.loki_url, "Loki URL", True),
+        (body.k8s_api_server, "Kubernetes API server address", False),
         (body.llm_base_url, "LLM base URL", False),
     ):
         if not (value or "").strip():
@@ -68,6 +70,23 @@ def _require_callable_urls(
             raise HTTPException(
                 status_code=422, detail=f"{exc} Nothing was saved."
             ) from exc
+    server = (body.k8s_api_server or "").strip()
+    if server and not server.lower().startswith("https://"):
+        raise HTTPException(
+            status_code=422,
+            detail="The Kubernetes API server address must start with https://, "
+            "or the token would be sent unencrypted. Nothing was saved.",
+        )
+
+
+def _normalize_ca(body: Union[schemas.ClusterCreate, schemas.ClusterUpdate]) -> None:
+    """Store the pasted CA certificate as PEM, or refuse it."""
+    if not (body.k8s_ca_cert or "").strip():
+        return
+    try:
+        body.k8s_ca_cert = normalize_ca_cert(body.k8s_ca_cert)
+    except InvalidCACertificate as exc:
+        raise HTTPException(status_code=422, detail=f"{exc} Nothing was saved.") from exc
 
 
 @router.post("", response_model=dict, dependencies=[Depends(require_admin)])
@@ -79,6 +98,7 @@ async def create_cluster(
     """Create a new cluster and return the connection token. Admin only."""
     _require_notion_shapes(cluster)
     _require_callable_urls(cluster)
+    _normalize_ca(cluster)
     try:
         new_cluster, token = await crud.create_cluster(db, cluster, org_id=user.org_id)
     except UnauthorizedLLMConfigError as exc:
@@ -109,12 +129,25 @@ async def update_cluster_endpoint(
     await require_admin(user)
     _require_notion_shapes(update)
     _require_callable_urls(update)
+    _normalize_ca(update)
+    was_live = bool(getattr(owned_cluster, "live_fixes_enabled", False))
     try:
         cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
     except UnauthorizedLLMConfigError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
+    if update.live_fixes_enabled is not None and update.live_fixes_enabled != was_live:
+        await crud.create_audit_event(
+            db=db,
+            cluster_id=cluster_id,
+            action_type="LIVE_FIXES_TOGGLE",
+            resource_target="cluster",
+            outcome="SUCCESS",
+            actor_type="USER",
+            actor_id=user.email,
+            details="Turned on" if update.live_fixes_enabled else "Turned off",
+        )
     return cluster
 
 @router.post("/{cluster_id}/llm-models", dependencies=[Depends(require_admin)])
@@ -125,21 +158,28 @@ async def get_cluster_llm_models(
     db: AsyncSession = Depends(database.get_db),
     owned_cluster: models.Cluster = Depends(get_owned_cluster),
 ):
-    """List Anthropic models available to this cluster's API key."""
+    """List the models this cluster can run on, with the key its runs would use:
+    the one just typed, else the saved one."""
     from sre_agent.anthropic_models import AnthropicModelsError, fetch_anthropic_models
+    from sre_agent.cluster_context import allowed_llm_models
 
-    api_key = (body.api_key or "").strip() or owned_cluster.llm_api_key
+    typed = (body.api_key or "").strip()
+    base_url = owned_cluster.llm_base_url
+    if typed and body.base_url is not None:
+        base_url = body.base_url
+    api_key = typed or owned_cluster.llm_api_key
     if not api_key:
         raise HTTPException(
             status_code=400,
-            detail="Enter an Anthropic API key first",
+            detail="Enter an API key first: none is saved for this cluster.",
         )
     try:
-        models_list = await fetch_anthropic_models(
-            api_key, base_url=owned_cluster.llm_base_url
-        )
+        models_list = await fetch_anthropic_models(api_key, base_url=base_url)
     except AnthropicModelsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    allowed = allowed_llm_models()
+    if allowed is not None:
+        models_list = [m for m in models_list if m["id"] in allowed]
     return {"models": models_list}
 
 
@@ -203,10 +243,29 @@ async def get_awaiting_approval(
 
     pending: list[str] = []
     unchecked = 0
+    if not open_incidents:
+        return {
+            "incident_ids": [], "count": 0, "checked": 0, "unchecked": 0,
+            "degraded": False,
+        }
     try:
         from sre_agent.api.v1.mission_control import get_agent_graph
         graph = await get_agent_graph(cluster_id)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc.__cause__, UnauthorizedLLMConfigError):
+            # No usable model, so no graph can be built to read a pause from.
+            # The incident row records the same pause, and answers instead.
+            waiting = [
+                str(i.id) for i in open_incidents
+                if i.status == models.IncidentStatus.AWAITING_APPROVAL
+            ]
+            return {
+                "incident_ids": waiting,
+                "count": len(waiting),
+                "checked": len(open_incidents),
+                "unchecked": 0,
+                "degraded": False,
+            }
         # The checkpointer is *where* "paused for approval" lives, so without it
         # this endpoint has no answer. Returning 0 was indistinguishable from a
         # real "nothing is waiting", which dropped the rail cue on incidents

@@ -3304,3 +3304,31 @@ as connected while runs went untraced.
 approve; the page says so. `python -m sre_agent.integrations.slack_bot` is gone.
 
 **Rejected.** Mapping Slack users to admins by hand: a second list to keep right.
+
+## Sentinel knows nothing about any one application (2026-12-23)
+
+**Decision.** Everything about an application comes from its cluster's settings:
+addresses, credentials, repository, model key, service label, metric names,
+critical services, and whether fixes really run. No user edits an env file; the
+installer generates the server's own secrets. Tool servers have no cluster of
+their own. This supersedes `EXECUTOR_LIVE` and the earlier `write_target.py`
+entry; an approval is now bound to the target its cluster saved.
+
+- The service is read from the alert once, at intake, using the cluster's label.
+- `get_error_logs` asks Loki which label holds the service; pods are found with
+  the deployment's own selector.
+- Fault modes have neutral names; the grader accepts the old ones as synonyms.
+- Until a cluster lists its critical services, every service counts as critical.
+- Meridian's tools live in `examples/meridian/tools/`; its test scenarios stay in
+  `evals/benchmarks`. `check_no_sample_names.sh` guards the rest in CI.
+- CPU and memory queries are optional: not every Prometheus has them. Pages leave
+  them out and Ask the metrics refuses; nothing is guessed.
+- The API may open any TCP port: a cluster's Prometheus or Kubernetes API is
+  wherever its settings say. `tenant_url.py`, not the network policy, limits where.
+- Proof: `examples/library` shares no name with Meridian. It was connected on a real
+  Kubernetes cluster to installs from `install.sh` and from the Helm chart.
+
+**Reason.** A second cluster must work without a code change (owner).
+
+**Consequences.** The owner allowed edits to protected prompts, tool servers and
+action code, so earlier benchmark evidence does not count for this version.

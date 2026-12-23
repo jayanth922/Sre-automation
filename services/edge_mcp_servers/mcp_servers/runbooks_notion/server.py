@@ -9,13 +9,9 @@ REST API directly (httpx; no SDK), same call shapes as
 imported: ``edge_mcp_servers`` must never import ``sre_agent`` (see
 ``src/sre_agent/multitenant/relay_auth.py``'s docstring).
 
-Credentials: prefers this connection's relayed per-cluster
-``notion_api_key``/``notion_database_id`` (one control plane can manage many
-``Cluster`` rows — see ``services/edge_mcp_servers/relay_credentials.py``), falling
-back to this process's static ``NOTION_API_KEY``/``NOTION_DATABASE_ID`` env
-vars for a self-hosted, single-tenant deployment that never relays
-credentials — same convention as ``github_real/server.py``'s
-``_active_repo()``.
+Credentials: only the ``notion_api_key``/``notion_database_id`` saved for the
+cluster a request is for (see ``services/edge_mcp_servers/relay_credentials.py``).
+This server holds none of its own.
 
 No schema assumptions beyond "there is a title property" (per-team Notion
 databases vary); service/incident_type/severity/tags/etc. are pulled from
@@ -33,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from relay_credentials import get_relay_credential
 
 logging.basicConfig(
     level=logging.INFO,
@@ -49,31 +46,10 @@ _BASE = "https://api.notion.com/v1"
 # and lose the probe that decides whether the one it chose worked.
 NOTION_PAGE_SIZE = 100
 
-_STATIC_API_KEY = os.getenv("NOTION_API_KEY")
-_STATIC_DATABASE_ID = os.getenv("NOTION_DATABASE_ID")
-
-if not _STATIC_API_KEY or not _STATIC_DATABASE_ID:
-    logger.warning(
-        "⚠️ NOTION_API_KEY/NOTION_DATABASE_ID not set; server relies entirely "
-        "on relayed per-cluster credentials"
-    )
-
 
 def _active_notion_creds() -> Tuple[Optional[str], Optional[str]]:
-    """(api_key, database_id) for the in-flight request.
-
-    Prefers a per-request relayed credential over this process's static
-    single-tenant env vars, which remain the fallback for a self-hosted
-    deployment that never relays per-cluster credentials.
-    """
-    try:
-        from relay_credentials import get_relay_credential
-    except ImportError:
-        return _STATIC_API_KEY, _STATIC_DATABASE_ID
-
-    api_key = get_relay_credential("notion_api_key") or _STATIC_API_KEY
-    database_id = get_relay_credential("notion_database_id") or _STATIC_DATABASE_ID
-    return api_key, database_id
+    """(api_key, database_id) saved for the cluster this request is for."""
+    return get_relay_credential("notion_api_key"), get_relay_credential("notion_database_id")
 
 
 def _headers(api_key: str) -> Dict[str, str]:
@@ -392,9 +368,9 @@ async def _search_runbooks_impl(
 ) -> List[Dict[str, Any]]:
     api_key, database_id = _active_notion_creds()
     if not api_key or not database_id:
-        logger.warning("No Notion credentials available for this request (relayed or static)")
+        logger.warning("No Notion credentials are saved for this cluster")
         raise RunbookSourceUnavailable(
-            "no Notion credentials are configured for this cluster (relayed or static)"
+            "no Notion key and database are saved for this cluster"
         )
 
     composed_query = _compose_query(query, incident_type, keyword, severity, service, runbook_id, alert_name)
@@ -477,7 +453,7 @@ async def get_runbook_content(page_id: str) -> str:
     logger.info("Getting Notion runbook content: %s", page_id)
     api_key, database_id = _active_notion_creds()
     if not api_key or not database_id:
-        return json.dumps({"error": "No Notion credentials configured for this cluster"}, separators=(",", ":"))
+        return json.dumps({"error": "No Notion key and database are saved for this cluster"}, separators=(",", ":"))
 
     resolved_id = await _resolve_page_id(page_id, api_key, database_id)
     if not resolved_id:

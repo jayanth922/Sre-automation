@@ -309,10 +309,10 @@ EXECUTIVE SUMMARY FORMATTING:
 ```
 
 EXECUTIVE SUMMARY VALIDATION RULES:
-- If user asks about "api-gateway" but only "web-service" data exists, executive summary must reference "web-service" issues
+- If the user asks about one service but data exists only for another, the executive summary must name the service the data is about
 - If no outage evidence exists, use "performance degradation" instead of "outage"
 - If severity is "High", must cite specific evidence (e.g., "5-second response times", "15 connection timeouts")
-- Root cause must specify actual service name: "Database connectivity issues in web-service" not "api-gateway"
+- Root cause must name the service the evidence points to, never one the evidence does not mention
 
 The Executive Summary should be concise, actionable, and ACCURATE - focused on what executives and on-call engineers need to know immediately.
 </executive_summary_requirements>

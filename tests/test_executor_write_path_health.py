@@ -31,8 +31,8 @@ def _health(server, namespace):
     return json.loads(asyncio.run(server.executor_health(namespace=namespace)))
 
 
-def test_every_write_call_is_reviewed_in_the_named_namespace(server, monkeypatch):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "shop,demo-app")
+def test_every_write_call_is_reviewed_in_the_named_namespace(server, monkeypatch, saved):
+    saved(namespace="shop")
     api = _AuthzApi()
     monkeypatch.setattr(server, "_authz_api", lambda: api)
     out = _health(server, "shop")
@@ -45,8 +45,8 @@ def test_every_write_call_is_reviewed_in_the_named_namespace(server, monkeypatch
     assert (patch["group"], patch["resource"]) == ("apps", "deployments")
 
 
-def test_a_denied_call_is_reported_not_hidden(server, monkeypatch):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "shop")
+def test_a_denied_call_is_reported_not_hidden(server, monkeypatch, saved):
+    saved(namespace="shop")
     monkeypatch.setattr(server, "_authz_api", lambda: _AuthzApi(denied={("patch", "deployments")}))
     out = _health(server, "shop")
     assert out["status"] == "healthy"
@@ -54,8 +54,8 @@ def test_a_denied_call_is_reported_not_hidden(server, monkeypatch):
     assert out["permissions"]["get deployments"] is True
 
 
-def test_a_namespace_off_the_allow_list_is_flagged(server, monkeypatch):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "demo-app")
+def test_a_namespace_other_than_the_clusters_is_flagged(server, monkeypatch, saved):
+    saved(namespace="demo-app")
     monkeypatch.setattr(server, "_authz_api", lambda: _AuthzApi())
     out = _health(server, "shop")
     assert out["namespace_allowed"] is False

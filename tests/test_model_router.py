@@ -499,3 +499,12 @@ def test_conversation_prefix_noop_on_empty_transcript(monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_no_model_is_built_without_the_clusters_own_key(monkeypatch):
+    """A key in the server's environment belongs to no cluster."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-in-the-environment")
+    for backend in ("direct", "litellm"):
+        monkeypatch.setenv("MODEL_ROUTER_BACKEND", backend)
+        with pytest.raises(Exception, match="No model API key is saved for this cluster"):
+            model_router.route_llm(model_router.TaskType.ROUTING)

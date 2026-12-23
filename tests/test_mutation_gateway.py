@@ -71,6 +71,12 @@ CONTEXT = ExecutionContext(
     cluster_id="22222222-2222-2222-2222-222222222222",
     namespace="demo-app",
     allowlist=("demo-app",),
+    credentials={
+        "k8s_api_server": "https://k8s.example:6443",
+        "k8s_token": "k8s-token",
+        "github_repo": "acme/shop",
+        "github_token": "github-token",
+    },
 )
 
 

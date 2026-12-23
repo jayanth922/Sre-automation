@@ -15,14 +15,13 @@ Production runbooks live wherever an SRE team already keeps them — for most te
 ## Configuration
 
 - Per-cluster: `notion_api_key` / `notion_database_id`, relayed per request from the control plane (`X-Sentinel-Relay-Notion-Key` / `X-Sentinel-Relay-Notion-Database` — see `src/sre_agent/multitenant/relay_auth.py`).
-- Self-hosted/single-tenant fallback: `NOTION_API_KEY` / `NOTION_DATABASE_ID` env vars on this process, used only when no credential is relayed for the in-flight connection.
 - The compose stack publishes the service on host port `4004`.
 
 ## Operational Notes
 
 - No schema is assumed on the Notion database beyond "there is a title property" — other fields are read from same-named properties when present.
 - A short-lived (20s), bounded per-credential cache avoids re-querying the whole database on every tool call within one investigation.
-- Without Notion credentials (relayed or static), runbook tools return an empty/error result rather than falling back to any local file source.
+- With no Notion credentials saved for the cluster, runbook tools return an empty/error result rather than falling back to any local file source.
 
 ## Related Docs
 

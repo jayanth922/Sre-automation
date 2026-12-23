@@ -125,11 +125,46 @@ async def test_non_http_status_values_skip_error_regex_suggestion(monkeypatch):
             "status": "success",
             "data": [{"__name__": "http_requests_total", "status_code": "ok"}],
         },
-        ("values", "status_code"): {"status": "success", "data": ["ok", "error"]},
+        ("values", "status_code"): {"status": "success", "data": ["blue", "green"]},
     }
     _install(monkeypatch, routes)
 
     result = await discover_metrics_profile(BASE)
 
     assert result["error_regex"]["suggestion"] is None
-    assert result["error_regex"]["note"]
+    assert "blue, green" in result["error_regex"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_the_service_names_are_offered_for_marking_the_critical_ones(monkeypatch):
+    metric = "web_requests_total"
+    _install(monkeypatch, {
+        "__name__": {"status": "success", "data": [metric]},
+        ("series", metric): {"status": "success", "data": [{"__name__": metric, "app": "cart"}]},
+        ("values", "app"): {"status": "success", "data": ["cart", "search"]},
+    })
+    found = await discover_metrics_profile(BASE, "shop")
+    assert found["critical_services"]["by_label"] == {"app": ["cart", "search"]}
+
+
+@pytest.mark.asyncio
+async def test_an_app_with_none_of_the_usual_names_is_still_discovered(monkeypatch):
+    metric = "library_calls_total"
+    _install(monkeypatch, {
+        "__name__": {"status": "success", "data": [
+            "go_gc_cycles_total", "library_call_seconds_bucket",
+            "library_call_seconds_count", metric,
+        ]},
+        ("series", metric): {"status": "success", "data": [
+            {"__name__": metric, "unit": "desk", "outcome": "done", "instance": "a", "namespace": "library"},
+        ]},
+        ("values", "outcome"): {"status": "success", "data": ["crashed", "done"]},
+        ("values", "unit"): {"status": "success", "data": ["desk", "shelf"]},
+    })
+    found = await discover_metrics_profile(BASE, "library")
+    assert found["request_metric"]["candidates"][0] == metric
+    assert found["latency_histogram"]["candidates"] == ["library_call_seconds"]
+    assert found["service_label"]["candidates"] == ["unit"]
+    assert found["status_label"]["candidates"][0] == "outcome"
+    assert found["error_regex"]["suggestion"] == "crashed"
+    assert found["critical_services"]["by_label"] == {"unit": ["desk", "shelf"]}

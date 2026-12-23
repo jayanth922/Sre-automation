@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
@@ -19,6 +18,7 @@ from typing import Any, Dict, List, Optional, Union
 from mcp.server.fastmcp import FastMCP
 from prometheus_api_client import PrometheusConnect
 from pydantic import BaseModel, Field
+from relay_credentials import get_metrics_config
 from telemetry_target import Target, saved_target
 
 # Configure logging
@@ -27,11 +27,6 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-# Initialize Prometheus client
-prom_client = None
-last_connection_attempt = 0
-CONNECTION_RETRY_INTERVAL = 10  # Seconds between retries
 
 # A high-cardinality query (broad label matcher) crossed with a fine step over
 # a long window can return thousands of series x thousands of points each —
@@ -120,7 +115,7 @@ NO_DATA_NOTE = (
     "NO DATA: no series matched this query. That is not a reading of zero and "
     "not evidence that the signal was normal: the metric or its labels may not "
     "exist here (list_metric_names shows what does), or the service may have "
-    "stopped being scraped (up{job=\"<service>\"} reads 0). Report this signal "
+    "stopped being scraped (its `up` series reads 0). Report this signal "
     "as not measured."
 )
 
@@ -140,12 +135,12 @@ def _mark_no_data(payload: Dict[str, Any], series: Any) -> Dict[str, Any]:
 
 
 def _saturation_candidates(
-    service: str, namespace: Optional[str], cpu_metric: str, memory_metric: str
+    service: str, namespace: Optional[str]
 ) -> Dict[str, List[str]]:
     """PromQL for each saturation reading, best source first.
 
     cAdvisor's per-container series come first. Not every cluster scrapes it
-    (Meridian scrapes its services and kube-state-metrics, nothing else), so the
+    (some scrape only their services and kube-state-metrics), so the
     process metrics every official Prometheus client library exports follow,
     under the scrape job named for the service. Every candidate stays inside the
     namespace when one is given: a `namespace` label where the scrape attaches
@@ -165,9 +160,9 @@ def _saturation_candidates(
         f',namespace="{namespace}"' if namespace else ""
     )
     return {
-        "cpu_cores": [f"sum(rate({cpu_metric}{{{pods}}}[5m]))"]
+        "cpu_cores": [f"sum(rate(container_cpu_usage_seconds_total{{{pods}}}[5m]))"]
         + [f"sum(rate(process_cpu_seconds_total{{{s}}}[5m]))" for s in process_scopes],
-        "memory_bytes": [f"sum({memory_metric}{{{pods}}})"]
+        "memory_bytes": [f"sum(container_memory_working_set_bytes{{{pods}}})"]
         + [f"sum(process_resident_memory_bytes{{{s}}})" for s in process_scopes],
         "cpu_limit_cores": [
             f'sum(kube_pod_container_resource_limits{{resource="cpu",{limit_scope}}})'
@@ -178,7 +173,9 @@ def _saturation_candidates(
     }
 
 
-def _scrape_candidates(service: str, namespace: Optional[str]) -> List[str]:
+def _scrape_candidates(
+    service: str, namespace: Optional[str], service_label: str
+) -> List[str]:
     """PromQL for whether the service's own metrics are still being collected.
 
     A `rate(...[5m])` keeps answering for five minutes after scraping stops, so
@@ -191,11 +188,11 @@ def _scrape_candidates(service: str, namespace: Optional[str]) -> List[str]:
     """
     job = f'job="{service}"'
     if not namespace:
-        return [f"min(up{{{job}}})", f'min(up{{service="{service}"}})']
+        return [f"min(up{{{job}}})", f'min(up{{{service_label}="{service}"}})']
     return [
         f'min(up{{{job},namespace="{namespace}"}})',
         f'min(up{{{job},instance=~"{service}[.]{namespace}[.]svc.*"}})',
-        f'min(up{{service="{service}",namespace="{namespace}"}})',
+        f'min(up{{{service_label}="{service}",namespace="{namespace}"}})',
     ]
 
 
@@ -210,6 +207,9 @@ SATURATION_MEASURED_NOTE = (
     "cpu_cores with cpu_limit_cores and memory_bytes with memory_limit_bytes. A "
     "process_* reading covers the process the scrape reached, not every replica."
 )
+SATURATION_RATIO_NOTE = (
+    "`ratio` is this cluster's own saturation query: 0 is idle, 1.0 is at the limit."
+)
 SATURATION_UNMEASURED_NOTE = (
     "NOT MEASURED: no CPU or memory usage series exists for this service under "
     "any query tried. Saturation is unknown; it was not observed to be normal."
@@ -221,6 +221,8 @@ def _reading_text(entry: Dict[str, Any]) -> str:
     there is none. A failed or empty query must never print as a number."""
     if not isinstance(entry, dict):
         return "unreadable"
+    if "not_configured" in entry:
+        return "not configured"
     if "value" not in entry:
         return "query failed" if "error" in entry else "no data"
     if entry.get("no_data"):
@@ -252,9 +254,11 @@ def _golden_signals_summary(results: Dict[str, Any]) -> str:
     parts = [
         f"latency_p99_seconds={_reading_text(results.get('latency', {}))}",
         f"traffic_rps={_reading_text(results.get('traffic', {}))}",
-        f"errors_5xx_rps={_reading_text(results.get('errors', {}))}",
+        f"errors_rps={_reading_text(results.get('errors', {}))}",
     ]
-    if saturation.get("measured"):
+    if saturation.get("measured") and "ratio" in saturation:
+        parts.append(f"saturation_ratio={_reading_text(saturation['ratio'])}")
+    elif saturation.get("measured"):
         parts.append(
             "saturation MEASURED: "
             f"cpu_cores={_reading_text(saturation.get('cpu_cores', {}))} "
@@ -277,62 +281,20 @@ def _saved_client(target: Target) -> PrometheusConnect:
     return PrometheusConnect(url=target.url, session=target.session)
 
 
-def _prometheus_get() -> "tuple[Optional[str], Any]":
+def _prometheus_get() -> "tuple[str, Any]":
     """(base URL, GET function) for this request. Call it before entering a
     worker thread, which does not see which cluster is asking."""
-    import requests
-
     target = saved_target("prometheus_url")
-    if target is not None:
-        return target.url, target.session.get
-    return (os.getenv("PROMETHEUS_URL") or "").rstrip("/") or None, requests.get
+    return target.url, target.session.get
 
 
-def get_prom_client() -> Optional[PrometheusConnect]:
+def get_prom_client() -> PrometheusConnect:
+    """A client for the Prometheus this request's cluster saved.
+
+    Raises when it saved none, or one that may not be called: any other
+    describes another system, so none is read instead.
     """
-    Get Prometheus client, attempting to initialize if necessary.
-    Implements lazy loading and backoff to handle startup race conditions.
-
-    A cluster that saved its own Prometheus gets a client for that one. This
-    raises when it saved one that may not be called: the deployment's own
-    describes another system, so it is never read instead.
-    """
-    target = saved_target("prometheus_url")
-    if target is not None:
-        return _saved_client(target)
-
-    global prom_client, last_connection_attempt
-
-    if prom_client:
-        return prom_client
-        
-    # Check if we should retry
-    now = time.time()
-    if now - last_connection_attempt < CONNECTION_RETRY_INTERVAL:
-        logger.warning(f"⚠️ Prometheus client not ready, waiting for retry interval ({int(CONNECTION_RETRY_INTERVAL - (now - last_connection_attempt))}s)")
-        return None
-        
-    last_connection_attempt = now
-    
-    prometheus_url = os.getenv("PROMETHEUS_URL")
-    if not prometheus_url:
-        logger.warning("⚠️ PROMETHEUS_URL not set, server will not function")
-        return None
-
-    try:
-        logger.info(f"🔄 Attempting to connect to Prometheus at {prometheus_url}...")
-        client = PrometheusConnect(url=prometheus_url, disable_ssl=False)
-        # Test connection
-        if client.check_prometheus_connection():
-            logger.info(f"✅ Connected to Prometheus at {prometheus_url}")
-            prom_client = client
-            return prom_client
-        else:
-            logger.error(f"❌ Connection check failed for {prometheus_url}")
-            return None
-    except Exception as e:
-        logger.error(f"❌ Failed to connect to Prometheus: {e}")
-        return None
+    return _saved_client(saved_target("prometheus_url"))
 
 
 def _coerce_with_reason(
@@ -490,38 +452,25 @@ async def check_prometheus_health() -> str:
     Check the health of the Prometheus connection.
     Returns the status and URL being used.
     """
-    client = get_prom_client()
-    url = os.getenv("PROMETHEUS_URL", "NOT_SET")
-    target = saved_target("prometheus_url")
-    if target is not None:
-        url = target.url
-        try:
-            # Not check_prometheus_connection(): it asks for "/", which
-            # Prometheus answers with a redirect to its web page.
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: target.session.get(
-                    f"{target.url}/api/v1/query", params={"query": "1"}, timeout=10
-                ),
-            )
-            response.raise_for_status()
-        except Exception as e:
-            logger.warning(f"Saved Prometheus is unreachable: {e}")
-            client = None
-    
-    if client:
-        return json.dumps({
-            "status": "healthy",
-            "url": url,
-            "message": "Connected to Prometheus"
-        }, separators=(",", ":"))
-    else:
-        return json.dumps({
-            "status": "unhealthy",
-            "url": url,
-            "message": "Failed to connect to Prometheus. Check PROMETHEUS_URL and network connectivity."
-        }, separators=(",", ":"))
+    try:
+        # Not check_prometheus_connection(): it asks for "/", which
+        # Prometheus answers with a redirect to its web page.
+        url, http_get = _prometheus_get()
+        response = await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: http_get(f"{url}/api/v1/query", params={"query": "1"}, timeout=10),
+        )
+        response.raise_for_status()
+    except Exception as e:
+        logger.warning(f"Prometheus is unreachable: {e}")
+        return json.dumps(
+            {"status": "unhealthy", "message": str(e)}, separators=(",", ":")
+        )
+    return json.dumps(
+        {"status": "healthy", "url": url, "message": "Connected to Prometheus"},
+        separators=(",", ":"),
+    )
+
 
 @mcp.tool()
 async def get_metric(query: str, time: str = None) -> str:
@@ -541,8 +490,6 @@ async def get_metric(query: str, time: str = None) -> str:
     not describe.
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     logger.info(f"Querying Prometheus: {query} (time={time})")
 
@@ -615,8 +562,6 @@ async def get_metric_range(query: str, start_time: str, end_time: str, step: str
         step: Query resolution step width (default: 15s)
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     # The prometheus_api_client library expects datetime objects for
     # start_time / end_time and calls .timestamp() on them. LLMs pass
@@ -680,17 +625,16 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     """
     Get Golden Signals (Latency, Traffic, Errors, Saturation) for a service.
 
-    Metric names are configurable via environment variables:
-    - PROM_LATENCY_METRIC: histogram metric for latency (default: http_request_duration_seconds_bucket)
-    - PROM_TRAFFIC_METRIC: counter metric for traffic (default: http_requests_total)
-    - PROM_CPU_METRIC: per-container CPU-seconds counter (default: container_cpu_usage_seconds_total)
-    - PROM_MEMORY_METRIC: per-container memory gauge (default: container_memory_working_set_bytes)
-    - PROM_SERVICE_LABEL: label name for service filtering (default: service)
+    Latency, traffic and errors are read with the metric and label names saved
+    in this cluster's settings. A signal whose names were not saved carries
+    `not_configured` naming what is missing: it was not measured, which says
+    nothing about the service.
 
     Saturation is reported as readings, not a verdict: `cpu_cores`,
     `memory_bytes` and, where kube-state-metrics runs, the limits they are
     measured against. When the container metrics do not exist, the service's
-    own process metrics are tried. `saturation.measured` is false when no
+    own process metrics are tried, then the saturation query saved in this
+    cluster's settings (`ratio`, where 1.0 is at the limit). `saturation.measured` is false when no
     usage series exists at all, which means saturation is unknown, not normal.
     A signal whose query matched nothing carries `no_data: true`.
     `scrape` is Prometheus's own `up` for the service: 0 means its metrics have
@@ -705,17 +649,11 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
             result carries `query_scope.evaluated_at` saying which instant you got.
     """
     client = get_prom_client()
-    if not client:
-        return "Error: Could not connect to Prometheus. Please check infrastructure status."
 
     logger.info(f"Getting Golden Signals for service: {service}")
 
-    # Configurable metric names — adapt to any Prometheus deployment
-    latency_metric = os.getenv("PROM_LATENCY_METRIC", "http_request_duration_seconds_bucket")
-    traffic_metric = os.getenv("PROM_TRAFFIC_METRIC", "http_requests_total")
-    cpu_metric = os.getenv("PROM_CPU_METRIC", "container_cpu_usage_seconds_total")
-    memory_metric = os.getenv("PROM_MEMORY_METRIC", "container_memory_working_set_bytes")
-    service_label = os.getenv("PROM_SERVICE_LABEL", "service")
+    names = get_metrics_config()
+    service_label = names.get("service_label", "")
 
     namespace_filter = f',namespace="{namespace}"' if namespace else ""
 
@@ -724,18 +662,25 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
     # it matched) and on a cluster without cAdvisor matched nothing, which the
     # agent then read as "saturation normal". It is measured below.
     #
-    # Errors carry a fallback because a counter has no 5xx series until the
-    # first 5xx: rehearsal 8 (2026-12-20) read a healthy service as "errors not
-    # measured". Requests that were counted with a status, none of them 5xx,
-    # are a measured zero. `status!=""` keeps the fallback honest: a metric
-    # without that label cannot show a 5xx, so it still answers "no data".
+    # Errors carry a fallback because a counter has no failure series until the
+    # first failure: rehearsal 8 (2026-12-20) read a healthy service as "errors
+    # not measured". Requests that were counted with a status, none of them a
+    # failure, are a measured zero. `status!=""` keeps the fallback honest: a
+    # metric without that label cannot show one, so it still answers "no data".
     target = f'{service_label}="{service}"{namespace_filter}'
+    requests_metric = names.get("request_metric")
+    status_label = names.get("status_label")
+    needed = {
+        "latency": ("service_label", "latency_histogram"),
+        "traffic": ("service_label", "request_metric"),
+        "errors": ("service_label", "request_metric", "status_label", "error_regex"),
+    }
     queries = {
-        "latency": f'histogram_quantile(0.99, rate({latency_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
-        "traffic": f'sum(rate({traffic_metric}{{{service_label}="{service}"{namespace_filter}}}[5m]))',
+        "latency": f'histogram_quantile(0.99, rate({names.get("latency_histogram")}_bucket{{{target}}}[5m]))',
+        "traffic": f"sum(rate({requests_metric}{{{target}}}[5m]))",
         "errors": (
-            f'sum(rate({traffic_metric}{{{target},status=~"5.."}}[5m]))'
-            f' or 0 * sum(rate({traffic_metric}{{{target},status!=""}}[5m]))'
+            f'sum(rate({requests_metric}{{{target},{status_label}=~"{names.get("error_regex")}"}}[5m]))'
+            f' or 0 * sum(rate({requests_metric}{{{target},{status_label}!=""}}[5m]))'
         ),
     }
 
@@ -762,6 +707,12 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         return await loop.run_in_executor(None, client.custom_query, query)
 
     for signal_name, query in queries.items():
+        missing = [name for name in needed[signal_name] if not names.get(name)]
+        if missing:
+            results[signal_name] = {
+                "not_configured": f"NOT MEASURED: this cluster's settings do not say its {', '.join(missing)}."
+            }
+            continue
         try:
             result = await run(query)
             if first_sample is None and _sample_timestamp(result) is not None:
@@ -801,20 +752,28 @@ async def get_golden_signals(service: str, namespace: str = None, time: str = No
         return entry
 
     saturation: Dict[str, Any] = {}
-    for reading, candidates in _saturation_candidates(
-        service, namespace, cpu_metric, memory_metric
-    ).items():
+    for reading, candidates in _saturation_candidates(service, namespace).items():
         saturation[reading] = await first_answer(f"saturation {reading}", candidates)
     measured = any(
         "value" in saturation.get(reading, {}) for reading in ("cpu_cores", "memory_bytes")
     )
+    note = SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE
+    saved_query = names.get("saturation_query")
+    if not measured and saved_query:
+        # No standard container metrics here, so read the cluster's own.
+        entry = await first_answer(
+            "saturation ratio", [saved_query.replace("$service", service)]
+        )
+        saturation["ratio"] = entry
+        if "value" in entry:
+            measured, note = True, SATURATION_RATIO_NOTE
     results["saturation"] = {
         "measured": measured,
-        "note": SATURATION_MEASURED_NOTE if measured else SATURATION_UNMEASURED_NOTE,
+        "note": note,
         **saturation,
     }
 
-    scrape = await first_answer("scrape", _scrape_candidates(service, namespace))
+    scrape = await first_answer("scrape", _scrape_candidates(service, namespace, service_label or "service"))
     if _reading_text(scrape) == "0":
         scrape["note"] = SCRAPE_DOWN_NOTE
     results["scrape"] = scrape
@@ -886,8 +845,6 @@ async def get_alert_rule(alert_name: str) -> str:
     """
     try:
         prometheus_url, http_get = _prometheus_get()
-        if not prometheus_url:
-            return json.dumps({"alert_name": alert_name, "rules": [], "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
@@ -919,11 +876,8 @@ async def list_metric_names() -> str:
     catalog), so a caller can validate a generated PromQL query against what
     this cluster actually has rather than a fixed guess.
     """
-    client = get_prom_client()
-    if not client:
-        return json.dumps({"metric_names": [], "error": "Could not connect to Prometheus"})
-
     try:
+        client = get_prom_client()
         loop = asyncio.get_event_loop()
         names = await loop.run_in_executor(None, client.all_metrics)
         return json.dumps({"metric_names": sorted(names)})
@@ -942,8 +896,6 @@ async def validate_promql_syntax(query: str) -> str:
     """
     try:
         prometheus_url, http_get = _prometheus_get()
-        if not prometheus_url:
-            return json.dumps({"valid": False, "error": "PROMETHEUS_URL not set"})
 
         loop = asyncio.get_event_loop()
         resp = await loop.run_in_executor(
@@ -969,10 +921,6 @@ async def validate_promql_syntax(query: str) -> str:
 
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
-    
-    # Try initial connection non-blocking intended, but get_prom_client is sync for now
-    # We can try once at startup to warm up
-    get_prom_client()
     
     from mcp_auth import run_authenticated_sse
     run_authenticated_sse(mcp, host=host, port=port)

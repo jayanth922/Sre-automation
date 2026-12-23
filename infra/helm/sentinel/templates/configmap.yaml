@@ -6,8 +6,6 @@ metadata:
 data:
   # Model provider
   LLM_PROVIDER: {{ .Values.llm.provider | quote }}
-  LLM_BASE_URL: {{ .Values.llm.baseUrl | quote }}
-  LLM_MODEL: {{ .Values.llm.model | quote }}
   ANTHROPIC_MODEL: {{ .Values.llm.anthropicModel | quote }}
 
   # Datastores
@@ -40,10 +38,6 @@ data:
   TEMPORAL_HOST: {{ include "sentinel.temporalHost" . | quote }}
   TEMPORAL_NAMESPACE: {{ .Values.temporal.namespace | quote }}
 
-  # Observability fallback (per-cluster settings live in the console)
-  PROMETHEUS_URL: {{ .Values.observability.prometheusUrl | quote }}
-  LOKI_URL: {{ .Values.observability.lokiUrl | quote }}
-
   # Checks on the Prometheus, Loki and LLM URLs saved per cluster
   SENTINEL_TENANT_URL_DENY_PRIVATE: {{ .Values.tenantUrls.denyPrivate | quote }}
   SENTINEL_TENANT_URL_ALLOWED_HOSTS: {{ .Values.tenantUrls.allowedHosts | quote }}
@@ -54,18 +48,10 @@ data:
   COOKIE_SECURE: {{ .Values.auth.cookieSecure | quote }}
   CREDENTIAL_ENCRYPTION_KEY_VERSION: {{ .Values.credentialEncryption.keyVersion | quote }}
 
-  # Slack war-room (bot token in the Secret enables it)
-  SLACK_WAR_ROOM_CHANNEL: {{ .Values.slack.warRoomChannel | quote }}
-  # Agent tracing — Langfuse Cloud, wired by default (keys in the Secret)
+  # Agent tracing: each organization connects its own Langfuse project
   LANGFUSE_TRACING: {{ .Values.tracing.enabled | quote }}
-  LANGFUSE_HOST: {{ include "sentinel.langfuseHost" . | quote }}
 
   # Remediation + feature flags
-  SENTINEL_CLUSTER_ENVIRONMENT: {{ .Values.features.clusterEnvironment | quote }}
-  EXECUTOR_LIVE: {{ .Values.features.executorLive | quote }}
-  EXECUTOR_ALLOWED_NAMESPACES: {{ .Values.features.executorAllowedNamespaces | quote }}
-  EXECUTOR_K8S_API_SERVER: {{ .Values.features.executorK8sApiServer | quote }}
-  GITHUB_REPO: {{ .Values.features.githubRepo | quote }}
   EXECUTOR_MIN_REPLICAS: {{ .Values.features.executorMinReplicas | quote }}
   CHECKPOINTER_ENABLED: {{ .Values.features.checkpointerEnabled | quote }}
   CHECKPOINTER_BACKEND: {{ .Values.features.checkpointerBackend | quote }}

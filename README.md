@@ -87,7 +87,7 @@ infra/local/                    local Docker Compose runtime
 infra/helm/                     Helm chart
 infra/k8s/                      plain Kubernetes manifests
 infra/terraform/                Terraform wrapper for the Helm deployment
-examples/meridian/              reference deployment overlay and runbooks
+examples/                       a sample target cluster: overlay, runbooks, tools
 scripts/ci/                     deterministic CI checks
 scripts/dev/                    local lifecycle and smoke scripts
 scripts/deploy/                 deployment helpers
@@ -150,8 +150,9 @@ variables or the explicit `BENCH_BOOTSTRAP=1` path in
 - Terraform: [infra/terraform/README.md](infra/terraform/README.md)
 - Edge MCP services: [services/edge_mcp_servers/README.md](services/edge_mcp_servers/README.md)
 
-Base infrastructure contains no Meridian-specific defaults. The reference
-client is isolated under [examples/meridian](examples/meridian).
+The product names no particular cluster, service or metric: each cluster
+supplies its own in the dashboard. `scripts/ci/check_no_sample_names.sh` fails
+if a name from the sample under [examples](examples) gets into it.
 
 ## Documentation
 

@@ -6,7 +6,7 @@ one SENTINEL_CLUSTER_ENVIRONMENT was labelling a staging cluster and a
 production cluster identically.
 
 These are unit tests on purpose. The whole point of the change is that
-resolution stays a pure function of (column, env var, default), so it can be
+resolution stays a pure function of (column, default), so it can be
 pinned exactly without a database standing in the way.
 """
 
@@ -45,14 +45,13 @@ def _cluster(**overrides):
 # --------------------------------------------------------------- environment
 
 
-def test_the_cluster_column_beats_the_operator_default(monkeypatch):
-    monkeypatch.setenv("SENTINEL_CLUSTER_ENVIRONMENT", "production")
+def test_the_cluster_column_decides():
     assert cluster_environment(_cluster(environment="staging")) == "staging"
 
 
-def test_a_cluster_without_an_opinion_follows_the_operator(monkeypatch):
+def test_the_servers_own_environment_does_not_label_a_cluster(monkeypatch):
     monkeypatch.setenv("SENTINEL_CLUSTER_ENVIRONMENT", "development")
-    assert cluster_environment(_cluster()) == "development"
+    assert cluster_environment(_cluster()) == "production"
 
 
 def test_with_nothing_set_anywhere_a_cluster_is_production():

@@ -71,6 +71,7 @@ from .policy_gate import (
     unfit_remedy_reason,
 )
 from .write_preconditions import addresses_pod
+from .write_target import changed_write_target
 from .severity_engine import (
     EvidenceLink,
     IncidentSignals,
@@ -80,9 +81,6 @@ from .severity_engine import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Services whose failure is inherently customer- and revenue-facing.
-_REVENUE_SERVICES = {"checkout", "checkout-service", "payment", "payment-service"}
 
 _RISK_BY_LEVEL = {"low": 2.0, "medium": 5.0, "high": 8.0}
 
@@ -453,8 +451,8 @@ class ActReport:
 def extract_incident_signals(state: Any) -> IncidentSignals:
     """Map graph state to severity signals using measured evidence only.
 
-    Alert severity labels may inform qualitative business scope (e.g. known
-    revenue services) but must never invent error_rate / burn_rate / breadth.
+    Business scope comes from the services this cluster marked critical in its
+    settings. Labels must never invent error_rate / burn_rate / breadth.
     Missing telemetry remains ``None`` so the severity engine escalates to
     UNKNOWN instead of fabricating calm or critical numbers.
     """
@@ -467,20 +465,29 @@ def extract_incident_signals(state: Any) -> IncidentSignals:
     ).lower()
 
     service = str(labels.get("service") or labels.get("app") or "").lower()
-    revenue = service in _REVENUE_SERVICES if service else None
-    if revenue is not None:
+    revenue: Optional[bool] = None
+    if service:
+        # A cluster that never said which services are critical has each one
+        # treated as critical: understating an outage is the dangerous error.
+        marked = _get(_get(state, "metadata", {}), "critical_services")
+        revenue = service in marked if marked is not None else True
+        scope_source = (
+            f"cluster_settings:{service}"
+            if marked is not None
+            else f"cluster_settings:no critical services marked, so {service} is treated as one"
+        )
         links.append(
             evidence(
                 "revenue_impacting",
                 revenue,
-                source=f"service_catalog:{service or 'unknown'}",
+                source=scope_source,
             )
         )
         links.append(
             evidence(
                 "user_facing",
                 revenue,
-                source=f"service_catalog:{service or 'unknown'}",
+                source=scope_source,
             )
         )
 
@@ -979,7 +986,7 @@ async def execute_autonomous_live(
 ) -> List[Dict[str, Any]]:
     """Really apply the plan's autonomous actions via the MCP servers.
 
-    Called when ``EXECUTOR_LIVE`` is enabled and the whole plan was autonomous,
+    Called when the cluster carries out fixes (``live_fixes_enabled``) and the whole plan was autonomous,
     or after the graph's exact action hash was approved by an administrator.
     Hard-blocked actions are never applied, including after human approval.
     """
@@ -1101,7 +1108,7 @@ def build_live_action_requests(
         #
         # Deduplicating after canonicalization is the point, because that is
         # what creates most of these: two actions the planner wrote against
-        # different display text ("inventory-service", "the inventory
+        # different display text ("orders-api", "the orders-api
         # deployment") are both resolved to the one deployment they mean
         # just above, and only then are they visibly the same mutation. Doing
         # it here rather than at the gateway also keeps it deterministic --
@@ -1143,6 +1150,8 @@ def build_live_action_requests(
                 },
                 "action_payload": action_payload,
                 "idempotency_key": idempotency_key,
+                # The server or repository the plan was made for.
+                "write_target": arep.get("write_target"),
                 "gate_context": {
                     "decision": str(arep.get("decision", "")),
                     "severity": report.policy_severity or report.severity,
@@ -1210,6 +1219,11 @@ async def execute_live_action_request(
     gate_context = MutationGateContext(**dict(request.get("gate_context") or {}))
     index = int(request.get("action_index", 0))
     try:
+        changed = changed_write_target(
+            request.get("write_target"), action_data.get("action_type", ""), context
+        )
+        if changed:
+            raise MutationRejected("target_changed", changed)
         res = await authorize_and_execute(
             action,
             gate_context,
@@ -1469,7 +1483,7 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
 
     # An autonomous plan ran because the gate allowed it, not because anyone
     # said yes; calling it "approved" told the thread a human had signed off
-    # on a plan nobody saw (2026-09-29, PaymentFailureSpike).
+    # on a plan nobody saw (2026-09-29).
     how = (
         "autonomous plan"
         if str(report_payload.get("aggregate_decision") or "").lower() == "autonomous"
@@ -1515,15 +1529,19 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _error_rate_promql(state: Any) -> str:
-    """The fallback probe's query: the service's error rate over 5 minutes."""
-    from .nl_query import QueryIntent, build_promql
+_NO_METRIC_NAMES = "this cluster's metric names are not all set in its settings"
+
+
+def _error_rate_promql(state: Any, profile: Optional[Dict[str, str]]) -> str:
+    """The fallback probe's query: the service's error rate over 5 minutes, or
+    nothing for a cluster that has not said what its metrics are called."""
+    from .metrics_profile import q_error_ratio
     from .skill_store import signature_from_alert
 
+    if not profile:
+        return ""
     service = signature_from_alert(_get(state, "alert_context")).service
-    return build_promql(
-        QueryIntent("error_rate", None if service == "unknown" else service, "5m")
-    )
+    return q_error_ratio(profile, None if service == "unknown" else service, "5m")
 
 
 def needs_reading_before_write(
@@ -1547,7 +1565,11 @@ def needs_reading_before_write(
 
 
 async def reading_before_write(
-    state: Any, tool_caller: Any, *, write_started: Optional[bool]
+    state: Any,
+    tool_caller: Any,
+    *,
+    write_started: Optional[bool],
+    profile: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """The error rate the fallback probe compares against, or why none was taken.
 
@@ -1562,7 +1584,7 @@ async def reading_before_write(
 
     from .verification import parse_prom_value
 
-    promql = _error_rate_promql(state)
+    promql = _error_rate_promql(state, profile)
     reading: Dict[str, Any] = {"value": None, "taken_at": None, "promql": promql}
     if write_started is not False:
         reading["not_taken"] = (
@@ -1570,6 +1592,9 @@ async def reading_before_write(
             if write_started
             else "Temporal could not say whether the write had already started"
         )
+        return reading
+    if not promql:
+        reading["not_taken"] = _NO_METRIC_NAMES
         return reading
     try:
         response = await tool_caller("get_metric", {"query": promql})
@@ -1588,6 +1613,7 @@ async def verify_live(
     tool_caller: Any,
     wait_seconds: int = 0,
     reading_before: Optional[Dict[str, Any]] = None,
+    profile: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Confirm a remediation worked by waiting for the incident's alert to clear.
 
@@ -1600,7 +1626,12 @@ async def verify_live(
     testable without a live cluster.
     """
     from .skill_store import signature_from_alert
-    from .verification import alert_state_promql, verify_alert_cleared, verify_remediation
+    from .verification import (
+        VerificationOutcome,
+        alert_state_promql,
+        verify_alert_cleared,
+        verify_remediation,
+    )
 
     alert = _get(state, "alert_context")
     service = signature_from_alert(alert).service
@@ -1643,7 +1674,7 @@ async def verify_live(
             "alert_name": alert_name,
         }
 
-    promql = _error_rate_promql(state)
+    promql = _error_rate_promql(state, profile)
     threshold = float(os.getenv("VERIFY_ERROR_THRESHOLD", "0.05"))
 
     # The verdict reads only the current value against the threshold; the
@@ -1656,6 +1687,17 @@ async def verify_live(
         "promql": promql,
         "not_taken": "no reading was taken before the write",
     }
+    if not promql:
+        return {
+            **asdict(
+                VerificationOutcome(
+                    "UNKNOWN", None, None, threshold, 0.0, f"not measured: {_NO_METRIC_NAMES}"
+                )
+            ),
+            "promql": promql,
+            "signal": "error_rate",
+            "original_reading": before,
+        }
     value = before.get("value")
     outcome = await verify_remediation(
         promql,

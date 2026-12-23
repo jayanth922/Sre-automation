@@ -48,7 +48,9 @@ def _build_real_app_with_registry(registry):
     from sre_agent.integrations import slack_bot as real_sb
 
     importlib.reload(real_sb)
-    return real_sb.build_slack_app(registry)
+    return real_sb.build_slack_app(
+        registry, organization=types.SimpleNamespace(id=None, slack_bot_token="xoxb-1")
+    )
 
 
 def test_format_reply_modes():
@@ -56,14 +58,29 @@ def test_format_reply_modes():
     steer = sb.format_reply({"mode": "steer"})
     assert "fold that into" not in steer          # it never did fold it in
     assert "incident's Slack thread" in steer
-    q = sb.format_reply({"mode": "query", "valid": True, "executed": True, "promql": "sum(x)", "data": [1]})
-    assert "sum(x)" in q and "[1]" in q
+
+
+READING = {
+    "mode": "query", "valid": True, "executed": True, "promql": "sum(x)", "cluster": "north",
+    "unit": "%", "window": "1h", "data": [{"metric": {}, "value": [0, "3.14159"]}],
+}
+
+
+def test_a_reading_is_written_as_a_sentence_with_its_source():
+    text = sb.format_reply(READING)
+    assert text.splitlines() == ["All services: 3.142%", "Read from north over the last 1h: `sum(x)`"]
+
+
+def test_each_service_gets_its_own_line_and_no_data_says_so():
+    rows = [{"metric": {"app": "cart"}, "value": [0, "12"]}, {"metric": {"app": "search"}, "value": [0, "3"]}]
+    text = sb.format_reply({**READING, "unit": "ms", "data": rows})
+    assert text.splitlines()[:2] == ["cart: 12 ms", "search: 3 ms"]
+    assert "No reading" in sb.format_reply({**READING, "data": []})
 
 
 def test_format_reply_invalid_query():
-    r = sb.format_reply({"mode": "query", "valid": False, "error": "bad metric"})
-    assert "couldn't turn that into a safe query" in r
-    assert "bad metric" in r
+    r = sb.format_reply({"mode": "query", "valid": False, "error": "Say which cluster you mean."})
+    assert r == "I couldn't answer that. Say which cluster you mean."
 
 
 def test_format_reply_chat_mode_uses_llm_reply_verbatim():
@@ -123,7 +140,7 @@ def test_process_mention_query_path():
         pass
 
     async def fake_handler(text, incident_id):
-        return {"mode": "query", "valid": True, "executed": True, "promql": "rate(errors[5m])", "data": 0.03}
+        return {"mode": "query", "valid": True, "executed": True, "promql": "rate(errors[5m])", "data": []}
 
     reply = asyncio.run(sb.process_mention("<@U1> checkout error rate", None, respond, handler=fake_handler))
     assert "rate(errors[5m])" in reply
@@ -303,7 +320,7 @@ def test_a_mention_outside_a_war_room_still_answers_cold():
 
     seen = {}
 
-    async def fake_dispatcher(text, incident_id, session_key=None):
+    async def fake_dispatcher(text, incident_id, session_key=None, organization=None):
         seen["incident_id"] = incident_id
         seen["session_key"] = session_key
         return {"mode": "chat", "reply": "No incident open on that cluster."}

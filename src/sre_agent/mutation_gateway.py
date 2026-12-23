@@ -170,7 +170,7 @@ def _runtime_remediation_calibration(
 def _verify_scope(action: Any, context: ExecutionContext) -> None:
     """Require the proposed target to remain inside its tenant and namespace."""
     from .namespace_scope import NamespaceScopeError, assert_action_namespace
-    from .write_target import write_target_mismatch
+    from .write_target import missing_write_credentials
 
     if not context.organization_id or not context.cluster_id:
         raise MutationRejected(
@@ -228,9 +228,9 @@ def _verify_scope(action: Any, context: ExecutionContext) -> None:
         raise MutationRejected(
             "unsupported_action", f"No live tool maps to '{action_type}'"
         )
-    mismatch = write_target_mismatch(action_type, context)
-    if mismatch:
-        raise MutationRejected("target_mismatch", mismatch)
+    missing = missing_write_credentials(action_type, context)
+    if missing:
+        raise MutationRejected("target_not_saved", missing)
 
 
 def _as_uuid(value: str, label: str) -> uuid.UUID:

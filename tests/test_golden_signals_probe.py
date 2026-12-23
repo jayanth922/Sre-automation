@@ -35,7 +35,7 @@ from sre_agent.runbook_probe import (
 
 SERVICE = "checkout-service"
 SUMMARY = (
-    "latency_p99_seconds=0.2412; traffic_rps=4.1; errors_5xx_rps=1.9; "
+    "latency_p99_seconds=0.2412; traffic_rps=4.1; errors_rps=1.9; "
     "saturation MEASURED: cpu_cores=0.026 of limit 0.5, "
     "memory_bytes=7.09e+07 of limit 2.684e+08"
 )

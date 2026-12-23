@@ -4,7 +4,7 @@ This service exposes log-search capability over MCP using the customer-target Lo
 
 ## Responsibilities
 
-- Connect to Loki through the `LOKI_URL` environment variable.
+- Query the Loki saved for the cluster.
 - Expose log-search and log-context tools to the platform.
 - Return structured results that the agent can turn into incident evidence.
 
@@ -16,7 +16,7 @@ That lets the logs specialist focus on evidence extraction while the runtime sta
 
 ## Configuration
 
-- `LOKI_URL` defaults to `http://host.docker.internal:3100`.
+- The Loki address and optional token are saved for the cluster in the dashboard and sent with each call.
 - `HOST` defaults to `0.0.0.0`.
 - The compose file publishes the service on host port `4002`.
 

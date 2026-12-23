@@ -4,7 +4,7 @@ This service exposes metric queries over MCP using the customer-target Prometheu
 
 ## Responsibilities
 
-- Connect to Prometheus through the `PROMETHEUS_URL` environment variable.
+- Query the Prometheus saved for the cluster.
 - Expose metric and time-series query tools to the platform.
 - Return structured numeric evidence for the metrics-specialist agent.
 
@@ -16,7 +16,7 @@ This is the numeric evidence source for the investigation loop. It is where late
 
 ## Configuration
 
-- `PROMETHEUS_URL` defaults to `http://host.docker.internal:9090`.
+- The Prometheus address and optional token are saved for the cluster in the dashboard and sent with each call.
 - `HOST` defaults to `0.0.0.0`.
 - The compose file publishes the service on host port `4001`.
 

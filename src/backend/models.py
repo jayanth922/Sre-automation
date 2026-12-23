@@ -182,6 +182,9 @@ class Cluster(Base):
     loki_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     k8s_api_server: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     k8s_token: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True)
+    # PEM. Public, so not encrypted. Null = the server's certificate is signed
+    # by a public CA.
+    k8s_ca_cert: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     github_token: Mapped[Optional[str]] = mapped_column(EncryptedString(), nullable=True)
     github_repo: Mapped[Optional[str]] = mapped_column(String, nullable=True)  # e.g. org/repo
     # GitHub App installation (Phase 4): when set, the platform mints a
@@ -211,19 +214,20 @@ class Cluster(Base):
         Boolean, nullable=False, server_default=text("false")
     )
 
-    # Operational policy for this cluster. Both are nullable because null
-    # means "no per-cluster opinion, use the deployment default" -- the
-    # operator env vars stay as a fleet-wide fallback rather than being
-    # replaced by a value every cluster would otherwise have to restate.
+    # Operational policy for this cluster. Both are nullable: null means the
+    # cautious default (production, and the built-in approval window).
     #
     # environment labels traces, run manifests and the context fingerprint.
-    # It is per-cluster because one process-wide SENTINEL_CLUSTER_ENVIRONMENT
-    # cannot describe a platform where each Cluster row is a different
-    # tenant's namespace -- staging and production clusters served by the
-    # same API were both being labelled identically.
+    # It is per-cluster because one server looks after staging and production
+    # clusters side by side.
     environment: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # How long a proposed remediation stays approvable before it goes stale.
     approval_ttl_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Whether allowed fixes are really carried out. Off = the agent
+    # investigates and proposes, and nothing in the cluster changes.
+    live_fixes_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     # Relationships
     organization: Mapped["Organization"] = relationship(back_populates="clusters")
@@ -234,6 +238,11 @@ class Cluster(Base):
 
     def __repr__(self):
         return f"<Cluster(name='{self.name}', status='{self.status}')>"
+
+    @property
+    def llm_key_saved(self) -> bool:
+        """Whether this cluster has a model key. The server never lends one."""
+        return bool((self.llm_api_key or "").strip())
 
 
 class Job(Base):
@@ -472,7 +481,7 @@ class AuditEvent(Base):
     actor_id: Mapped[str] = mapped_column(String) # "sre-agent" or user_uuid
     
     action_type: Mapped[str] = mapped_column(String) # RESTART, SCALE, etc.
-    resource_target: Mapped[str] = mapped_column(String) # e.g., "deployment/payment-service"
+    resource_target: Mapped[str] = mapped_column(String) # e.g., "deployment/orders-api"
     outcome: Mapped[str] = mapped_column(String) # SUCCESS, FAILED
     details: Mapped[Optional[str]] = mapped_column(Text) # JSON details or error message
     

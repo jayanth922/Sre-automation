@@ -65,9 +65,22 @@ def _client(answer):
     return client
 
 
-def _golden(answer, **kwargs):
+# What the cluster's settings say its metrics are called.
+SAVED_NAMES = {
+    "service_label": "service",
+    "request_metric": "http_requests_total",
+    "status_label": "status",
+    "error_regex": "5..",
+    "latency_histogram": "http_request_duration_seconds",
+}
+
+
+def _golden(answer, names=SAVED_NAMES, **kwargs):
     client = _client(answer)
-    with patch.object(prom, "get_prom_client", return_value=client):
+    with (
+        patch.object(prom, "get_prom_client", return_value=client),
+        patch.object(prom, "get_metrics_config", return_value=names),
+    ):
         payload = json.loads(
             asyncio.run(
                 prom.get_golden_signals(
@@ -161,6 +174,28 @@ def test_a_cluster_with_no_usage_series_says_saturation_is_unknown():
     assert payload["latency"]["no_data"] is True
 
 
+def test_golden_signals_are_read_with_the_names_the_cluster_saved():
+    names = {
+        "service_label": "app", "request_metric": "web_hits_total", "status_label": "code",
+        "error_regex": "[45]..", "latency_histogram": "web_seconds",
+    }
+    payload, queries = _golden(lambda q: _sample(1), names=names)
+    assert 'web_seconds_bucket{app="checkout-service"}' in payload["latency"]["query"]
+    assert payload["traffic"]["query"] == 'sum(rate(web_hits_total{app="checkout-service"}[5m]))'
+    assert 'code=~"[45].."' in payload["errors"]["query"]
+    assert not any("http_request" in q for q in queries)
+
+
+def test_a_signal_whose_names_were_not_saved_is_not_asked_and_says_so():
+    payload, queries = _golden(lambda q: [], names={"service_label": "app", "request_metric": "web_hits_total"})
+    assert "latency_histogram" in payload["latency"]["not_configured"]
+    assert "status_label" in payload["errors"]["not_configured"]
+    assert payload["traffic"]["no_data"] is True
+    assert not any("None" in q for q in queries)
+    bare, _ = _golden(lambda q: [], names={})
+    assert all("NOT MEASURED" in bare[k]["not_configured"] for k in ("latency", "traffic", "errors"))
+
+
 def test_every_saturation_query_stays_inside_the_tenant_namespace():
     _, queries = _golden(lambda q: [], namespace="meridian")
     saturation_queries = [q for q in queries if "cpu" in q or "memory" in q]
@@ -225,11 +260,11 @@ def _rule_lookup(payload):
     response = MagicMock()
     response.json.return_value = payload
     response.raise_for_status.return_value = None
-    return patch("requests.get", return_value=response)
+    get = MagicMock(return_value=response)
+    return patch.object(prom, "_prometheus_get", lambda: ("http://prometheus:9090", get))
 
 
-def test_get_alert_rule_returns_only_the_named_alerting_rule(monkeypatch):
-    monkeypatch.setenv("PROMETHEUS_URL", "http://prometheus:9090")
+def test_get_alert_rule_returns_only_the_named_alerting_rule():
     with _rule_lookup(RULES):
         payload = json.loads(asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate")))
 
@@ -250,8 +285,7 @@ def test_rule_duration_reads_as_it_was_written(seconds, written):
 
 def _tool_answer():
     with _rule_lookup(RULES):
-        with patch.dict("os.environ", {"PROMETHEUS_URL": "http://prometheus:9090"}):
-            return asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate"))
+        return asyncio.run(prom.get_alert_rule("CheckoutHighErrorRate"))
 
 
 def test_the_rule_renders_as_the_condition_that_fired_the_alert():
@@ -369,7 +403,7 @@ def test_the_summary_is_the_first_key_and_names_every_reading():
     summary = payload["summary"]
     assert "latency_p99_seconds=0.0985" in summary
     assert "traffic_rps=2.2" in summary
-    assert "errors_5xx_rps=1.363" in summary
+    assert "errors_rps=1.363" in summary
     assert "saturation MEASURED: cpu_cores=0.031 of limit 0.5" in summary
     assert "memory_bytes=6.1e+07 of limit 2.684e+08" in summary
     # Rehearsal 5's cut-short digest kept ~600 characters of this answer.
@@ -382,7 +416,7 @@ def test_the_summary_says_unmeasured_and_never_prints_a_number_for_no_data():
 
     assert "saturation NOT MEASURED" in summary
     assert "latency_p99_seconds=no data" in summary
-    assert "errors_5xx_rps=no data" in summary
+    assert "errors_rps=no data" in summary
 
 
 def test_a_healthy_service_reads_zero_errors_not_unmeasured():
@@ -397,7 +431,7 @@ def test_a_healthy_service_reads_zero_errors_not_unmeasured():
 
     payload, queries = _golden(answer, namespace="meridian")
 
-    assert "errors_5xx_rps=0;" in payload["summary"]
+    assert "errors_rps=0;" in payload["summary"]
     assert "no_data" not in payload["errors"]
     errors = next(q for q in queries if "5.." in q)
     fallback = errors.split(" or ", 1)[1]
@@ -457,7 +491,7 @@ def test_an_unknown_scrape_state_is_not_called_down():
 
 
 def test_an_empty_result_points_at_the_scrape_check():
-    assert 'up{job="<service>"} reads 0' in prom.NO_DATA_NOTE
+    assert 'its `up` series reads 0' in prom.NO_DATA_NOTE
 
 
 def test_more_than_one_series_is_said_in_the_summary():
@@ -490,3 +524,13 @@ def test_range_samples_carry_utc_times_not_epoch_seconds():
         ["2026-12-20T04:12:40Z", "1.06"],
         ["2026-12-20T04:13:10Z", "NaN"],
     ]
+
+
+def test_the_clusters_own_saturation_query_is_read_when_no_usual_metric_exists():
+    names = {**SAVED_NAMES, "saturation_query": 'max(busy{unit="$service"})'}
+    payload, queries = _golden(
+        lambda q: _sample(0.2) if q.startswith("max(busy") else [], names=names
+    )
+    assert 'max(busy{unit="checkout-service"})' in queries
+    assert payload["saturation"]["measured"] is True
+    assert "saturation_ratio=0.2" in payload["summary"]

@@ -7,6 +7,7 @@ import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
+import { LiveFixesControl } from "@/components/console/LiveFixes"
 import { RemoveClusterControl } from "@/components/console/RemoveCluster"
 import { ErrorNote, SectionTitle } from "@/components/console/ui"
 import { apiErrorDetail } from "@/lib/console"
@@ -19,10 +20,11 @@ interface ConnCheck {
 }
 
 // Mirrors backend examples (src/sre_agent/metrics_profile.EXAMPLES and
-// SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The first 7
-// fields are required: Prometheus-backed queries refuse to run for this
-// cluster until every one is set explicitly. The rest are optional and
-// feed the severity engine. Leaving the saturation query or the availability
+// SEVERITY_EXAMPLES) — shown only as placeholder illustrations. The fields
+// not marked optional are required: Prometheus-backed queries refuse to run for this
+// cluster until every one is set explicitly. The usage
+// fields answer questions on Ask the metrics; the other optional ones feed the
+// severity engine. Leaving the saturation query or the availability
 // target unset is safe, it just means every remediation plan needs a human.
 // The two latency fields are set together or not at all.
 const METRIC_FIELDS: {
@@ -31,6 +33,7 @@ const METRIC_FIELDS: {
   def: string
   kind: "select" | "input"
   optional?: boolean
+  usage?: boolean
   help?: string
 }[] = [
   { key: "service_label", label: "Service label", def: "service", kind: "select" },
@@ -38,8 +41,8 @@ const METRIC_FIELDS: {
   { key: "status_label", label: "Status label", def: "status", kind: "select" },
   { key: "error_regex", label: "Error status selector", def: "5..", kind: "input" },
   { key: "latency_histogram", label: "Latency histogram metric", def: "http_request_duration_seconds", kind: "select" },
-  { key: "cpu_query", label: "CPU saturation query", def: "avg(rate(container_cpu_usage_seconds_total[5m])) * 100", kind: "input" },
-  { key: "mem_query", label: "Memory query", def: "sum(container_memory_usage_bytes) / (1024*1024*1024)", kind: "input" },
+  { key: "cpu_query", label: "CPU query (optional)", def: "avg(rate(container_cpu_usage_seconds_total[5m])) * 100", kind: "input", optional: true, usage: true, help: "Answers CPU questions on Ask the metrics. Leave it empty if your Prometheus has no CPU metrics." },
+  { key: "mem_query", label: "Memory query (optional)", def: "sum(container_memory_usage_bytes) / (1024*1024*1024)", kind: "input", optional: true, usage: true, help: "The same, for memory questions." },
   {
     key: "saturation_query",
     label: "Saturation ratio query",
@@ -82,7 +85,23 @@ const METRIC_FIELDS: {
   },
 ]
 
+const CRITICAL = "critical_services"
+
+/** The comma list the admin edits, from the JSON list the profile stores. */
+function criticalText(saved: string | undefined): string | null {
+  if (saved === undefined) return null
+  try {
+    const names: unknown = JSON.parse(saved)
+    return Array.isArray(names) ? names.join(", ") : null
+  } catch {
+    return null
+  }
+}
+
+const splitNames = (text: string) => [...new Set(text.split(",").map((n) => n.trim()).filter(Boolean))]
+
 interface MetricFieldDiscovery {
+  by_label?: Record<string, string[]>
   candidates?: string[]
   suggestion?: string | null
   note?: string | null
@@ -121,6 +140,7 @@ export default function SettingsPage() {
     github_token: "",
     k8s_api_server: "",
     k8s_token: "",
+    k8s_ca_cert: "",
     notion_database_id: "",
     notion_api_key: "",
     namespace: "",
@@ -136,6 +156,8 @@ export default function SettingsPage() {
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [discovery, setDiscovery] = useState<Record<string, MetricFieldDiscovery> | null>(null)
+  // null: never said, so the agent treats every service as critical.
+  const [critical, setCritical] = useState<string | null>(null)
   const [discovering, setDiscovering] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [slackTeamId, setSlackTeamId] = useState<string | null>(null)
@@ -195,6 +217,7 @@ export default function SettingsPage() {
       github_token: "",
       k8s_api_server: cluster.k8s_api_server ?? "",
       k8s_token: "",
+      k8s_ca_cert: cluster.k8s_ca_cert ?? "",
       notion_database_id: cluster.notion_database_id ?? "",
       notion_api_key: "",
       namespace: cluster.namespace ?? "",
@@ -205,7 +228,9 @@ export default function SettingsPage() {
       llm_router_enabled: cluster.llm_router_enabled ?? false,
     })
     try {
-      setMetrics(cluster.metrics_config ? (JSON.parse(cluster.metrics_config) as Record<string, string>) : {})
+      const saved = cluster.metrics_config ? (JSON.parse(cluster.metrics_config) as Record<string, string>) : {}
+      setMetrics(saved)
+      setCritical(criticalText(saved[CRITICAL]))
     } catch {
       setMetrics({})
     }
@@ -217,7 +242,7 @@ export default function SettingsPage() {
     try {
       const { data } = await api.post<{ models: { id: string; display_name: string }[] }>(
         `/clusters/${id}/llm-models`,
-        { api_key: endpoints.llm_api_key || undefined }
+        endpoints.llm_api_key ? { api_key: endpoints.llm_api_key, base_url: endpoints.llm_base_url } : {}
       )
       setModels(data.models)
       if (data.models.length === 0) {
@@ -255,6 +280,7 @@ export default function SettingsPage() {
         const v = (metrics[f.key] ?? "").trim()
         if (v) cleanMetrics[f.key] = v
       }
+      if (critical !== null) cleanMetrics[CRITICAL] = JSON.stringify(splitNames(critical))
       await api.patch(`/clusters/${id}`, {
         name: endpoints.name || undefined,
         // Sent blank so they can be cleared, once the saved values have loaded.
@@ -264,6 +290,7 @@ export default function SettingsPage() {
         github_token: endpoints.github_token || undefined,
         k8s_api_server: endpoints.k8s_api_server || undefined,
         k8s_token: endpoints.k8s_token || undefined,
+        k8s_ca_cert: cluster ? endpoints.k8s_ca_cert : undefined,
         // Sent blank so it can be cleared, but only once the saved value has
         // loaded: before that, blank means "not read yet".
         notion_database_id: cluster ? endpoints.notion_database_id.trim() : undefined,
@@ -287,7 +314,7 @@ export default function SettingsPage() {
         llm_base_url: endpoints.llm_base_url,
         llm_api_key: endpoints.llm_api_key || undefined,
         llm_router_enabled: endpoints.llm_router_enabled,
-        // Blank means "inherit the deployment default", so these go as null
+        // Blank means "use the built-in default", so these go as null
         // rather than being dropped -- omitting them could never clear one.
         environment: endpoints.environment || null,
         approval_ttl_minutes: endpoints.approval_ttl_minutes.trim()
@@ -307,7 +334,10 @@ export default function SettingsPage() {
   const failing = conns?.filter((c) => c.ok === false) ?? []
   const working = conns?.filter((c) => c.ok === true).length ?? 0
   const required = METRIC_FIELDS.filter((f) => !f.optional)
-  const optional = METRIC_FIELDS.filter((f) => f.optional)
+  const optional = METRIC_FIELDS.filter((f) => f.optional && !f.usage)
+  const usage = METRIC_FIELDS.filter((f) => f.usage)
+  const marked = new Set(splitNames(critical ?? ""))
+  const suggestedServices = (discovery?.[CRITICAL]?.by_label?.[metrics.service_label ?? ""] ?? []).filter((n) => !marked.has(n))
 
   const metricField = (f: (typeof METRIC_FIELDS)[number]) => {
     const d = discovery?.[f.key]
@@ -363,7 +393,7 @@ export default function SettingsPage() {
               </Field>
               <Field id="set-env" label="Environment" help="Labels this cluster's traces and run records.">
                 <select id="set-env" className="sx-input" value={endpoints.environment} onChange={(e) => setEndpoints({ ...endpoints, environment: e.target.value })}>
-                  <option value="">Use the deployment default</option>
+                  <option value="">Not set, treated as production</option>
                   <option value="production">Production</option>
                   <option value="staging">Staging</option>
                   <option value="development">Development</option>
@@ -371,7 +401,7 @@ export default function SettingsPage() {
                 </select>
               </Field>
               <Field id="set-ttl" label="Minutes to approve a fix" help="After this long without an answer in Slack, a proposed fix expires.">
-                <input id="set-ttl" className="sx-input" placeholder="30, the deployment default" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />
+                <input id="set-ttl" className="sx-input" placeholder="30 if left blank" value={endpoints.approval_ttl_minutes} onChange={(e) => setEndpoints({ ...endpoints, approval_ttl_minutes: e.target.value })} inputMode="numeric" />
               </Field>
 
               <SectionTitle title="Where the agent looks" />
@@ -384,13 +414,16 @@ export default function SettingsPage() {
               <Field id="set-k8s-server" label="Kubernetes API server">
                 <input id="set-k8s-server" className="sx-input" placeholder="https://host:6443" value={endpoints.k8s_api_server} onChange={(e) => setEndpoints({ ...endpoints, k8s_api_server: e.target.value })} />
               </Field>
-              <Field id="set-k8s-token" label="Kubernetes token" help="Only used to read the cluster. Fixes run with this deployment's own credentials, and are refused if those point at a different API server. A saved token is never shown.">
+              <Field id="set-k8s-token" label="Kubernetes token" help="The agent reads this cluster and runs approved fixes with this token, so it can do only what the token allows. A saved token is never shown.">
                 <input id="set-k8s-token" className="sx-input" placeholder={cluster?.k8s_api_server ? KEEP : "Service account token"} value={endpoints.k8s_token} onChange={(e) => setEndpoints({ ...endpoints, k8s_token: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
+              <Field id="set-k8s-ca" label="Kubernetes CA certificate" help="Needed when the API server's certificate is self-signed, as on most private clusters. Paste the PEM text, or the certificate-authority-data value from a kubeconfig. Without it, a self-signed server is refused.">
+                <textarea id="set-k8s-ca" className="sx-input sx-mono" rows={4} placeholder="-----BEGIN CERTIFICATE-----" value={endpoints.k8s_ca_cert} onChange={(e) => setEndpoints({ ...endpoints, k8s_ca_cert: e.target.value })} autoComplete="off" spellCheck={false} />
               </Field>
               <Field id="set-repo" label="GitHub repository">
                 <input id="set-repo" className="sx-input" placeholder="org/repo" value={endpoints.github_repo} onChange={(e) => setEndpoints({ ...endpoints, github_repo: e.target.value })} />
               </Field>
-              <Field id="set-gh-token" label="GitHub token" help="Only used to read the repository. Pull requests are opened with this deployment's own token, and refused if that writes to a different repository. A saved token is never shown.">
+              <Field id="set-gh-token" label="GitHub token" help="The agent reads the repository and opens pull requests with this token, so it needs write access to code and pull requests. A saved token is never shown.">
                 <input id="set-gh-token" className="sx-input" placeholder={cluster?.github_repo ? KEEP : "ghp_…"} value={endpoints.github_token} onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
             </div>
@@ -430,10 +463,14 @@ export default function SettingsPage() {
             <div className="sx-form" style={{ maxWidth: 620 }}>
               <div>
                 <SectionTitle title="Model" />
-                <p className="sx-lede">The agent runs on Claude, using your own Anthropic key. Without a key it cannot investigate anything.</p>
+                <p className="sx-lede">{cluster?.llm_key_saved
+                    ? "The agent runs on Claude, using the Anthropic key saved here."
+                    : cluster
+                      ? "The agent runs on Claude. There is no Anthropic key yet, so it cannot investigate anything until you save one."
+                      : "The agent runs on Claude."}</p>
               </div>
               <Field id="set-llm-key" label="Anthropic API key" help="A saved key is never shown.">
-                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_provider ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
+                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_key_saved ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
               <Field id="set-llm-url" label="API address (optional)" help="Only for a proxy or self-hosted gateway. If you change it, enter the key again: a saved key is never sent to a new address.">
                 <input id="set-llm-url" className="sx-input" placeholder="api.anthropic.com" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
@@ -454,6 +491,9 @@ export default function SettingsPage() {
                     {models.length > 0 ? (
                       <select id="set-llm-model" className="sx-input" value={endpoints.llm_model} onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })}>
                         <option value="">Not set</option>
+                        {endpoints.llm_model && !models.some((m) => m.id === endpoints.llm_model) && (
+                          <option value={endpoints.llm_model}>{endpoints.llm_model}</option>
+                        )}
                         {models.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
                       </select>
                     ) : (
@@ -475,7 +515,7 @@ export default function SettingsPage() {
                   }
                 />
                 <p className="sx-lede">
-                  All {required.length} are required: until they are set, the agent and the Services page cannot read this
+                  The first {required.length} are required: until they are set, the agent and the Services page cannot read this
                   cluster&apos;s metrics. The grey text is only an example. Suggestions are not applied until you pick them
                   and save.
                 </p>
@@ -483,6 +523,7 @@ export default function SettingsPage() {
                 {discoveryError && <ErrorNote>{discoveryError}</ErrorNote>}
               </div>
               {required.map(metricField)}
+              {usage.map(metricField)}
 
               <div>
                 <SectionTitle title="How severity is judged" meta="optional" />
@@ -491,12 +532,51 @@ export default function SettingsPage() {
                   target, every fix waits for a person.
                 </p>
               </div>
+              <Field
+                id="set-critical"
+                label="Critical services"
+                help="Services your customers or revenue depend on. A failure in one of these is rated more severe."
+              >
+                <select
+                  id="set-critical"
+                  className="sx-input"
+                  value={critical === null ? "all" : "some"}
+                  onChange={(e) => setCritical(e.target.value === "all" ? null : "")}
+                >
+                  <option value="all">Treat every service as critical</option>
+                  <option value="some">Only the ones I name</option>
+                </select>
+                {critical !== null && (
+                  <>
+                    <input
+                      className="sx-input"
+                      style={{ marginTop: 8 }}
+                      aria-label="Names of the critical services, separated by commas"
+                      placeholder="Service names, separated by commas"
+                      value={critical}
+                      onChange={(e) => setCritical(e.target.value)}
+                    />
+                    {suggestedServices.length > 0 && (
+                      <div className="sx-row" style={{ marginTop: 6, flexWrap: "wrap" }}>
+                        <span className="sx-help" style={{ margin: 0 }}>Found on your Prometheus:</span>
+                        {suggestedServices.map((name) => (
+                          <button key={name} type="button" className="sx-btn small" onClick={() => setCritical([...splitNames(critical), name].join(", "))}>
+                            Add {name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {splitNames(critical).length === 0 && <p className="sx-help">Saved empty, no service counts as critical.</p>}
+                  </>
+                )}
+              </Field>
               {optional.map(metricField)}
             </div>
           )}
 
         {tab === "safety" && (
           <>
+            <LiveFixesControl clusterId={id} saved={cluster?.live_fixes_enabled} />
             <BreakGlassControl clusterId={id} />
             <RemoveClusterControl clusterId={id} clusterName={cluster?.name ?? ""} />
           </>

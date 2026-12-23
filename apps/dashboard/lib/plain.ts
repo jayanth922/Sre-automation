@@ -17,8 +17,11 @@ export function symptom(title: string, over: boolean): string | null {
   const service = incidentService(title)
   const who = service ? cap(shortName(service)) : null
   const be = over ? "was" : "is"
-  if (/^PaymentProviderDown$/.test(alert)) return `The outside payment provider ${be} down.`
-  if (/^PaymentFailureSpike$/.test(alert)) return `More payments than usual ${over ? "were" : "are"} failing.`
+  // "BillingProviderDown", "BillingFailureSpike": the alert names what failed.
+  const provider = /^([A-Z][a-z]+)ProviderDown$/.exec(alert)
+  if (provider) return `The outside ${provider[1].toLowerCase()} provider ${be} down.`
+  const spike = /^([A-Z][a-z]+)FailureSpike$/.exec(alert)
+  if (spike) return `${spike[1]} failures ${over ? "were" : "are"} higher than usual.`
   if (!who || !/^[A-Z][A-Za-z0-9]+$/.test(alert)) return null
   if (/(ErrorRate|UnhandledErrors)$/.test(alert)) return `${who} ${be} returning too many errors.`
   if (/Latency$/.test(alert)) return `${who} ${be} slow to respond.`
@@ -39,7 +42,7 @@ const DID: Record<string, (on: string) => string> = {
   revert_commit: (on) => `undid a code change in ${on}`,
 }
 
-/** What the agent changed, as "restarted checkout". Null when it changed nothing. */
+/** What the agent changed, as "restarted orders-api". Null when it changed nothing. */
 export function didText(outcome: OutcomeLite): string | null {
   const did = [...new Set(changesMade(outcome).map((a) =>
     DID[a.action_type ?? ""]?.(a.target ? shortName(a.target) : "the service") ?? "made a change"))]

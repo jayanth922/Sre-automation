@@ -214,9 +214,9 @@ _THRESHOLD_CONTEXT_RE = re.compile(
 
 
 # A service or job name next to a figure says what the figure is about.
-# On 2026-09-22 the Prometheus lane reported "payment-service p95 flat at
+# On 2026-09-22 the Prometheus lane reported "<other service> p95 flat at
 # 0.0095s" as a deliberate control -- it checked a second service to rule out
-# a shared dependency, and said so -- alongside inventory-service's 1.723s.
+# a shared dependency, and said so -- alongside the failing service's 1.723s.
 # Pooling both under "latency" turned a ruled-out dependency into a
 # contradiction. 100 characters is enough to reach back past a PromQL label
 # selector to the service name in front of its result.

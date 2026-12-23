@@ -117,7 +117,6 @@ _FAILURE_CLASS_KEYWORDS = {
     "latency": "latency",
     "slow": "latency",
     "error": "high_error_rate",
-    "payment": "dependency",
     "provider": "dependency",
     "dependency": "dependency",
     "saturation": "saturation",

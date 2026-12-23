@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, MutableMapping, Set
 
 from .execution_context import ExecutionContext, is_production_runtime
+from .metrics_profile import service_label as cluster_service_label
 
 
 _NAMESPACE_ARG_TOOLS = frozenset(
@@ -63,7 +64,17 @@ _SELECTOR_LABEL = re.compile(
     r'([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:=|=~)\s*"[^"]+"'
 )
 _TARGET_LABELS = frozenset(
-    {"app", "service", "job", "pod", "container", "deployment", "instance"}
+    {
+        "app",
+        "app_kubernetes_io_name",
+        "container",
+        "deployment",
+        "instance",
+        "job",
+        "pod",
+        "service",
+        "service_name",
+    }
 )
 _RELATIVE_TIME = re.compile(r"^(\d+)([smhd])$")
 
@@ -157,12 +168,14 @@ def _require_bounded_window(
         )
 
 
-def _require_targeted_query(tool_name: str, query: Any) -> None:
+def _require_targeted_query(
+    tool_name: str, query: Any, service_label: str | None = None
+) -> None:
     text = str(query or "").strip()
     if not text:
         raise InvestigationQueryScopeError(f"{tool_name} requires a query")
     labels = {match.group(1).lower() for match in _SELECTOR_LABEL.finditer(text)}
-    if not labels.intersection(_TARGET_LABELS):
+    if not labels & (_TARGET_LABELS | {(service_label or "service").lower()}):
         raise InvestigationQueryScopeError(
             f"{tool_name} requires an incident target selector such as "
             'service="...", app="...", job="...", or pod="..."'
@@ -177,13 +190,15 @@ def _positive_int(value: Any, default: int) -> int:
 
 
 def _enforce_investigation_query_scope(
-    tool_name: str, arguments: MutableMapping[str, Any]
+    tool_name: str,
+    arguments: MutableMapping[str, Any],
+    service_label: str | None = None,
 ) -> MutableMapping[str, Any]:
     """Bound high-volume reads even when the model ignores its prompt."""
     args = dict(arguments)
 
     if tool_name in {"query_logs", "analyze_log_patterns"}:
-        _require_targeted_query(tool_name, args.get("logql"))
+        _require_targeted_query(tool_name, args.get("logql"), service_label)
         _require_bounded_window(tool_name, args)
         ceiling = 100 if tool_name == "query_logs" else 1000
         args["limit"] = min(_positive_int(args.get("limit"), ceiling), ceiling)
@@ -195,10 +210,10 @@ def _enforce_investigation_query_scope(
         _require_bounded_window(tool_name, args)
         args["limit"] = min(_positive_int(args.get("limit"), 100), 100)
     elif tool_name == "get_metric":
-        _require_targeted_query(tool_name, args.get("query"))
+        _require_targeted_query(tool_name, args.get("query"), service_label)
         _parse_query_time(args.get("time"), now=datetime.now(timezone.utc))
     elif tool_name == "get_metric_range":
-        _require_targeted_query(tool_name, args.get("query"))
+        _require_targeted_query(tool_name, args.get("query"), service_label)
         _require_bounded_window(tool_name, args)
     elif tool_name == "get_golden_signals":
         if not str(args.get("service") or "").strip():
@@ -401,9 +416,11 @@ def enforce_tool_arguments(
         )
 
     args = dict(arguments)
+    # The cluster's own label for a service names a target like any other.
+    own_label = cluster_service_label(context.credentials.get("metrics_config"))
     if name not in _NAMESPACE_ARG_TOOLS:
         return (
-            _enforce_investigation_query_scope(name, args)
+            _enforce_investigation_query_scope(name, args, own_label)
             if investigation_scope
             else args
         )
@@ -430,7 +447,7 @@ def enforce_tool_arguments(
             if isinstance(value, str) and value.strip():
                 args[key] = _scope_query(value, effective)
     return (
-        _enforce_investigation_query_scope(name, args)
+        _enforce_investigation_query_scope(name, args, own_label)
         if investigation_scope
         else args
     )

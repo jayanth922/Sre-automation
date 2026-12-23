@@ -4,9 +4,9 @@
 `services/edge_mcp_servers/mcp_servers/runbooks_notion/server.py::search_runbooks` is a
 plain keyword/token-overlap scorer over Notion page properties (see
 `_score_record` there) — it has no embeddings and will miss a conceptually
-related runbook that doesn't share vocabulary with the query (e.g. "checkout
-pods crashlooping" won't match a runbook titled "OOMKilled remediation for
-payment-service"). That tool can't be upgraded to do real vector search
+related runbook that doesn't share vocabulary with the query (e.g. "orders
+pods crashlooping" won't match a runbook titled "OOMKilled
+remediation"). That tool can't be upgraded to do real vector search
 in place: it ships as a thin, standalone customer-facing MCP container that
 deliberately never imports `sre_agent` (see `src/sre_agent/embedding.py`'s
 docstring), so it can't share this package's fastembed/Qdrant stack without

@@ -1,56 +1,30 @@
 #!/usr/bin/env python3
 """
-Natural-language → verified metric query (project #3: Slack + AI / PromptQL).
+A question in plain words → a checked metric query.
 
-PromptQL's core idea is that an NL question is turned into a *plan* that generates
-a query in a constrained language, which is then **verified** and executed
-deterministically — so you get reliable answers instead of NL-to-SQL
-hallucination. This module applies that to the SRE agent: an on-call engineer
-(in chat) asks "what's the checkout error rate over the last hour?" and gets a
-validated PromQL query executed against the Prometheus MCP.
+The model is not trusted to write queries here: a question is read into one of a
+few known measures, rendered against the metric names the cluster saved in its
+own settings, checked (only those names, a bounded window, balanced syntax), and
+only then run. What cannot be answered as asked is refused with a reason.
 
-Pipeline (the "plan"):
-    parse intent → generate PromQL → **validate** (allow-listed metrics/functions,
-    bounded window, balanced syntax) → execute (only if valid).
-
-Deterministic templates cover the common intents (error rate, error count,
-latency, database latency, traffic, saturation, payment failures, dependency
-status) so the core is reliable and fully testable; an LLM fallback can be
-layered on for out-of-pattern questions. Chat transport (Slack/Buzz) is a thin
-outer layer — see ``docs/operations/slack-incident-threads.md``.
+The console's question box and Slack both plan with :func:`plan_for_profile`,
+so the same question gets the same answer in either place. The rest of the
+module is what the bot says to someone outside an incident thread.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Allow-listed metrics (common app service metrics) and PromQL functions.
-_ALLOWED_METRICS = {
-    "http_requests_total", "http_errors_total", "http_request_duration_seconds_bucket",
-    "payment_failures_total", "payment_provider_up", "process_memory_bytes_simulated",
-    "db_query_duration_seconds_bucket",
-}
 _ALLOWED_FUNCS = {
     "rate", "sum", "avg", "max", "min", "histogram_quantile", "by", "without",
     "increase",
-    # clamp_min guards a ratio against a zero denominator. Every error-ratio
-    # recovery probe in the v2 benchmark uses it, so without it the agent
-    # cannot run the very query its runbook tells it to run to confirm
-    # recovery — it would have to improvise a different one.
     "clamp_min", "clamp_max",
-}
-
-_KNOWN_SERVICES = {
-    "checkout": "checkout-service", "checkout-service": "checkout-service",
-    "inventory": "inventory-service", "inventory-service": "inventory-service",
-    "payment": "payment-service", "payment-service": "payment-service",
-    "gateway": "api-gateway", "api-gateway": "api-gateway", "api gateway": "api-gateway",
 }
 
 _MAX_WINDOW_HOURS = 24
@@ -58,8 +32,7 @@ _MAX_WINDOW_HOURS = 24
 
 @dataclass
 class QueryIntent:
-    metric_kind: str            # error_rate | error_count | latency | db_latency | traffic
-                                 # | saturation | payment_failures | dependency_status
+    metric_kind: str  # error_rate | error_count | latency | request_count | traffic | cpu | memory
     service: Optional[str]
     window: str = "5m"
     quantile: float = 0.95
@@ -73,120 +46,18 @@ class QueryPlan:
     promql: str
     valid: bool
     reason: str = ""
-    generated_by: str = "template"  # "template" | "llm"
-    # Set by plan_for_profile: the answer's unit, and the service it is scoped
-    # to (None = the whole cluster), so the console can say what it answered.
+    # The answer's unit, and the service it is scoped to (None = the whole
+    # cluster), so the console can say what it answered.
     unit: Optional[str] = None
     service: Optional[str] = None
-    # Also set by plan_for_profile, so the console can state what was read
-    # rather than leave a misread question to look like an answer.
+    # So the console can state what was read rather than leave a misread
+    # question to look like an answer.
     kind: Optional[str] = None
     window: Optional[str] = None
     by_service: bool = False
     note: str = ""
     # The same measure as a five-minute reading, to draw how it moved.
     history: str = ""
-
-
-@dataclass
-class NLQueryResult:
-    question: str
-    plan: QueryPlan
-    executed: bool = False
-    data: Any = None
-    error: str = ""
-
-
-# ── Intent parsing ───────────────────────────────────────────────────────────
-def _parse_service(q: str) -> Optional[str]:
-    for key, svc in _KNOWN_SERVICES.items():
-        if key in q:
-            return svc
-    return None
-
-
-def _parse_window(q: str) -> str:
-    m = re.search(r"last\s+(\d+)\s*(second|sec|minute|min|hour|hr|day)s?", q)
-    if m:
-        n, unit = int(m.group(1)), m.group(2)
-        code = {"second": "s", "sec": "s", "minute": "m", "min": "m",
-                "hour": "h", "hr": "h", "day": "d"}[unit]
-        return f"{n}{code}"
-    if "hour" in q or "hr" in q:
-        return "1h"
-    if "day" in q:
-        return "1d"
-    return "5m"
-
-
-def _parse_quantile(q: str) -> float:
-    if "p99" in q or "99th" in q:
-        return 0.99
-    if "median" in q or "p50" in q or "50th" in q:
-        return 0.50
-    return 0.95
-
-
-def parse_intent(question: str) -> Optional[QueryIntent]:
-    q = " ".join(question.lower().split())
-    q_words = q.split()
-    service = _parse_service(q)
-    window = _parse_window(q)
-    quantile = _parse_quantile(q)
-
-    if "payment" in q and ("fail" in q or "failure" in q):
-        return QueryIntent("payment_failures", service, window, quantile)
-    if "payment" in q and any(w in q for w in ("up", "down", "outage", "healthy", "status", "available")):
-        return QueryIntent("dependency_status", service, window, quantile)
-    if q.startswith("how many") and any(w in q for w in ("error", "failure", "failing")):
-        return QueryIntent("error_count", service, window, quantile)
-    if any(w in q for w in ("error rate", "error", "5xx", "failing", "failure")):
-        return QueryIntent("error_rate", service, window, quantile)
-    if ("database" in q or "db" in q_words) and any(
-        w in q for w in ("latency", "slow", "duration", "query time")
-    ):
-        return QueryIntent("db_latency", service, window, quantile)
-    if any(w in q for w in ("latency", "slow", "response time", "p95", "p99", "duration")):
-        return QueryIntent("latency", service, window, quantile)
-    if any(w in q for w in ("traffic", "throughput", "rps", "request rate", "requests per")):
-        return QueryIntent("traffic", service, window, quantile)
-    if any(w in q for w in ("memory", "saturation", "cpu", "resource")):
-        return QueryIntent("saturation", service, window, quantile)
-    return None
-
-
-# ── PromQL generation ────────────────────────────────────────────────────────
-def _sel(service: Optional[str], base: str = "") -> str:
-    if service:
-        inner = f'service="{service}"' + (f",{base}" if base else "")
-        return "{" + inner + "}"
-    return "{" + base + "}" if base else ""
-
-
-def build_promql(intent: QueryIntent) -> str:
-    s, w = intent.service, intent.window
-    if intent.metric_kind == "error_rate":
-        # An error counter has no series until its first error, so without
-        # `or vector(0)` a healthy service, or the fresh pod a rollback starts,
-        # answers nothing and cannot be verified. `> 0` keeps an idle or
-        # unscraped service empty: with no requests there is no ratio.
-        return (f"(sum(rate(http_errors_total{_sel(s)}[{w}])) or vector(0)) "
-                f"/ (sum(rate(http_requests_total{_sel(s)}[{w}])) > 0)")
-    if intent.metric_kind == "error_count":
-        return f"sum(increase(http_errors_total{_sel(s)}[{w}]))"
-    if intent.metric_kind == "latency":
-        return f"histogram_quantile({intent.quantile}, rate(http_request_duration_seconds_bucket{_sel(s)}[{w}]))"
-    if intent.metric_kind == "db_latency":
-        return f"histogram_quantile({intent.quantile}, rate(db_query_duration_seconds_bucket{_sel(s)}[{w}]))"
-    if intent.metric_kind == "traffic":
-        return f"sum(rate(http_requests_total{_sel(s)}[{w}]))"
-    if intent.metric_kind == "saturation":
-        return f"process_memory_bytes_simulated{_sel(s)}"
-    if intent.metric_kind == "payment_failures":
-        return f"rate(payment_failures_total[{w}])"
-    if intent.metric_kind == "dependency_status":
-        return "payment_provider_up"
-    return ""
 
 
 # ── Verification (the PromptQL-style guarantee) ──────────────────────────────
@@ -212,17 +83,8 @@ def _identifiers_to_check(query: str) -> List[str]:
     return re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*", q)
 
 
-def validate_promql(
-    query: str, allowed_metrics: Optional[FrozenSet[str]] = None
-) -> Tuple[bool, str]:
-    """The 'verify' step: only run queries we can vouch for.
-
-    allowed_metrics: when given, replaces the static _ALLOWED_METRICS allow-list
-    with a live metric catalog (see fetch_metric_catalog) — grounding validation
-    in what this cluster's Prometheus actually has, rather than a fixed set
-    that only covers the demo app. Defaults to the static set so existing
-    offline callers/tests are unaffected.
-    """
+def validate_promql(query: str, allowed_metrics: FrozenSet[str]) -> Tuple[bool, str]:
+    """The 'verify' step: only run queries that name `allowed_metrics`."""
     if not query or not query.strip():
         return False, "empty query"
     if query.count("{") != query.count("}") or query.count("(") != query.count(")"):
@@ -237,44 +99,15 @@ def validate_promql(
             return False, f"time window exceeds {_MAX_WINDOW_HOURS}h cap"
 
     # Every referenced identifier must be an allowed metric or function.
-    metrics = allowed_metrics if allowed_metrics is not None else _ALLOWED_METRICS
-    unknown = set(_identifiers_to_check(query)) - metrics - _ALLOWED_FUNCS
+    unknown = set(_identifiers_to_check(query)) - allowed_metrics - _ALLOWED_FUNCS
     if unknown:
         return False, f"references non-allow-listed identifiers: {sorted(unknown)}"
 
     return True, "ok"
 
 
-def plan_and_generate(question: str) -> QueryPlan:
-    """Produce the full plan: parse → generate → validate (no execution).
-
-    Deterministic-only (template intents, static allow-list, regex-based
-    validation) — no I/O, always available, what run_nl_query uses unless a
-    caller explicitly opts into the live/LLM-augmented pipeline below via
-    tool_caller/llm/use_live_* on run_nl_query.
-    """
-    steps = ["parse intent", "generate PromQL", "validate query", "execute"]
-    intent = parse_intent(question)
-    if intent is None:
-        return QueryPlan(question, steps, None, "", False, "could not map question to a known metric intent")
-    promql = build_promql(intent)
-    valid, reason = validate_promql(promql)
-    return QueryPlan(question, steps, intent, promql, valid, reason)
-
-
-# ── Profile-driven planning: the console's question box ──────────────────────
-#
-# The templates above name the demo application's metrics, and
-# _KNOWN_SERVICES names its services. A cluster that has saved an
-# observability profile has told the platform its own metric names, so the
-# console plans from those: the same intents, rendered against this cluster's
-# request counter, status label, latency histogram and CPU/memory queries, and
-# validated against exactly the identifiers that profile names. Questions only
-# the demo app could answer (payment failures, a payment provider's status, a
-# database histogram) are refused rather than answered from metrics the
-# cluster may not have.
-
-# Each rule below exists because the shared parser's guess would answer another
+# ── Planning from the cluster's own metric names ─────────────────────────────
+# Each rule below exists because a looser guess would answer another
 # question: a whole-cluster total for "each service", p95 for "p90". What cannot
 # be answered as asked is refused with a reason.
 
@@ -304,7 +137,7 @@ def _word(text: str) -> "re.Pattern[str]":
 
 def _named_services(q: str, services: List[str]) -> Tuple[List[str], str]:
     """Every service the question names, and the question without the names, so
-    "payment-service" is not read as a question about payments."""
+    "error-tracker" is not read as a question about errors."""
     found: List[str] = []
     for name in sorted((s for s in services if s), key=len, reverse=True):
         rest = _word(name.lower()).sub(" ", q)
@@ -315,7 +148,7 @@ def _named_services(q: str, services: List[str]) -> Tuple[List[str], str]:
     for name in services:
         parts = [p for p in name.lower().split("-") if p]
         core = "-".join(p for p in parts if p not in _GENERIC_NAME_PARTS)
-        # "checkout" for checkout-service, "gateway" for api-gateway.
+        # "search" for search-service, "edge" for edge-gateway.
         if core and core != name.lower():
             short.setdefault(core, []).append(name)
     for core, names in short.items():
@@ -365,6 +198,28 @@ def _console_kind(q: str) -> Optional[str]:
     return "memory" if "memory" in q else None
 
 
+_MEASURE = r"(?:failures?|errors?|error rate|latency|response times?|traffic|throughput|requests?|cpu|memory)"
+# Words that may stand right before a measure without naming what it is about.
+_PLAIN_WORDS = set(
+    "a about all an and any are average avg between by can check compare compared count current do does during "
+    "each error every failed failing fetch for from get give had has have high highest how http in incoming is "
+    "last latest latency list low lowest many max maximum me mean median memory min minimum more most much my new "
+    "no now number of on or our overall per percentile percentage please rate recent request requests see "
+    "server service services show slow some tell than that the their there these this those to total traffic "
+    "us use versus vs was were what when which with".split()
+)
+
+
+def _unknown_subject(q: str) -> Optional[str]:
+    """What a measure is asked about when no service has that name, as in
+    "invoice errors". Answering it for the whole cluster would misread it."""
+    for m in re.finditer(rf"(?<![\w-])([a-z][\w-]*) (?={_MEASURE}\b)", q):
+        word = m.group(1)
+        if word not in _PLAIN_WORDS and not re.fullmatch(r"p\d\d|[345]xx", word):
+            return word
+    return None
+
+
 def _console_quantile(q: str) -> Tuple[Optional[float], str]:
     if re.search(r"\b(average|avg|mean)\b", q):
         return None, "It reads response time as a percentile, not an average. Ask for the median, p95 or p99."
@@ -392,9 +247,10 @@ def plan_for_profile(
     if re.search(r"\bwhy\b", q):
         return refuse("This page reads numbers and cannot explain a cause. The incident page shows what the agent found.")
     if re.search(r"\b(database|db|provider)\b", q):
+        # Nothing in the profile reads a dependency on its own.
         return refuse(_WHAT_IT_READS)
     kind = _console_kind(q)
-    if kind is None or (not named and re.search(r"(?<![\w-])payments?(?![\w-])", q)):
+    if kind is None:
         return refuse(_WHAT_IT_READS)
     unknown = re.search(r"(?<![\w-])[\w-]+-(?:service|svc|api|gateway)(?![\w-])", q)
     if unknown and known:
@@ -406,6 +262,12 @@ def plan_for_profile(
         # The list of services could not be read, so the name cannot be checked.
         # Ask for it as written: a wrong one comes back as "no reading".
         named = [unknown.group(0)]
+    subject = _unknown_subject(q) if known and not named else None
+    if subject:
+        return refuse(
+            f"It does not know what \"{subject}\" is here. {_WHAT_IT_READS} "
+            f"The services it can see are {', '.join(sorted(known))}."
+        )
     window, why = _console_window(q)
     if window is None:
         return refuse(why)
@@ -453,11 +315,18 @@ def plan_for_profile(
         # The profile's CPU and memory queries are whole expressions the admin
         # wrote, cluster-wide by construction; they run as saved, and may use
         # only the identifiers they already contain.
-        promql = history = cfg["cpu_query" if kind == "cpu" else "mem_query"]
+        name = "CPU" if kind == "cpu" else "memory"
+        saved = cfg.get("cpu_query" if kind == "cpu" else "mem_query")
+        if not saved:
+            return refuse(
+                f"This cluster has no {name} query saved, so it cannot read {name} use. "
+                "An admin can add one in Settings, under AI & metrics."
+            )
+        promql = history = saved
         allowed = set(_identifiers_to_check(promql))
         unit = None
         if named or by_service:
-            note = f"The saved {'CPU' if kind == 'cpu' else 'memory'} query covers the whole cluster, so this is not split by service."
+            note = f"The saved {name} query covers the whole cluster, so this is not split by service."
         service, by_service, window = None, False, None
     else:
         history = render("5m")
@@ -481,240 +350,22 @@ def plan_for_profile(
     )
 
 
-# ── Production-grade augmentation: live catalog, real parser, LLM fallback ──
-#
-# The deterministic path above is intentionally closed (fixed intents, fixed
-# metric allow-list, regex structural checks) — reliable and fully testable
-# with no I/O. The functions below extend it without replacing it: they
-# ground validation in the cluster's *actual* live metric catalog and a real
-# PromQL parser (Prometheus's own /api/v1/format_query), and add an LLM
-# generation path for questions that don't map to a known template — while
-# keeping the PromptQL guarantee intact, since an LLM-generated query still
-# has to pass the same verify step (now stricter, not weaker) before it can
-# execute.
-
-def _parsed_tool_result(raw: Any) -> Any:
-    """Unwrap and parse an MCP tool_caller's return value.
-
-    MCP tool callers built via `build_mcp_tool_caller`/`build_metrics_tool_caller`
-    (langchain_mcp_adapters) return a list of content blocks (e.g.
-    `[{"type": "text", "text": "<json>"}]`), not a bare string or dict — the
-    same shape that silently broke live-catalog grounding in
-    `service_topology.py` until that unwrap was added there. Test doubles
-    that return a plain dict/string directly still work unchanged.
-    """
-    if isinstance(raw, list) and raw:
-        first = raw[0]
-        if isinstance(first, dict) and "text" in first:
-            raw = first["text"]
-        elif hasattr(first, "text"):
-            raw = first.text
-    return json.loads(raw) if isinstance(raw, str) else raw
-
-
-async def fetch_metric_catalog(
-    tool_caller: Callable[[str, Dict[str, Any]], Any],
-) -> Optional[FrozenSet[str]]:
-    """Fetch the live metric catalog from Prometheus (list_metric_names MCP
-    tool). Returns None (not raises) if the tool is unavailable or the call
-    fails — callers should fall back to the static allow-list, since a
-    missing catalog must never block validation, only make it less precise.
-    """
-    try:
-        raw = await tool_caller("list_metric_names", {})
-        data = _parsed_tool_result(raw)
-        names = data.get("metric_names") if isinstance(data, dict) else None
-        if not names:
-            return None
-        return frozenset(names)
-    except Exception as e:
-        logger.warning(f"NLQuery: live metric catalog fetch failed, using static allow-list ({e})")
-        return None
-
-
-async def validate_promql_syntax_live(
-    query: str, tool_caller: Callable[[str, Dict[str, Any]], Any]
-) -> Tuple[bool, str]:
-    """Real-parser syntax check via Prometheus's /api/v1/format_query
-    (validate_promql_syntax MCP tool), layered on top of (not instead of) the
-    structural checks in validate_promql. Defense in depth: the regex checks
-    catch injection/unbounded-window issues cheaply with no I/O; this catches
-    genuine PromQL grammar errors the regex approach can't detect.
-
-    Fails open — (True, "...") — when the tool is unavailable/unreachable,
-    since this is an additional guarantee, not the only one.
-    """
-    try:
-        raw = await tool_caller("validate_promql_syntax", {"query": query})
-        data = _parsed_tool_result(raw)
-        if not isinstance(data, dict):
-            return True, "live syntax check returned unexpected shape; skipped"
-        if data.get("valid"):
-            return True, "ok"
-        return False, str(data.get("error", "rejected by Prometheus parser"))
-    except Exception as e:
-        logger.warning(f"NLQuery: live PromQL syntax check unavailable, skipping ({e})")
-        return True, "live syntax check unavailable"
-
-
-_FEW_SHOT_EXAMPLES = (
-    'Q: "checkout error rate over the last hour"\n'
-    'PromQL: (sum(rate(http_errors_total{service="checkout-service"}[1h])) or vector(0)) '
-    '/ (sum(rate(http_requests_total{service="checkout-service"}[1h])) > 0)\n\n'
-    'Q: "p99 latency for inventory over the last 15 minutes"\n'
-    'PromQL: histogram_quantile(0.99, rate(http_request_duration_seconds_bucket'
-    '{service="inventory-service"}[15m]))\n'
-)
-
-
-async def generate_promql_llm(
-    question: str, llm: Any, allowed_metrics: Optional[FrozenSet[str]] = None
-) -> Optional[str]:
-    """LLM-generated PromQL for questions the deterministic templates can't
-    map, grounded in the live (or static-fallback) metric catalog. The
-    output still has to pass validate_promql / validate_promql_syntax_live
-    before it can ever execute — this only widens what can be *proposed*,
-    it does not weaken what can be *run*.
-    """
-    from langchain_core.messages import HumanMessage, SystemMessage
-
-    metrics = sorted(allowed_metrics) if allowed_metrics else sorted(_ALLOWED_METRICS)
-    system = (
-        "You translate an SRE's natural-language question into exactly one PromQL query.\n"
-        f"Only use these metric names: {', '.join(metrics)}\n"
-        f"Only use these functions: {', '.join(sorted(_ALLOWED_FUNCS))}\n"
-        f"Range windows must not exceed {_MAX_WINDOW_HOURS}h.\n"
-        "Output ONLY the PromQL query on a single line — no markdown fences, no explanation.\n\n"
-        f"{_FEW_SHOT_EXAMPLES}"
-    )
-    try:
-        resp = await llm.ainvoke([SystemMessage(content=system), HumanMessage(content=question)])
-        text = str(getattr(resp, "content", resp)).strip()
-        # Strip an accidental code fence — models do this even when told not to.
-        text = re.sub(r"^```[a-zA-Z]*\n?|```$", "", text).strip()
-        first_line = text.splitlines()[0].strip() if text else ""
-        return first_line or None
-    except Exception as e:
-        logger.warning(f"NLQuery: LLM PromQL generation failed ({e})")
-        return None
-
-
-async def plan_and_generate_verified(
-    question: str,
-    *,
-    tool_caller: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
-    llm: Optional[Any] = None,
-    use_live_catalog: bool = False,
-    use_live_syntax_check: bool = False,
-) -> QueryPlan:
-    """Production pipeline: parse → (template | LLM fallback) → verify
-    (structural + live catalog + real parser) — no execution.
-
-    Strictly additive over plan_and_generate: with every optional arg at its
-    default this produces the identical deterministic-only plan.
-    """
-    steps = ["parse intent", "generate PromQL", "validate query", "execute"]
-
-    allowed_metrics: Optional[FrozenSet[str]] = None
-    if use_live_catalog and tool_caller is not None:
-        allowed_metrics = await fetch_metric_catalog(tool_caller)
-
-    intent = parse_intent(question)
-    if intent is not None:
-        promql, generated_by = build_promql(intent), "template"
-    elif llm is not None:
-        promql = await generate_promql_llm(question, llm, allowed_metrics)
-        generated_by = "llm"
-        if not promql:
-            return QueryPlan(
-                question, steps, None, "", False,
-                "could not map question to a known metric intent, and LLM generation failed",
-                generated_by="llm",
-            )
-    else:
-        return QueryPlan(
-            question, steps, None, "", False,
-            "could not map question to a known metric intent", generated_by="template",
-        )
-
-    valid, reason = validate_promql(promql, allowed_metrics=allowed_metrics)
-    if valid and use_live_syntax_check and tool_caller is not None:
-        live_valid, live_reason = await validate_promql_syntax_live(promql, tool_caller)
-        if not live_valid:
-            valid, reason = False, f"rejected by Prometheus parser: {live_reason}"
-
-    return QueryPlan(question, steps, intent, promql, valid, reason, generated_by=generated_by)
-
-
-async def run_nl_query(
-    question: str,
-    tool_caller: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
-    execute: bool = True,
-    metric_tool: str = "get_metric",
-    *,
-    llm: Optional[Any] = None,
-    use_live_catalog: bool = False,
-    use_live_syntax_check: bool = False,
-) -> NLQueryResult:
-    """Plan → generate → verify → (execute). Only executes a validated query.
-
-    llm/use_live_catalog/use_live_syntax_check are strictly opt-in: with all
-    three at their defaults this calls the same deterministic-only
-    plan_and_generate as before, and — for a tool_caller — the same one
-    metric_tool call on success or zero calls on an invalid plan, unchanged
-    from prior behavior. Passing any of them routes through
-    plan_and_generate_verified instead, which only ever *adds* calls
-    (catalog fetch, live syntax check) beyond the final metric_tool call.
-    """
-    if llm is None and not use_live_catalog and not use_live_syntax_check:
-        plan = plan_and_generate(question)
-    else:
-        plan = await plan_and_generate_verified(
-            question,
-            tool_caller=tool_caller,
-            llm=llm,
-            use_live_catalog=use_live_catalog,
-            use_live_syntax_check=use_live_syntax_check,
-        )
-    logger.info(f"NLQuery: '{question}' → {plan.promql!r} valid={plan.valid}")
-
-    if not plan.valid:
-        return NLQueryResult(question, plan, executed=False, error=plan.reason)
-    if not execute or tool_caller is None:
-        return NLQueryResult(question, plan, executed=False, error="not executed (no tool_caller)")
-
-    try:
-        data = await tool_caller(metric_tool, {"query": plan.promql})
-        return NLQueryResult(question, plan, executed=True, data=data)
-    except Exception as e:
-        return NLQueryResult(question, plan, executed=False, error=f"execution failed: {e}")
-
-
 # ── Chat routing (the Slack/Buzz "AI member" behavior) ───────────────────────
-def classify_chat_message(text: str) -> Dict[str, Any]:
-    """Route a chat message to: a data query, an incident steer, or a greeting.
-
-    This is the logic behind "tag the SRE agent in Slack/Buzz and it responds":
-    a data question runs an NL query; a steer feeds the existing human-checkpoint
-    queue; a greeting is acknowledged.
-    """
+def classify_chat_message(text: str) -> str:
+    """What a chat message is: "greeting", "query" (a metric question) or "chat"."""
     t = " ".join((text or "").lower().split())
     if not t or t in {"hi", "hello", "hey", "thanks", "thank you", "ok", "cool"}:
-        return {"mode": "greeting"}
-    if any(w in t for w in ("focus", "pause", "stop", "prioritize", "skip", "rollback now", "check logs")):
-        return {"mode": "steer"}
-    if parse_intent(t) is not None and any(t.startswith(w) for w in ("show", "what", "how", "get", "give", "is ")):
-        return {"mode": "query"}
-    return {"mode": "steer"}  # default: treat as an instruction to the investigation
+        return "greeting"
+    asks = ("show", "what", "how", "get", "give", "is ", "which", "are ")
+    if _console_kind(t) is not None and t.startswith(asks):
+        return "query"
+    return "chat"
 
 
 # ── Ad hoc chat (no tracked incident): genuine LLM conversation ──────────────
 # In-thread replies inside a tracked incident already get a real, memory-backed
 # conversation via mission_control.handle_incident_message (see war_room.py).
-# This is the *other* case: a bare @mention or DM with no incident context,
-# which used to silently fall through classify_chat_message's default "steer"
-# branch and get answered with a misleading "I'll fold that into the live
-# investigation" reply even though there's no investigation to fold into.
+# This is the *other* case: a bare @mention or DM with no incident context.
 _CHAT_SYSTEM_PROMPT = (
     "You are Sentinel, an on-call SRE assistant embedded in Slack. Reply "
     "conversationally and concisely (2-4 sentences, plain text — no markdown "
@@ -729,10 +380,9 @@ _CHAT_SYSTEM_PROMPT = (
 _CHAT_HISTORY_TURNS = 6  # user+assistant pairs of memory kept per session
 
 _CHAT_FALLBACK_REPLY = (
-    "I don't have a live LLM connection configured right now, so I can't hold "
-    "a full conversation — but I'm listening. Mention me inside an incident "
+    "I can't reach a model right now, so I can't hold a conversation. Mention me inside an incident "
     "thread to steer or ask about that investigation, or ask a direct metric "
-    "question (e.g. \"what's the checkout error rate?\")."
+    "question (e.g. \"what's the error rate?\")."
 )
 
 
@@ -769,7 +419,7 @@ async def generate_chat_reply_llm(
 
 
 async def _handle_ad_hoc_chat(
-    text: str, *, llm: Any = None, session_key: Optional[str] = None
+    text: str, *, llm: Any = None, session_key: Optional[str] = None, clusters: Sequence[Any] = ()
 ) -> Dict[str, Any]:
     """The 'chat' mode: no tracked incident, so hold a genuine short-memory
     conversation instead of pretending to steer an investigation."""
@@ -786,15 +436,7 @@ async def _handle_ad_hoc_chat(
 
     resolved_llm = llm
     if resolved_llm is None:
-        try:
-            # Through the router, like the console's chat: a bare
-            # create_llm_with_fallback() reads ANTHROPIC_MODEL, which once
-            # named a retired model and failed every Slack chat reply.
-            from .model_router import TaskType, route_llm
-
-            resolved_llm = route_llm(TaskType.NARRATION, use_fallback=True)
-        except Exception as e:
-            logger.warning(f"NLQuery: no LLM available for chat reply ({e})")
+        resolved_llm = _cluster_llm(clusters)
 
     reply = await generate_chat_reply_llm(text, history=history, llm=resolved_llm)
     if reply is None:
@@ -810,35 +452,61 @@ async def _handle_ad_hoc_chat(
     return {"mode": "chat", "reply": reply, "llm_used": True}
 
 
-# ── Runtime integration ──────────────────────────────────────────────────────
-async def answer_metric_question(question: str, metrics_uri: Optional[str] = None) -> NLQueryResult:
-    """End-to-end: run an NL query against the live Prometheus MCP server.
+def _cluster_llm(clusters: Sequence[Any]) -> Any:
+    """The chat model on the key of the first cluster that can use one."""
+    from .cluster_context import cluster_llm
+    from .model_router import TaskType, route_llm
 
-    Opts into the full production pipeline (live metric catalog, real-parser
-    validation, LLM fallback for unmapped questions). The LLM is constructed
-    best-effort through the model router; if that fails (no provider
-    creds configured, etc.) this still runs the deterministic-only path —
-    same as calling run_nl_query with no extra kwargs.
-    """
-    from .executor import build_metrics_tool_caller  # lazy (MCP adapter)
+    for cluster in clusters:
+        try:
+            with cluster_llm(cluster):
+                return route_llm(
+                    TaskType.NARRATION,
+                    use_fallback=True,
+                    router_enabled=cluster.llm_router_enabled,
+                )
+        except Exception as e:
+            logger.warning(f"NLQuery: no model for the chat reply on this cluster ({type(e).__name__})")
+    return None
 
-    caller = await build_metrics_tool_caller(uri=metrics_uri)
 
-    llm = None
+def pick_cluster(text: str, clusters: Sequence[Any]) -> Tuple[Any, str]:
+    """(the cluster a question is about, the question without its name)."""
+    q = " ".join(text.split())
+    for cluster in sorted(clusters, key=lambda c: len(c.name or ""), reverse=True):
+        name = " ".join((cluster.name or "").split())
+        pattern = re.compile(
+            rf"(?:\b(?:on|in|for|of)\s+)?(?<![\w-]){re.escape(name)}(?![\w-])", re.IGNORECASE
+        )
+        if name and pattern.search(q):
+            return cluster, " ".join(pattern.sub(" ", q).split())
+    return (clusters[0] if len(clusters) == 1 else None), q
+
+
+async def answer_metric_question(question: str, clusters: Sequence[Any]) -> Dict[str, Any]:
+    """Answer from one connected cluster, exactly as its Services page would."""
+    if not clusters:
+        return {"mode": "query", "error": "No cluster is connected yet."}
+    cluster, asked = pick_cluster(question, clusters)
+    if cluster is None:
+        names = ", ".join(sorted(c.name for c in clusters))
+        return {"mode": "query", "error": f"Say which cluster you mean. The connected ones are {names}."}
+    from .api.v1.services import ask_metrics
+
+    return {"mode": "query", "cluster": cluster.name, **await ask_metrics(cluster, asked)}
+
+
+async def _organization_clusters(organization: Any) -> List[Any]:
+    if organization is None:
+        return []
+    from backend import crud, database
+
     try:
-        from .model_router import TaskType, route_llm
-
-        llm = route_llm(TaskType.SPECIALIST, use_fallback=True)
+        async with database.AsyncSessionLocal() as db:
+            return list(await crud.get_clusters_for_org(db, organization.id))
     except Exception as e:
-        logger.warning(f"NLQuery: no LLM available for fallback generation, template-only ({e})")
-
-    return await run_nl_query(
-        question,
-        tool_caller=caller,
-        llm=llm,
-        use_live_catalog=True,
-        use_live_syntax_check=True,
-    )
+        logger.warning(f"NLQuery: the clusters could not be read ({type(e).__name__})")
+        return []
 
 
 async def handle_chat_message(
@@ -847,40 +515,25 @@ async def handle_chat_message(
     *,
     llm: Any = None,
     session_key: Optional[str] = None,
+    organization: Any = None,
 ) -> Dict[str, Any]:
-    """Dispatch a chat message (the Slack/Buzz 'AI member' behavior).
+    """Answer someone who mentioned the bot outside an incident thread.
 
-    - query    → run a verified NL metric query and return the result.
-    - steer    → acknowledge an instruction aimed at a tracked incident. The
-                 conversational turn itself happens on a reply inside the
-                 incident's thread (war_room.route_thread_reply), not here.
-    - chat     → no tracked incident: a genuine LLM-driven conversational reply
-                 with short-term memory (see _handle_ad_hoc_chat).
+    - query    → read the number from the organization's own cluster.
+    - chat     → a conversational reply with short-term memory.
     - greeting → acknowledge.
-    The chat transport calls this; the transport itself is deployment-specific.
-    `llm`/`session_key` are optional: without them the 'chat' path degrades to
-    a graceful canned reply (no crash, no misleading "steer" language).
+    - steer    → an instruction for a tracked incident. The turn itself happens
+                 on a reply inside that incident's thread
+                 (war_room.route_thread_reply), not here.
     """
-    route = classify_chat_message(text)
-    mode = route["mode"]
-
-    if mode == "query":
-        result = await answer_metric_question(text)
-        return {
-            "mode": "query",
-            "promql": result.plan.promql,
-            "valid": result.plan.valid,
-            "executed": result.executed,
-            "data": result.data,
-            "error": result.error,
-        }
-    if mode == "steer" and incident_id:
-        # No POST descriptor. This used to address
-        # `POST /api/v1/incidents/{id}/message`, which is removed, and no
-        # transport ever dispatched it anyway. The real conversational turn
-        # happens when the operator replies *in* the incident thread, which
-        # `war_room.route_thread_reply` routes into the handler directly.
+    mode = classify_chat_message(text)
+    if mode == "greeting":
+        return {"mode": mode}
+    if mode == "chat" and incident_id:
         return {"mode": "steer"}
-    if mode == "steer" and not incident_id:
-        return await _handle_ad_hoc_chat(text, llm=llm, session_key=session_key)
-    return {"mode": mode}
+    clusters = await _organization_clusters(organization)
+    if mode == "query":
+        return await answer_metric_question(text, clusters)
+    return await _handle_ad_hoc_chat(
+        text, llm=llm, session_key=session_key, clusters=clusters
+    )

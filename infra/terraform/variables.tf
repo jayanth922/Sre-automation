@@ -35,16 +35,13 @@ variable "chart_path" {
 }
 
 variable "llm_provider" {
-  description = "LLM provider accepted by the chart: anthropic | gemini."
+  description = "LLM provider accepted by the chart. Only anthropic."
   type        = string
   default     = "anthropic"
 
   validation {
-    condition = contains(
-      ["anthropic", "gemini"],
-      var.llm_provider
-    )
-    error_message = "llm_provider must be one of: anthropic, gemini."
+    condition     = var.llm_provider == "anthropic"
+    error_message = "llm_provider must be anthropic."
   }
 }
 
@@ -52,8 +49,8 @@ variable "existing_secret_name" {
   description = <<-EOT
     Name of a Kubernetes Secret that already exists (or will exist before apply)
     in the release namespace. Required keys match the Helm chart:
-    SECRET_KEY, POSTGRES_PASSWORD, CREDENTIAL_ENCRYPTION_KEY, MCP_SERVICE_TOKEN,
-    plus any provider keys you use (GROQ_API_KEY, ANTHROPIC_API_KEY, …).
+    SECRET_KEY, POSTGRES_PASSWORD, CREDENTIAL_ENCRYPTION_KEY, MCP_SERVICE_TOKEN.
+    Model and integration keys are entered in the dashboard, not here.
 
     Create it with kubectl/ExternalSecrets/Sealed Secrets — never via Terraform
     variables — so plaintext credentials are not stored in Terraform state.

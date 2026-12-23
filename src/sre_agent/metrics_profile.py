@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 # Every field a cluster must set explicitly in Settings -> AI & metrics before
 # any Prometheus-backed query runs for it. (EXAMPLES below are shown in the UI
@@ -22,9 +22,12 @@ REQUIRED_KEYS: List[str] = [
     "status_label",
     "error_regex",
     "latency_histogram",  # `_bucket` appended
-    "cpu_query",
-    "mem_query",
 ]
+
+# Whole queries that answer CPU and memory questions on Ask the metrics.
+# and draw the Overview's CPU chart. Optional: not every Prometheus collects
+# container metrics.
+USAGE_KEYS: List[str] = ["cpu_query", "mem_query"]
 
 EXAMPLES: Dict[str, str] = {
     "service_label": "service",
@@ -100,6 +103,10 @@ SEVERITY_EXAMPLES: Dict[str, str] = {
     "latency_slo_target": "0.95",
 }
 
+# Which services customers or revenue depend on, as a JSON list of the names
+# `service_label` carries. Severity rates a failure of one of these higher.
+CRITICAL_SERVICES_KEY = "critical_services"
+
 _LATENCY_SLO_KEYS = ("latency_slo_seconds", "latency_slo_target")
 
 # Numeric severity fields: exclusive upper bound (the lower is 0), and what to
@@ -169,6 +176,12 @@ def resolve(raw: Optional[str], namespace: Optional[str] = None) -> Dict[str, st
     if missing:
         raise MetricsProfileNotConfigured(missing)
 
+    if isinstance(data, dict):
+        for key in USAGE_KEYS:
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                cfg[key] = val.strip()
+
     # Severity fields are optional, so an absent one is not an error — but a
     # present one that will not parse is. Dropping a malformed `slo_target`
     # silently would leave the burn rate unmeasured with no indication why.
@@ -198,6 +211,40 @@ def resolve(raw: Optional[str], namespace: Optional[str] = None) -> Dict[str, st
     cfg["namespace_label"] = NAMESPACE_LABEL
     cfg["namespace"] = (namespace or "").strip()
     return cfg
+
+
+def critical_services(raw: Optional[str]) -> Optional[FrozenSet[str]]:
+    """The services this cluster marked critical, or None if it never said.
+
+    An empty set means "none of them", which is an answer; None is not one, and
+    the severity engine then treats every service as critical.
+    """
+    try:
+        names = json.loads(json.loads(raw or "")[CRITICAL_SERVICES_KEY])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(names, list):
+        return None
+    return frozenset(str(n).strip().lower() for n in names if str(n).strip())
+
+
+def service_label(raw: Optional[str]) -> Optional[str]:
+    """The label this cluster names its services with, or None if unset."""
+    try:
+        label = json.loads(raw or "")["service_label"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (label.strip() or None) if isinstance(label, str) else None
+
+
+def alert_service(labels: Optional[Dict[str, str]], label: Optional[str]) -> Optional[str]:
+    """The service an alert is about: the cluster's own label first, then the
+    two names alert rules commonly use."""
+    for key in (label, "service", "app"):
+        value = str((labels or {}).get(key) or "").strip() if key else ""
+        if value:
+            return value
+    return None
 
 
 def _ns_matcher(c: Dict[str, str]) -> str:
@@ -249,12 +296,12 @@ def q_latency_p95(c: Dict[str, str]) -> str:
     return f"histogram_quantile(0.95, sum(rate({c['latency_histogram']}_bucket{_sel(c)}[5m])) by (le)) * 1000"
 
 
-def q_cpu(c: Dict[str, str]) -> str:
-    return c["cpu_query"]
+def q_cpu(c: Dict[str, str]) -> Optional[str]:
+    return c.get("cpu_query")
 
 
-def q_mem(c: Dict[str, str]) -> str:
-    return c["mem_query"]
+def q_mem(c: Dict[str, str]) -> Optional[str]:
+    return c.get("mem_query")
 
 
 # ── Severity inputs, scoped to the incident's own service ────────────────────
@@ -279,6 +326,23 @@ def q_sev_errors(
         f'{c["status_label"]}=~"{c["error_regex"]}"',
     )
     return f"sum(rate({c['request_metric']}{sel}[{window}]{_offset(offset)}))"
+
+
+def q_error_ratio(c: Dict[str, str], service: Optional[str], window: str) -> str:
+    """The share of requests that failed, for one service or the whole cluster.
+
+    An error counter has no series until its first error, so without
+    `or vector(0)` a healthy service, or the fresh pod a rollback starts,
+    answers nothing and cannot be verified. `> 0` keeps an idle or unscraped
+    service empty: with no requests there is no ratio.
+    """
+    svc = f'{c["service_label"]}="{service}"' if service else ""
+    err = _sel(c, svc, f'{c["status_label"]}=~"{c["error_regex"]}"')
+    metric = c["request_metric"]
+    return (
+        f"(sum(rate({metric}{err}[{window}])) or vector(0)) "
+        f"/ (sum(rate({metric}{_sel(c, svc)}[{window}])) > 0)"
+    )
 
 
 def _offset(offset: Optional[str]) -> str:

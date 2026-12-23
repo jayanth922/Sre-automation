@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
+from dataclasses import replace
+
 import pytest
 
 from sre_agent.execution_context import ExecutionContext
@@ -104,6 +106,16 @@ def test_cross_namespace_metric_query_is_rejected(monkeypatch):
             _context(),
             investigation_scope=True,
         )
+
+
+def test_a_clusters_own_service_label_counts_as_a_target():
+    call = {"query": 'up{svc="orders-api"}', "time": "2026-09-19T10:00:00Z"}
+    with pytest.raises(InvestigationQueryScopeError, match="target selector"):
+        enforce_tool_arguments("get_metric", call, _context(), investigation_scope=True)
+    own_service_label = replace(
+        _context(), credentials={"metrics_config": '{"service_label": "svc"}'}
+    )
+    enforce_tool_arguments("get_metric", call, own_service_label, investigation_scope=True)
 
 
 def test_targeted_log_query_is_scoped_and_bounded(monkeypatch):

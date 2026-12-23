@@ -18,8 +18,8 @@ doesn't. Three things must hold:
   ``name="<service>"`` placeholder in an unrelated runbook must not license a
   restart of whatever service happens to be alerting.
 - A section whose heading contains "Action" names the executor tool call the
-  action resolves to, e.g. ``restart_deployment(name="payment-service",
-  namespace="meridian")``. The tool is resolved with the executor's own
+  action resolves to, e.g. ``restart_deployment(name="orders-api",
+  namespace="shop")``. The tool is resolved with the executor's own
   ``executor_tool_for_action``, so an env-var prescription never licenses a
   memory-limit patch. Calls are matched in plain text because Notion's
   markdown export drops the inline-code backticks the source runbooks use, and
@@ -148,7 +148,7 @@ def _normalize_alert(name: str) -> str:
 
 
 def _normalize_target(target: str) -> str:
-    """`deployment/payment-service`, `meridian/payment-service` → `payment-service`."""
+    """`deployment/orders-api`, `shop/orders-api` → `orders-api`."""
     bare = str(target or "").strip().strip("`'\"").rsplit("/", 1)[-1]
     return bare.strip().lower()
 

@@ -375,7 +375,7 @@ def test_the_structured_fault_mode_outranks_the_prose():
     assert not diagnosed_dependency_outage(outage, fault_mode="bad_deploy")
     assert diagnosed_dependency_outage("errors rose", fault_mode="provider_outage")
     # These can sit on top of a provider outage, so the text still decides.
-    for mode in (None, "payment_gateway_failure", "compound_degradation"):
+    for mode in (None, "dependency_failure", "compound_degradation"):
         assert diagnosed_dependency_outage(outage, fault_mode=mode)
         assert not diagnosed_dependency_outage("errors rose", fault_mode=mode)
 

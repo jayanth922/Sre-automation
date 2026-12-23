@@ -72,7 +72,7 @@ def reconcile_resolved_alert(
     - ``remediation_failed`` → keep failed; do **not** set resolved.
     - The service's container terminated after the incident opened → keep the
       current status; do **not** set resolved. Live on 2026-09-29 (E2E Run 1)
-      a checkout memory leak "resolved" 56 seconds after the pod was
+      a memory leak "resolved" 56 seconds after the pod was
       OOMKilled: the restart reset the leaking gauge, the alert cleared, and
       the incident closed while the leak was still running.
     - ``remediation_in_progress`` → keep it; do **not** set resolved. A

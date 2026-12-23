@@ -69,7 +69,7 @@ def evaluate_action(
     # No human could appeal it. A block returned here is final in
     # `policy_gate.decide`, and `_act_gate_node` builds the whole ACT report
     # *before* it looks the approval up. Live on 2026-09-23, the
-    # inventory_slow_queries trial: the agent diagnosed the fault correctly,
+    # slow-query trial: the agent diagnosed the fault correctly,
     # proposed the right restart, and still closed UNRESOLVED — the action
     # came back "Blocked by policy: RESTART blocked on PROD: Risk score 5.0 >=
     # 3.0", the incident parked at `awaiting_approval`, and nothing could

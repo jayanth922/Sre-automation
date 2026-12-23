@@ -26,6 +26,7 @@ from payload import (
     shape_commit_summary,
     shape_pull_request,
 )
+from relay_credentials import get_relay_credential
 from repo_access import RepositoryResolver, RepositoryUnavailable
 
 # Configure logging
@@ -34,52 +35,6 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
-
-# Initialize GitHub client
-github_client = None
-github_repo = None
-
-
-def initialize_github_client():
-    """Initialize GitHub client with token and repository."""
-    global github_client, github_repo
-
-    github_token = os.getenv("GITHUB_TOKEN")
-    github_repo_name = os.getenv("GITHUB_REPO")  # Format: "owner/repo"
-
-    if not github_token:
-        logger.warning("GITHUB_TOKEN not set: only repositories a cluster relays can be read")
-        return
-
-    if not github_repo_name:
-        logger.warning("GITHUB_REPO not set: only repositories a cluster relays can be read")
-        return
-
-    try:
-        github_client = Github(github_token)
-        # Test connection
-        user = github_client.get_user()
-        logger.info(f"✅ Connected to GitHub as {user.login}")
-
-        # Get repository
-        github_repo = github_client.get_repo(github_repo_name)
-        logger.info(f"✅ Repository: {github_repo.full_name}")
-
-    except GithubException as e:
-        logger.error(f"❌ GitHub API error: {e}")
-        raise
-    except Exception as e:
-        logger.error(f"❌ Failed to initialize GitHub client: {e}")
-        raise
-
-
-# Initialize on import
-try:
-    initialize_github_client()
-except Exception as e:
-    logger.warning(f"⚠️ GitHub client initialization failed: {e}")
-    logger.warning("⚠️ No static repository: only repositories a cluster relays can be read")
-
 
 
 def _open_repo(token: Optional[str], repo_name: str) -> Any:
@@ -90,25 +45,11 @@ def _open_repo(token: Optional[str], repo_name: str) -> Any:
     return Github(retry=None).get_repo(repo_name)
 
 
-_repositories = RepositoryResolver(
-    open_repo=_open_repo,
-    static_repo=github_repo,
-    static_repo_name=os.getenv("GITHUB_REPO", ""),
-)
+_repositories = RepositoryResolver(open_repo=_open_repo)
 
 
 def _active_repo():
-    """The repository the in-flight request may read, or RepositoryUnavailable.
-
-    Prefers the per-request relayed repository (one control plane managing many
-    Cluster rows) over this process's static GITHUB_TOKEN/GITHUB_REPO, which
-    serves a self-hosted deployment that relays none. ``repo_access`` has the rules.
-    """
-    try:
-        from relay_credentials import get_relay_credential
-    except ImportError:
-        return _repositories.resolve(None, None)
-
+    """The repository this request's cluster saved, or RepositoryUnavailable."""
     return _repositories.resolve(
         get_relay_credential("github_token"), get_relay_credential("github_repo")
     )

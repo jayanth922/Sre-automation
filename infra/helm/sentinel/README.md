@@ -1,8 +1,9 @@
 # Sentinel Helm chart
 
 Install Sentinel onto your own Kubernetes cluster. Everything is configurable in
-`values.yaml` — bring your own Anthropic key, your own MCP tool servers, and
-your own Postgres/Redis if you run them, or let the chart deploy the basics.
+`values.yaml` — bring your own MCP tool servers and your own Postgres/Redis if
+you run them, or let the chart deploy the basics. Everything about a cluster,
+including its Anthropic key, is entered in the dashboard.
 Anthropic is the only model provider; every other value fails startup.
 
 ## Prerequisites
@@ -31,10 +32,13 @@ Anthropic is the only model provider; every other value fails startup.
 
 ```bash
 helm install sentinel infra/helm/sentinel \
-  --namespace sentinel --create-namespace \
-  --set secrets.secretKey=$(openssl rand -hex 32) \
-  --set secrets.postgresPassword=$(openssl rand -hex 16)
+  --namespace sentinel --create-namespace
 ```
+
+The chart generates its internal secrets on the first install, keeps them on every
+upgrade, and leaves them in place on uninstall. Back up `sentinel-secrets` with the
+database: without it, saved credentials cannot be decrypted. Do not pipe
+`helm template` into `kubectl apply` over an install: it would render new secrets.
 
 Once it's up, open the console and register — the first sign-up creates the org and becomes its admin.
 
@@ -44,10 +48,10 @@ Then follow the notes printed on install (port-forward or ingress URL).
 
 | Area | Keys |
 |---|---|
-| LLM | `secrets.anthropicApiKey`, `llm.anthropicModel`. `llm.provider` is Anthropic-only — every other value fails startup. `llm.baseUrl` / `llm.model` / `secrets.llmApiKey` are single-tenant fallbacks for an Anthropic-compatible gateway, used only when no cluster is connected |
+| Model | `llm.anthropicModel` is the default model. Each cluster saves its own model key, and optionally its own model and address, in the dashboard. `llm.provider` accepts only `anthropic` |
 | Bring-your-own MCP | `mcp.extraServersJson`, `mcp.edge.enabled`, `mcp.edge.servers` |
 | Bring-your-own datastores | `postgres.deploy=false` + `postgres.external.*`; `redis.deploy=false` + `redis.external.url`; `qdrant.deploy=false` + `qdrant.external.url` |
-| Existing secret | `secrets.create=false`, `secrets.existingSecret=<name>` (keys: `SECRET_KEY`, `POSTGRES_PASSWORD`, `LLM_API_KEY`, …) |
+| Existing secret | `secrets.create=false`, `secrets.existingSecret=<name>` (keys: `SECRET_KEY`, `POSTGRES_PASSWORD`, `CREDENTIAL_ENCRYPTION_KEY`, `MCP_SERVICE_TOKEN`) |
 | Private registry | `image.registry`, `imagePullSecrets` |
 | Ingress | `ingress.enabled=true`, `ingress.className`, `ingress.host`, `ingress.tls`; the ingress sends `/ws` to the API and the rest to the console; without one, the console forwards `/api`, `/auth` and `/ws` itself |
 | HA / disruption | `api.replicas`, `api.pdb`, `api.autoscaling`, `api.topologySpreadConstraints` (same under `web`) |
@@ -72,9 +76,11 @@ helm upgrade sentinel infra/helm/sentinel -n sentinel -f my-values.yaml
 helm uninstall sentinel -n sentinel
 ```
 
-The agent reaches Kubernetes via in-cluster ServiceAccounts (read-only
-`observer` for the k8s tool, `actuator` for scale/restart) — no kubeconfig is
-mounted. Both are restricted to `rbac.namespaced.namespace` (`default` by
+The tool servers have no Kubernetes identity of their own; each call uses the API
+server, token and CA certificate saved for its cluster in the dashboard. To
+connect the cluster Sentinel runs in, create a token for the chart's `observer`
+(read only) or `actuator` (read, scale and restart) ServiceAccount and save it
+there. Both are restricted to `rbac.namespaced.namespace` (`default` by
 default; set it to your workload namespace), while their ServiceAccounts remain
 in the release namespace. Delete is granted only for pods; services, nodes,
 events, and namespaces cannot be deleted. Disable with `rbac.create=false` if
@@ -87,5 +93,4 @@ allow/deny boundaries with:
 bash scripts/ci/check_live_rbac.sh sentinel default default
 ```
 
-For a reference-client overlay (signals MCP + allowlist), see
-`examples/meridian/deployment/`.
+For a sample overlay (an extra tool server and its allowlist), see `examples/`.

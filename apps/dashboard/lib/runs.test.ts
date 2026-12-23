@@ -40,6 +40,7 @@ test("each ending is one plain sentence", () => {
 
 test("an error is explained from either place it is kept, without quoting it", () => {
   assert.match(errorText(run(null, { result: '{"error":"model spend is halted by an operator (x)"}' })), /Spending on the model had been paused/)
+  assert.match(errorText(run(null, { last_error: "No model is set up for this cluster. Choose one" })), /could not start/)
   assert.match(errorText(run(null, { last_error: "KeyError: 'x'" })), /broke down/)
 })
 

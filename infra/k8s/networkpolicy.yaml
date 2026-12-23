@@ -36,10 +36,10 @@ spec:
         - podSelector: {}
       ports:
         - { protocol: TCP, port: 3000 }
-    - to:
-        - namespaceSelector: {}
-      ports:
-        - { protocol: TCP, port: 443 }
+    # A cluster's Prometheus, Loki and Kubernetes API are wherever its settings
+    # say, on any port; the model, GitHub, Slack and Notion are on 443.
+    - ports:
+        - { protocol: TCP }
     - to:
         - namespaceSelector:
             matchLabels:
@@ -58,9 +58,8 @@ spec:
     matchLabels: { app: sentinel-web }
   policyTypes: ["Ingress", "Egress"]
   ingress:
-    - from:
-        - podSelector: {}
-      ports:
+    # Browsers, and each cluster's Alertmanager, which may be anywhere.
+    - ports:
         - { protocol: TCP, port: 3000 }
   egress:
     - to:

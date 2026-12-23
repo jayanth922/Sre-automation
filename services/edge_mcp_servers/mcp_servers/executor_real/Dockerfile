@@ -17,6 +17,9 @@ COPY mcp_servers/executor_real/preconditions.py .
 COPY mcp_servers/executor_real/server.py .
 COPY mcp_auth.py .
 COPY relay_credentials.py .
+COPY tenant_url.py .
+COPY telemetry_target.py .
+COPY k8s_target.py .
 
 EXPOSE 3000
 

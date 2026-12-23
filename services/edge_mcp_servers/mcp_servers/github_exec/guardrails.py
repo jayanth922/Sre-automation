@@ -6,12 +6,13 @@ The read-only GitHub MCP server exposes evidence; this WRITE server executes
 code-change fixes. Because writes to a code repo are high-blast-radius, the
 allow-list here is deliberately tiny: the agent may only **open a revert PR** or
 **comment** — never force-push, delete branches, close arbitrary PRs, or push to
-a protected branch directly. Operator-owned env vars, independent of the LLM.
+a protected branch directly. The repository is the one saved for the cluster
+the request is for; the LLM cannot name another.
 """
 
 from __future__ import annotations
 
-import os
+import re
 from typing import Any, Dict, Tuple
 
 # The only code-change actions the agent may perform. A revert PR is safe by
@@ -22,28 +23,24 @@ from typing import Any, Dict, Tuple
 ALLOWED_ACTIONS = {"create_revert_pr", "comment_on_pr", "create_fix_pr"}
 
 
-def allowed_repos() -> set[str]:
-    raw = os.getenv("GITHUB_EXEC_ALLOWED_REPOS", os.getenv("GITHUB_REPO", ""))
-    return {r.strip() for r in raw.split(",") if r.strip()}
+_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
 
 
-def guardrail_check(action: str, repo: str, params: Dict[str, Any] | None = None) -> Tuple[bool, str]:
+def guardrail_check(
+    action: str, repo: str, params: Dict[str, Any] | None = None, *, has_token: bool
+) -> Tuple[bool, str]:
+    """Return (allowed, reason) for one write to the cluster's own repository."""
     action = (action or "").lower()
     if action not in ALLOWED_ACTIONS:
         return False, f"action '{action}' not in the github-exec allow-list {sorted(ALLOWED_ACTIONS)}"
 
     repo = (repo or "").strip()
     if not repo:
-        return False, "GITHUB_REPO must be set for github-exec mutations"
-
-    allow = allowed_repos()
-    if not allow:
-        return (
-            False,
-            "GITHUB_EXEC_ALLOWED_REPOS (or GITHUB_REPO) must be set — empty allow-list refuses writes",
-        )
-    if repo not in allow:
-        return False, f"repo '{repo}' not in the allow-list {sorted(allow)}"
+        return False, "no GitHub repository is saved for this cluster"
+    if not _REPO_RE.match(repo):
+        return False, f"'{repo}' is not a repository name of the form owner/name"
+    if not has_token:
+        return False, f"no GitHub token is saved for this cluster, so nothing can be written to {repo}"
 
     if action == "create_revert_pr":
         params = params or {}

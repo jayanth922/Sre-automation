@@ -1,6 +1,7 @@
 """Unit tests for the credential relay: src/sre_agent/multitenant/relay_auth.py
 (control-plane side) and services/edge_mcp_servers/relay_credentials.py (edge side).
 """
+import base64
 import importlib.util
 from pathlib import Path
 
@@ -35,69 +36,97 @@ def _context(**credentials):
     )
 
 
-@pytest.mark.asyncio
-async def test_build_relay_headers_includes_base_transport_headers(monkeypatch):
-    monkeypatch.delenv("GITHUB_APP_ID", raising=False)
-    monkeypatch.delenv("GITHUB_APP_PRIVATE_KEY", raising=False)
-    context = _context()
-    headers = await relay_auth.build_relay_headers(context, service_token="svc-token")
+EVERYTHING = {
+    "github_token": "pat-123",
+    "github_repo": "acme/widgets",
+    "k8s_api_server": "https://k8s.acme.internal",
+    "k8s_token": "k8s-tok",
+    "k8s_ca_cert": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    "notion_api_key": "notion-key",
+    "notion_database_id": "notion-db",
+    "prometheus_url": "http://prometheus.acme",
+    "loki_url": "http://loki.acme",
+    "metrics_config": '{"service_label": " app ", "latency_histogram": "", "request_metric": "web_hits_total"}',
+}
+_K8S = {"k8s_api_server", "k8s_token", "k8s_ca_cert"}
+_GITHUB = {"github_token", "github_repo"}
+
+
+def _received(server_name, **credentials):
+    """What the edge server ends up holding for one connection."""
+    headers = relay_auth.relay_headers(server_name, _context(**credentials))
+    edge = _edge_module()
+    edge.capture_relay_credentials((k.encode(), v.encode()) for k, v in headers.items())
+    held = {name: edge.get_relay_credential(name) for name in EVERYTHING}
+    return {name: value for name, value in held.items() if value is not None}
+
+
+def test_every_connection_carries_the_tenant_identity():
+    headers = relay_auth.relay_headers("sandbox", _context(**EVERYTHING), service_token="svc-token")
     assert headers["Authorization"] == "Bearer svc-token"
     assert headers["X-Sentinel-Organization-ID"] == "org-1"
     assert headers["X-Sentinel-Cluster-ID"] == "cluster-1"
 
 
-@pytest.mark.asyncio
-async def test_build_relay_headers_adds_github_relay_when_pat_present(monkeypatch):
-    monkeypatch.delenv("GITHUB_APP_ID", raising=False)
-    monkeypatch.delenv("GITHUB_APP_PRIVATE_KEY", raising=False)
-    context = _context(github_token="pat-123", github_repo="acme/widgets")
-    headers = await relay_auth.build_relay_headers(context)
-    assert headers[relay_auth.GITHUB_TOKEN_HEADER] == "pat-123"
-    assert headers[relay_auth.GITHUB_REPO_HEADER] == "acme/widgets"
+@pytest.mark.parametrize(
+    "server_name, names",
+    [
+        ("k8s", _K8S),
+        ("executor", _K8S),
+        ("github", _GITHUB),
+        ("github_exec", _GITHUB),
+        ("runbooks", {"notion_api_key", "notion_database_id"}),
+        ("metrics", {"prometheus_url", "metrics_config"}),
+        ("logs", {"loki_url"}),
+        ("sandbox", set()),
+        ("some_new_server", set()),
+    ],
+)
+def test_each_server_receives_only_what_it_needs(server_name, names):
+    received = _received(server_name, **EVERYTHING)
+    assert set(received) == names
+    for name in names - {"k8s_ca_cert", "metrics_config"}:
+        assert received[name] == EVERYTHING[name]
 
 
-@pytest.mark.asyncio
-async def test_a_repository_without_a_token_is_still_relayed():
-    """A public repository can be read anonymously, and a server told nothing
-    answers from its own static repository instead."""
-    headers = await relay_auth.build_relay_headers(_context(github_repo="acme/widgets"))
-    assert headers[relay_auth.GITHUB_REPO_HEADER] == "acme/widgets"
-    assert relay_auth.GITHUB_TOKEN_HEADER not in headers
+def test_the_ca_certificate_survives_the_header():
+    received = _received("k8s", **EVERYTHING)["k8s_ca_cert"]
+    assert "\n" not in received
+    assert base64.b64decode(received).decode() == EVERYTHING["k8s_ca_cert"]
 
 
-@pytest.mark.asyncio
-async def test_build_relay_headers_omits_github_relay_without_repo(monkeypatch):
-    monkeypatch.delenv("GITHUB_APP_ID", raising=False)
-    monkeypatch.delenv("GITHUB_APP_PRIVATE_KEY", raising=False)
-    context = _context(github_token="pat-123")
-    headers = await relay_auth.build_relay_headers(context)
-    assert relay_auth.GITHUB_TOKEN_HEADER not in headers
+def test_the_metrics_server_reads_the_names_the_cluster_saved():
+    edge = _edge_module()
+
+    def names(**credentials):
+        headers = relay_auth.relay_headers("metrics", _context(**credentials))
+        edge.capture_relay_credentials((k.encode(), v.encode()) for k, v in headers.items())
+        return edge.get_metrics_config()
+
+    assert names(**EVERYTHING) == {"service_label": "app", "request_metric": "web_hits_total"}
+    assert names(prometheus_url="http://prometheus.acme") == {}
+    assert names(metrics_config="not json") == {}
 
 
-@pytest.mark.asyncio
-async def test_build_relay_headers_adds_k8s_relay_when_both_present():
-    context = _context(k8s_api_server="https://k8s.acme.internal", k8s_token="k8s-tok")
-    headers = await relay_auth.build_relay_headers(context)
-    assert headers[relay_auth.K8S_API_SERVER_HEADER] == "https://k8s.acme.internal"
-    assert headers[relay_auth.K8S_TOKEN_HEADER] == "k8s-tok"
+def test_a_repository_without_a_token_is_still_relayed():
+    """A public repository can be read anonymously."""
+    assert _received("github", github_repo="acme/widgets") == {"github_repo": "acme/widgets"}
 
 
-@pytest.mark.asyncio
-async def test_build_relay_headers_omits_k8s_relay_when_partial():
-    context = _context(k8s_api_server="https://k8s.acme.internal")
-    headers = await relay_auth.build_relay_headers(context)
-    assert relay_auth.K8S_API_SERVER_HEADER not in headers
-    assert relay_auth.K8S_TOKEN_HEADER not in headers
+def test_a_relayed_server_name_is_one_the_control_plane_connects_to():
+    from sre_agent.execution_context import _MCP_ENDPOINT_ENV
+
+    assert set(relay_auth._CREDENTIALS_BY_SERVER) <= set(_MCP_ENDPOINT_ENV)
 
 
 # ── edge side ─────────────────────────────────────────────────────────────
 
 def test_edge_headers_match_control_plane_header_names():
     edge = _edge_module()
-    assert relay_auth.GITHUB_TOKEN_HEADER.lower().encode() == edge.GITHUB_TOKEN_HEADER
-    assert relay_auth.GITHUB_REPO_HEADER.lower().encode() == edge.GITHUB_REPO_HEADER
-    assert relay_auth.K8S_API_SERVER_HEADER.lower().encode() == edge.K8S_API_SERVER_HEADER
-    assert relay_auth.K8S_TOKEN_HEADER.lower().encode() == edge.K8S_TOKEN_HEADER
+    names = [name for name in vars(relay_auth) if name.endswith("_HEADER")]
+    assert names
+    for name in names:
+        assert getattr(relay_auth, name).lower().encode() == getattr(edge, name), name
 
 
 def test_capture_and_get_relay_credential_roundtrip():
@@ -136,10 +165,16 @@ def test_github_real_server_prefers_relayed_repo():
     assert "get_relay_credential" in source
 
 
-def test_k8s_real_server_prefers_relayed_api_client():
-    source = (_ROOT / "services" / "edge_mcp_servers" / "mcp_servers" / "k8s_real" / "server.py").read_text()
-    assert "_relay_api_client(" in source
-    assert "get_relay_credential" in source
+def test_kubernetes_servers_use_the_saved_api_client():
+    servers = _ROOT / "services" / "edge_mcp_servers" / "mcp_servers"
+    for name in ("k8s_real", "executor_real"):
+        source = (servers / name / "server.py").read_text()
+        assert "saved_api_client(" in source
+        for fallback in ("load_incluster_config", "load_kube_config"):
+            assert fallback not in source
+        dockerfile = (servers / name / "Dockerfile").read_text()
+        for module in ("k8s_target.py", "telemetry_target.py", "tenant_url.py"):
+            assert module in dockerfile
 
 
 def test_all_relay_dockerfiles_copy_relay_credentials_module():

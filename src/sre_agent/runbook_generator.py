@@ -67,7 +67,7 @@ class RunbookInput:
     hypothesis: str = "See investigation summary."
     confidence: Optional[float] = None
     actions: List[Dict[str, Any]] = field(default_factory=list)  # [{action_type, target}]
-    namespace: str = "demo-app"
+    namespace: str = ""
     verification_status: str = "pending"
     incident_id: Optional[str] = None
     skill_id: Optional[str] = None
@@ -113,9 +113,7 @@ def input_from_act(
     labels = _get(alert, "labels", {}) or {}
     severity_label = str(_get(alert, "severity", labels.get("severity", "warning")) or "warning")
     metadata = _get(state, "metadata", {}) or {}
-    namespace = str(
-        labels.get("namespace") or _get(metadata, "cluster_namespace") or "demo-app"
-    )
+    namespace = str(labels.get("namespace") or _get(metadata, "cluster_namespace") or "")
 
     reflector = _get(state, "reflector_analysis")
     hypothesis = str(_get(reflector, "hypothesis", "See investigation summary.") or "See investigation summary.")

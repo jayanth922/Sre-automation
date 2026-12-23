@@ -59,7 +59,6 @@ INTERNAL_ONLY_ROUTE_DECORATORS = [
     '@app.get("/agent/state", dependencies=[Depends(require_internal_token)])',
     '@app.get("/agent/state/{session_id}", dependencies=[Depends(require_internal_token)])',
     '@app.post("/approve/{session_id}", dependencies=[Depends(require_internal_token)])',
-    '@app.post(\n    "/webhook/alert",\n    status_code=202,\n    dependencies=[Depends(require_internal_token)],\n)',
 ]
 
 # Endpoints that are intentionally public and must NOT be auth-gated.

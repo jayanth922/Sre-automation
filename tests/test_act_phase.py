@@ -43,6 +43,12 @@ LIVE_CONTEXT = ExecutionContext(
     cluster_id="22222222-2222-2222-2222-222222222222",
     namespace="demo-app",
     allowlist=("demo-app",),
+    credentials={
+        "k8s_api_server": "https://k8s.example:6443",
+        "k8s_token": "k8s-token",
+        "github_repo": "acme/shop",
+        "github_token": "github-token",
+    },
 )
 
 
@@ -689,6 +695,40 @@ def test_escalate_without_an_incident_thread_is_honest(monkeypatch):
     assert "no incident thread" in results[0]["detail"].lower()
 
 
+# What the cluster's settings say its metrics are called.
+PROFILE = {
+    "service_label": "app", "request_metric": "web_hits_total", "status_label": "code",
+    "error_regex": "5..", "latency_histogram": "web_seconds", "cpu_query": "x", "mem_query": "y",
+}
+
+
+def test_without_saved_metric_names_the_fix_is_not_measured_not_passed():
+    async def caller(tool, args):
+        raise AssertionError("there is nothing it could ask for")
+
+    state = _state(FakeAlert("critical", {"service": "checkout-service"}))
+    out = asyncio.run(verify_live(state, caller))
+    assert out["status"] == "UNKNOWN"
+    before = asyncio.run(reading_before_write(state, caller, write_started=False))
+    assert before["value"] is None and before["not_taken"]
+
+
+@pytest.mark.parametrize("marked, revenue, said", [
+    (["checkout-service"], True, "cluster_settings:checkout-service"),
+    (["search"], False, "cluster_settings:checkout-service"),
+    ([], False, "cluster_settings:checkout-service"),
+    (None, True, "no critical services marked"),
+])
+def test_what_is_critical_comes_from_the_clusters_settings(marked, revenue, said):
+    """Never declared counts as critical: the cautious side until someone says."""
+    state = _state(FakeAlert("critical", {"service": "checkout-service"}))
+    if marked is not None:
+        state["metadata"] = {**(state.get("metadata") or {}), "critical_services": marked}
+    signals = extract_incident_signals(state)
+    assert (signals.revenue_impacting, signals.user_facing) == (revenue, revenue)
+    assert all(said in link.source for link in signals.evidence if link.field in ("revenue_impacting", "user_facing"))
+
+
 def test_verify_live_builds_query_and_evaluates():
     alert = FakeAlert("critical", {"service": "checkout-service", "namespace": "demo-app"})
     state = _state(alert)
@@ -699,8 +739,8 @@ def test_verify_live_builds_query_and_evaluates():
         captured["query"] = args["query"]
         return [{"value": [0, "0.01"]}]  # below threshold → RESOLVED
 
-    out = asyncio.run(verify_live(state, caller))
-    assert 'http_errors_total{service="checkout-service"}' in captured["query"]
+    out = asyncio.run(verify_live(state, caller, profile=PROFILE))
+    assert 'web_hits_total{app="checkout-service",code=~"5.."}' in captured["query"]
     assert out["status"] == "RESOLVED"
     assert out["signal"] == "error_rate"
 
@@ -798,19 +838,19 @@ def test_a_reading_before_the_write_says_why_it_was_not_taken():
     async def empty(tool, args):
         return []
 
-    taken = asyncio.run(reading_before_write(state, caller, write_started=False))
+    taken = asyncio.run(reading_before_write(state, caller, write_started=False, profile=PROFILE))
     assert taken["value"] == 0.25 and taken["taken_at"] and "not_taken" not in taken
     assert calls == [taken["promql"]]
 
-    rejoined = asyncio.run(reading_before_write(state, caller, write_started=True))
+    rejoined = asyncio.run(reading_before_write(state, caller, write_started=True, profile=PROFILE))
     assert rejoined["value"] is None and "re-entered" in rejoined["not_taken"]
-    unknown = asyncio.run(reading_before_write(state, caller, write_started=None))
+    unknown = asyncio.run(reading_before_write(state, caller, write_started=None, profile=PROFILE))
     assert "could not say" in unknown["not_taken"]
     assert len(calls) == 1  # neither of those read the metric
 
-    failed = asyncio.run(reading_before_write(state, failing, write_started=False))
+    failed = asyncio.run(reading_before_write(state, failing, write_started=False, profile=PROFILE))
     assert failed["not_taken"] == "the metric query failed (TimeoutError)" and failed["taken_at"] is None
-    blank = asyncio.run(reading_before_write(state, empty, write_started=False))
+    blank = asyncio.run(reading_before_write(state, empty, write_started=False, profile=PROFILE))
     assert blank["value"] is None and blank["not_taken"] == "the metric query returned no value"
 
 
@@ -821,7 +861,7 @@ def test_verify_live_compares_against_the_reading_before_the_write():
         return [{"value": [0, "0.02"]}]
 
     before = {"value": 0.2, "taken_at": "2026-12-21T10:00:00+00:00", "promql": "q"}
-    out = json.loads(json.dumps(asyncio.run(verify_live(state, caller, reading_before=before))))
+    out = json.loads(json.dumps(asyncio.run(verify_live(state, caller, reading_before=before, profile=PROFILE))))
     assert (out["original_value"], out["current_value"]) == (0.2, 0.02)
     assert out["improvement_pct"] == pytest.approx(90.0)
     assert out["original_reading"] == before
@@ -847,7 +887,7 @@ def test_verify_live_reports_every_field_of_the_probes_outcome(monkeypatch, aler
             return '{"result":[],"series_total":0}'
         return [{"value": [0, "0.01"]}]
 
-    out = asyncio.run(verify_live(_state(alert), caller))
+    out = asyncio.run(verify_live(_state(alert), caller, profile=PROFILE))
     assert {f.name for f in fields(VerificationOutcome)} <= set(out)
 
 

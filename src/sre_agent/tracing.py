@@ -350,15 +350,7 @@ def _environment() -> str:
     explicit = os.getenv("LANGFUSE_TRACING_ENVIRONMENT", "").strip()
     if explicit:
         return explicit
-    try:
-        try:
-            from .execution_context import operator_cluster_environment
-        except ImportError:  # direct-file unit-test loading has no package context
-            from sre_agent.execution_context import operator_cluster_environment
-
-        return operator_cluster_environment()
-    except Exception:
-        return "production"
+    return "production"
 
 
 def _resolve_client(

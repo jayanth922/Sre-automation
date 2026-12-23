@@ -30,9 +30,9 @@ on the Team page.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from collections import OrderedDict
+from functools import partial
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -41,10 +41,37 @@ Handler = Callable[..., Awaitable[Dict[str, Any]]]
 
 
 async def _default_handler(
-    text: str, incident_id: Optional[str], session_key: Optional[str] = None
+    text: str,
+    incident_id: Optional[str],
+    session_key: Optional[str] = None,
+    organization: Any = None,
 ) -> Dict[str, Any]:
     from ..nl_query import handle_chat_message
-    return await handle_chat_message(text, incident_id, session_key=session_key)
+
+    return await handle_chat_message(
+        text, incident_id, session_key=session_key, organization=organization
+    )
+
+
+def _format_reading(result: Dict[str, Any]) -> str:
+    """One line per number, then the cluster and the query it came from."""
+    unit = result.get("unit") or ""
+    unit = unit if unit in ("", "%") else f" {unit}"
+    lines = []
+    for row in result.get("data") or []:
+        labels = [str(v) for k, v in (row.get("metric") or {}).items() if k != "__name__"]
+        name = ", ".join(labels) or result.get("service") or "All services"
+        lines.append(f"{name}: {float(row['value'][1]):.4g}{unit}")
+    if not lines:
+        lines = ["No reading: Prometheus has nothing for that in this time window."]
+    hidden = len(lines) - 20
+    if hidden > 0:
+        lines = lines[:20] + [f"and {hidden} more"]
+    if result.get("note"):
+        lines.append(str(result["note"]))
+    window = f" over the last {result['window']}" if result.get("window") else ""
+    lines.append(f"Read from {result.get('cluster') or 'Prometheus'}{window}: `{result.get('promql')}`")
+    return "\n".join(lines)
 
 
 def format_reply(result: Dict[str, Any]) -> str:
@@ -53,11 +80,9 @@ def format_reply(result: Dict[str, Any]) -> str:
     if mode == "greeting":
         return "👋 On-call SRE agent here — ask me for a metric or tell me how to steer the investigation."
     if mode == "query":
-        if not result.get("valid"):
-            return f"I couldn't turn that into a safe query: {result.get('error', 'unknown reason')}"
-        if result.get("executed"):
-            return f"`{result.get('promql')}`\n→ {result.get('data')}"
-        return f"Generated `{result.get('promql')}` but couldn't execute it: {result.get('error', '')}".strip()
+        if result.get("error") or not result.get("executed"):
+            return f"I couldn't answer that. {result.get('error') or 'The query was not run.'}"
+        return _format_reading(result)
     if mode == "steer":
         # Reached only by a caller that hands the ad hoc dispatcher an incident
         # id. That dispatcher cannot touch a running investigation — only
@@ -187,12 +212,9 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     memory-backed conversational turn, through one shared body so the two
     entry points cannot answer the same question differently.
 
-    `organization` (Phase 4) is the owning `Organization` row: when it has a
-    manually-pasted, verified bot token (`slack_oauth.resolve_slack_bot_token`),
-    that token is used instead of the static `SLACK_BOT_TOKEN` env var. Bolt's
-    socket-mode `AsyncApp` is bound to one token per process either way, so
-    this only changes *which* token a given process's bot uses — not whether
-    one process can serve many workspaces.
+    `organization` is the owning `Organization` row, whose own bot token the
+    app uses. Without one this refuses: Bolt would otherwise pick up a
+    `SLACK_BOT_TOKEN` from the environment, for a workspace nobody chose.
 
     `decided_by` is written on every approval this app records. The acceptance
     harness passes "harness", so its approvals never read as a person's.
@@ -219,9 +241,11 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     )
     from ..multitenant.slack_oauth import resolve_slack_bot_token
 
-    token = resolve_slack_bot_token(organization) if organization is not None else os.getenv("SLACK_BOT_TOKEN")
+    token = resolve_slack_bot_token(organization)
+    if not token:
+        raise RuntimeError("Slack is not connected for this organization")
     team_id = getattr(organization, "slack_team_id", None)
-    app = AsyncApp(token=token, authorize=_authorize_with(token)) if token else AsyncApp()
+    app = AsyncApp(token=token, authorize=_authorize_with(token))
 
     async def _route_war_room_text(text, thread, event, say):
         """Handle one human message inside a tracked war-room thread.
@@ -305,6 +329,7 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
         await process_mention(
             event.get("text", ""), incident_id,
             respond=lambda msg: say(text=msg, thread_ts=event.get("ts")),
+            handler=partial(_default_handler, organization=organization),
             session_key=session_key,
         )
 

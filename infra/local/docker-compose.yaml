@@ -157,12 +157,6 @@ services:
       - PYTHONPATH=/app/src
       - PYTHONDONTWRITEBYTECODE=1
       - PYTHONUNBUFFERED=1
-      # Langfuse tracing (src/sre_agent/tracing.py) — Cloud-only. Sign up at
-      # https://cloud.langfuse.com, create a project, and set these three from
-      # .env. LANGFUSE_TRACING=false (or leaving keys blank) disables tracing.
-      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
-      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
-      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # Verified-learning skill store (src/sre_agent/skill_store.py): without this,
       # get_skill_store() falls back to an in-process dict that's lost on every
       # restart, silently discarding every skill the agent has ever learned.

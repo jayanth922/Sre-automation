@@ -2,7 +2,7 @@
 """Run the runbook's own PromQL before the specialist's first model turn.
 
 Quoting the runbook's query to the model got it executed — and still lost the
-incident. In the 2026-09-22 ``inventory_slow_queries`` trial the metrics lane
+incident. In the 2026-09-22 slow-query trial the metrics lane
 ran the runbook's ``db_query_duration_seconds_bucket`` p90 *at the alert
 timestamp*, because the brief said to query around the alert and never to
 query "now". The harness stamps that alert at the instant the fault is
@@ -286,10 +286,10 @@ def _alert_service_first(queries: Sequence[str], service: Optional[str]) -> List
     """Queries that select the alerting service first, otherwise in runbook order.
 
     A runbook shared by several services lists them in whatever order reads
-    well. The payment alert's runbook puts checkout's error ratio before
-    payment's, so the two-query budget measured `payment_provider_up` and
-    checkout, never the ratio the alert is about. E2E Run 5 (2026-09-30):
-    with no measured payment ratio in front of it, every lane took the
+    well. One runbook put the caller's error ratio before
+    the alerting service's, so the two-query budget measured the provider and
+    the caller, never the ratio the alert is about. E2E Run 5 (2026-09-30):
+    with no measured ratio in front of it, every lane took the
     alert's claimed 11.8% at face value on a negative control that measured
     under 2%.
     """
@@ -482,7 +482,7 @@ async def probe_golden_signals(
         intro = (
             "get_golden_signals has already been called for you for the "
             "alerting service at the current time, so this overview cost "
-            "you no turn: p99 latency, traffic, 5xx errors, and CPU and "
+            "you no turn: p99 latency, traffic, errors, and CPU and "
             "memory against their limits. Do not call it again for this "
             "service this round unless you need a different instant, such "
             "as the alert's start; spend your turns on the runbook's queries "

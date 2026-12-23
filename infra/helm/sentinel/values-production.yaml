@@ -1,7 +1,7 @@
 # Production-leaning overrides for the Sentinel chart.
 # Use with: helm upgrade --install sentinel infra/helm/sentinel -f values-production.yaml ...
 #
-# Still requires real secrets via --set / sealed-secrets / existingSecret.
+# The chart generates its own internal secrets on the first install.
 
 image:
   # Replace with your registry, e.g. ghcr.io/org/sentinel
@@ -35,9 +35,6 @@ auth:
   cookieSecure: "true"
 
 features:
-  clusterEnvironment: "production"
-  executorLive: "false"
-  executorAllowedNamespaces: ""
   liveBusBackend: "redis"
   debug: "false"
 
@@ -50,11 +47,6 @@ redis:
 postgres:
   deploy: true
   storage: 20Gi
-
-# Langfuse Cloud tracing is on by default (tracing.enabled=true) — still
-# requires real, non-placeholder secrets.langfusePublicKey/langfuseSecretKey
-# via --set / sealed-secrets / existingSecret; the chart fails fast at
-# install time otherwise.
 
 networkPolicy:
   enabled: true

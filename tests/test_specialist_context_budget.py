@@ -215,7 +215,7 @@ def test_specialist_prompts_match_their_real_bounded_tool_contracts():
     kubernetes = (prompt_dir / "kubernetes_agent_prompt.txt").read_text(
         encoding="utf-8"
     )
-    assert 'label_selector="app=<exact service>", limit=20' in kubernetes
+    assert 'label_selector="<pod_label_selector from get_deployment_spec>", limit=20' in kubernetes
     assert "involved_object_name" in kubernetes and "limit=50" in kubernetes
     assert "tail_lines=100" in kubernetes
     assert "namespace scope is missing" in kubernetes

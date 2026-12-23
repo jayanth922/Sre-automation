@@ -79,6 +79,8 @@ SERVICE = "checkout-service"
 NAMESPACE = "meridian"
 ONSET = datetime(2026, 12, 18, 10, 1, tzinfo=timezone.utc)
 
+API_KEY = "sk-ant-dry-run-not-a-key"
+
 CONTEXT = ExecutionContext(
     organization_id=ORG,
     cluster_id=CLUSTER,
@@ -88,8 +90,18 @@ CONTEXT = ExecutionContext(
     llm_model=ANCHOR,
     llm_router_enabled=True,
     environment="production",
-    # Where a verified recovery's generated runbook is published.
-    credentials={"notion_api_key": "secret_dry_run_not_a_key", "notion_database_id": "dry-run-runbooks"},
+    live_fixes=True,
+    credentials={
+        "llm_api_key": API_KEY,
+        # Where a verified recovery's generated runbook is published.
+        "notion_api_key": "secret_dry_run_not_a_key",
+        "notion_database_id": "dry-run-runbooks",
+        # What an approved write needs.
+        "k8s_api_server": "https://k8s.dry-run:6443",
+        "k8s_token": "dry-run-k8s-token",
+        "github_repo": "dry-run/shop",
+        "github_token": "dry-run-github-token",
+    },
 )
 
 # The runbook's step-1 query, which is also its verification probe.
@@ -439,7 +451,6 @@ LANE_FINDINGS = {
 # ── The Anthropic Messages API, at the wire ──────────────────────────────────
 
 API_HOST = "api.anthropic.com"
-API_KEY = "sk-ant-dry-run-not-a-key"
 TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MAX_CACHE_BREAKPOINTS = 4
 SAMPLING = ("temperature", "top_p", "top_k")
@@ -1109,6 +1120,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
     h.network = NetworkGuard()
     h.network.install(monkeypatch)
 
+    import relay_credentials
     from temporalio import workflow as temporal_workflow
 
     from sre_agent import (
@@ -1128,6 +1140,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
         supervisor,
         temporal_client,
     )
+    from sre_agent.multitenant import relay_auth
     from sre_agent import metrics_profile as mp
     from sre_agent.model_accounting import get_model_accounting_recorder
     from sre_agent.verification import verify_alert_cleared
@@ -1164,8 +1177,6 @@ def dry_run(request, monkeypatch, tmp_path, server):
     env = {
         "PYTHON_DOTENV_DISABLED": "1",
         "LLM_PROVIDER": "anthropic",
-        "ANTHROPIC_API_KEY": API_KEY,
-        "EXECUTOR_LIVE": "true",
         "TEMPORAL_ENABLED": "true",
         "CHECKPOINTER_ENABLED": "true",
         "CHECKPOINTER_BACKEND": "postgres",
@@ -1187,7 +1198,16 @@ def dry_run(request, monkeypatch, tmp_path, server):
     # The cluster and Prometheus, as the ACT path reaches them.
     async def executor_caller(context):
         assert (str(context.organization_id), str(context.cluster_id)) == (ORG, CLUSTER)
-        return h.edge
+        headers = relay_auth.relay_headers("executor", context)
+
+        async def call(tool, args):
+            # Read per request, as the server does, whichever thread is calling.
+            relay_credentials.capture_relay_credentials(
+                (name.lower().encode(), value.encode()) for name, value in headers.items()
+            )
+            return await h.edge(tool, args)
+
+        return call
 
     async def metrics_caller(tool, args):
         h.metric_calls.append(tool)

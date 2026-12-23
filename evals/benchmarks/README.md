@@ -41,7 +41,7 @@ false-resolved.
 
 Requires the live stack with a connected cluster. The full OODA loop (which
 produces the `act_report` used by the remediation/severity/safety columns) runs
-by default — no flag. `EXECUTOR_LIVE=true` permits live execution only after
+by default — no flag. Fixes run on the cluster only when its Safety setting allows it, and then only after
 all policy gates pass, including a valid task-specific remediation calibration
 artifact or explicit human approval.
 

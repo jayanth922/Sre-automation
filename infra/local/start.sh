@@ -26,10 +26,8 @@ fi
 # blank/placeholder, whether .env was just created above or already existed
 # (e.g. from a manual `cp .env.example .env`). Checked by current value, not
 # by whether this script created the file, so it's idempotent and never
-# overwrites a real key you've already set. The LLM key is the one real
-# credential and is deliberately NOT generated here: the platform boots
-# without it (see src/sre_agent/provider_config.py) and it's set per-cluster
-# later from the dashboard's Settings page, or in this .env up front.
+# overwrites a real key you've already set. Everything else, the model key
+# included, is entered in the dashboard.
 GENERATED_ANY=0
 if grep -qE '^SECRET_KEY="?(sre_platform_dev_key_change_in_production)?"?$' "$repo_root/.env"; then
     GENERATED_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
@@ -46,25 +44,11 @@ if grep -qE '^MCP_SERVICE_TOKEN=""$' "$repo_root/.env"; then
     sed -i.bak "s|^MCP_SERVICE_TOKEN=\"\"\$|MCP_SERVICE_TOKEN=\"${GENERATED_MCP_TOKEN}\"|" "$repo_root/.env"
     GENERATED_ANY=1
 fi
-# Langfuse hard-requires both at boot (ENCRYPTION_KEY as a 64-hex-char/32-byte
-# key) and exits immediately if either is blank — while everything else in
-# the stack has no such requirement and stays healthy, which is why a blank
-# .env.example default here shows up as "only the langfuse containers exited."
-if grep -qE '^LANGFUSE_SALT=""$' "$repo_root/.env"; then
-    GENERATED_LANGFUSE_SALT="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-    sed -i.bak "s|^LANGFUSE_SALT=\"\"\$|LANGFUSE_SALT=\"${GENERATED_LANGFUSE_SALT}\"|" "$repo_root/.env"
-    GENERATED_ANY=1
-fi
-if grep -qE '^LANGFUSE_ENCRYPTION_KEY=""$' "$repo_root/.env"; then
-    GENERATED_LANGFUSE_ENC_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-    sed -i.bak "s|^LANGFUSE_ENCRYPTION_KEY=\"\"\$|LANGFUSE_ENCRYPTION_KEY=\"${GENERATED_LANGFUSE_ENC_KEY}\"|" "$repo_root/.env"
-    GENERATED_ANY=1
-fi
 rm -f "$repo_root/.env.bak"
 
 if [ "$GENERATED_ANY" = "1" ]; then
-    echo -e "${GREEN}✅ .env internal secrets auto-generated (SECRET_KEY / CREDENTIAL_ENCRYPTION_KEY / MCP_SERVICE_TOKEN / LANGFUSE_SALT / LANGFUSE_ENCRYPTION_KEY, whichever were still blank).${NC}"
-    echo -e "${YELLOW}   No LLM key yet? That's fine — add ANTHROPIC_API_KEY later, in .env or per-cluster in the dashboard.${NC}"
+    echo -e "${GREEN}✅ .env internal secrets auto-generated (SECRET_KEY / CREDENTIAL_ENCRYPTION_KEY / MCP_SERVICE_TOKEN, whichever were still blank).${NC}"
+    echo -e "${YELLOW}   Model, Slack, Langfuse and cluster keys are entered in the dashboard.${NC}"
 fi
 
 # The edge MCP stack is a second, independently deployable Docker Compose
@@ -75,7 +59,6 @@ EDGE_DIR="$repo_root/services/edge_mcp_servers"
 if [ ! -f "$EDGE_DIR/.env" ] && [ -f "$EDGE_DIR/.env.example" ]; then
     cp "$EDGE_DIR/.env.example" "$EDGE_DIR/.env"
     echo -e "${GREEN}✅ services/edge_mcp_servers/.env created.${NC}"
-    echo -e "${YELLOW}   For code context, save a GitHub repository and token per cluster in the dashboard, or set GITHUB_TOKEN and GITHUB_REPO there.${NC}"
 fi
 # Both files hold secrets this script generates or syncs. A plain cp takes the
 # caller's umask, and a Codespace's default ACL makes that 0666, so set the

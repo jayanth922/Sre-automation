@@ -32,9 +32,9 @@ POD = {"expected_uid": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, saved):
+    saved(namespace="demo-app")
     for k in (
-        "EXECUTOR_ALLOWED_NAMESPACES",
         "EXECUTOR_MIN_REPLICAS",
         "EXECUTOR_ALLOWED_ENV_KEYS",
         "EXECUTOR_MAX_ENV_KEYS",
@@ -50,7 +50,7 @@ def test_restart_in_allowed_namespace_ok():
 
 def test_disallowed_namespace_refused():
     ok, reason = guardrail_check("restart", "kube-system")
-    assert ok is False and "allow-list" in reason
+    assert ok is False and "not this cluster's own" in reason
 
 
 def test_unknown_action_refused():
@@ -73,10 +73,18 @@ def test_scale_missing_replicas_refused():
     assert ok is False and "replicas" in reason
 
 
-def test_custom_namespace_allow_list(monkeypatch):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "prod-a, prod-b")
+def test_only_the_requesting_clusters_namespace_is_allowed(saved, monkeypatch):
+    # An env list from an older install must not widen it.
+    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "demo-app")
+    saved(namespace="prod-a")
     assert guardrail_check("restart", "prod-a", TEMPLATE)[0] is True
     assert guardrail_check("restart", "demo-app", TEMPLATE)[0] is False
+
+
+def test_a_request_naming_no_namespace_can_write_nowhere(saved):
+    saved()
+    for namespace in ("demo-app", "", "default"):
+        assert guardrail_check("restart", namespace, TEMPLATE)[0] is False
 
 
 def test_custom_min_replicas_floor(monkeypatch):
@@ -92,7 +100,7 @@ def test_recreate_pod_in_allowed_namespace_ok():
 
 def test_recreate_pod_disallowed_namespace_refused():
     ok, reason = guardrail_check("recreate_pod", "kube-system")
-    assert ok is False and "allow-list" in reason
+    assert ok is False and "not this cluster's own" in reason
 
 
 def test_env_patch_with_plain_flags_ok():

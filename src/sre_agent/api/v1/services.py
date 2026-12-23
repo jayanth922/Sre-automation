@@ -8,7 +8,6 @@ return nulls rather than synthetic data.
 import asyncio
 import logging
 import math
-import os
 import re
 import time
 import uuid
@@ -32,20 +31,7 @@ router = APIRouter(
 )
 
 
-def _github_token(cluster: Any) -> Optional[str]:
-    """The credential the agent will actually use, in the order it uses it.
-
-    Settings stores an encrypted per-cluster PAT and
-    `ExecutionContext.from_cluster` reads it. A preflight that consults only
-    `GITHUB_TOKEN` therefore grades a credential nobody uses: red for a tenant
-    who configured one correctly, green for a tenant who configured nothing on
-    a host that exports the variable. The env var stays as a fallback for
-    single-tenant local runs, where `from_environment` is the context in play.
-    """
-    return getattr(cluster, "github_token", None) or os.getenv("GITHUB_TOKEN")
-
-
-def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) -> tuple[bool, str]:
+def _github_verdict(status_code: int, *, saved_token: bool) -> tuple[bool, str]:
     """(healthy, detail) for a repository probe, naming the credential it used.
 
     "Repo accessible." was the answer for a public repository with no token
@@ -54,20 +40,31 @@ def _github_verdict(status_code: int, *, saved_token: bool, host_token: bool) ->
     if status_code == 200:
         if saved_token:
             return True, "Repo accessible."
-        if host_token:
-            return True, "Repo accessible with this server's own token. None is saved for this cluster."
         return True, (
             "Public repo, read without a token, so GitHub allows about 60 requests an hour. "
             "Save a token to lift that."
         )
     if status_code in (401, 403):
-        if saved_token or host_token:
+        if saved_token:
             return False, "Token missing or invalid."
         return False, "GitHub refused a read without a token. Save a token for this cluster."
     if status_code == 404:
-        if saved_token or host_token:
+        if saved_token:
             return False, "Repo not found — check the name or the token's scope."
         return False, "Repo not found — check the name, or save a token if the repo is private."
+    return False, f"Responded {status_code}."
+
+
+def _github_push_verdict(status_code: int) -> tuple[bool, str]:
+    """(healthy, detail) for whether the saved token may push to the repository."""
+    if status_code == 200:
+        return True, "The saved token may push branches. Opening the pull request also needs its pull request permission."
+    if status_code == 401:
+        return False, "GitHub does not accept the saved token."
+    if status_code == 403:
+        return False, "The saved token can only read. Give it write access to code and pull requests."
+    if status_code == 404:
+        return False, "Repo not found — check the name or the token's scope."
     return False, f"Responded {status_code}."
 
 
@@ -94,8 +91,8 @@ def _failure_reason(exc: BaseException) -> str:
 def _executor_verdict(payload: Optional[Dict[str, Any]], namespace: str) -> tuple[Optional[bool], str]:
     """(healthy, detail) for the executor's write-path report on one namespace.
 
-    The executor is the only process that writes to Kubernetes, with its own
-    service account, so this grades that path and not the evidence reads.
+    The executor is the only process that writes to Kubernetes, with the token
+    saved for the cluster, so this grades what that token may change.
     """
     if payload is None:
         return False, "The executor's answer could not be read."
@@ -103,23 +100,20 @@ def _executor_verdict(payload: Optional[Dict[str, Any]], namespace: str) -> tupl
         return False, f"The executor cannot reach the Kubernetes API: {payload.get('detail') or 'no reason given'}."
     allowed = [str(n) for n in payload.get("allowed_namespaces") or []]
     if namespace not in allowed:
-        return False, (
-            f"{namespace} is not on the executor's namespace allow-list "
-            f"({', '.join(allowed) or 'empty'}), so every write there is refused."
-        )
+        return False, f"The executor did not accept {namespace} as this cluster's namespace, so every write there is refused."
     permissions = payload.get("permissions")
     if not isinstance(permissions, dict) or not permissions:
         return None, (
-            f"Connected, and {namespace} is on the allow-list. This executor build does not "
-            "report its permissions, so whether its writes would be allowed is unknown."
+            "Connected. This executor build does not report its permissions, so whether "
+            f"writes to {namespace} would be allowed is unknown."
         )
     denied = [name for name, ok in permissions.items() if ok is not True]
     if denied:
         return False, (
-            f"Connected, but the executor's service account may not {', '.join(denied)} "
+            f"Connected, but the saved Kubernetes token may not {', '.join(denied)} "
             f"in {namespace}, so writes there will fail."
         )
-    return True, f"Connected. {namespace} is on the allow-list, and the executor may {', '.join(permissions)} there."
+    return True, f"Connected. The saved Kubernetes token may {', '.join(permissions)} in {namespace}."
 
 
 def _llm_verdict(
@@ -128,15 +122,8 @@ def _llm_verdict(
     model: Optional[str],
     replaced: Optional[str],
     routed: bool,
-    saved_key: bool,
 ) -> tuple[bool, str]:
-    """(healthy, detail) for an Anthropic models probe, naming the key it used.
-
-    Without a key saved for the cluster the agent falls back to this server's
-    own ANTHROPIC_API_KEY, exactly as the GitHub check falls back to the host's
-    token, so the detail says which one answered.
-    """
-    whose = "" if saved_key else " This server's own key answered: none is saved for this cluster."
+    """(healthy, detail) for a models probe made with the cluster's key."""
     if status_code == 200:
         if model:
             detail = f"Key accepted, and {model} is available to it."
@@ -146,24 +133,26 @@ def _llm_verdict(
             detail = "Key accepted. The router picks a model for each task."
         else:
             detail = "Key accepted. No model is pinned for this cluster."
-        return True, detail + whose
+        return True, detail
     if status_code == 401:
-        if saved_key:
-            return False, "Key rejected (401). Save a valid key on the AI & metrics tab."
-        return False, "No key is saved for this cluster, and this server's own key was rejected (401)."
+        return False, "Key rejected (401). Save a valid key on the AI & metrics tab."
     if status_code == 403:
-        return False, "The key may not use the API (403)." + whose
+        return False, "The key may not use the API (403)."
     if status_code == 404 and model:
-        return False, f"Key accepted, but {model} is not available to it. Pick another on the AI & metrics tab." + whose
-    return False, f"Anthropic responded {status_code}." + whose
+        return False, f"Key accepted, but {model} is not available to it. Pick another on the AI & metrics tab."
+    return False, f"Anthropic responded {status_code}."
 
 
 _EXECUTOR_PROBE_SECONDS = 8.0
 
 
 async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
-    """The write path: the executor MCP server, its allow-list and its RBAC."""
-    from sre_agent.execution_context import ExecutionContext, operator_mcp_endpoints
+    """The write path: the executor MCP server and what the saved token may do."""
+    from sre_agent.execution_context import (
+        ExecutionContext,
+        cluster_credentials,
+        operator_mcp_endpoints,
+    )
     from sre_agent.executor import _structured_payload, build_executor_tool_caller
     from sre_agent.namespace_scope import namespace_required
 
@@ -173,6 +162,9 @@ async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
         if namespace_required():
             return _conn_row(name, False, False, "No namespace set, so the agent refuses to work on this cluster. Set one on the Infrastructure tab.")
         return _conn_row(name, False, None, "No namespace set. Set one on the Infrastructure tab to check the write path into it.")
+    credentials = cluster_credentials(cluster)
+    if not (credentials.get("k8s_api_server") and credentials.get("k8s_token")):
+        return _conn_row(name, False, False, "No Kubernetes API server and token saved, so the agent can neither read nor change this cluster. Save them on the Infrastructure tab.")
     endpoint = operator_mcp_endpoints().get("executor")
     if not endpoint:
         return _conn_row(name, False, False, "This server has no executor configured (MCP_EXECUTOR_URI), so no write can run.")
@@ -183,6 +175,7 @@ async def _check_kubernetes_writes(cluster: Any) -> Dict[str, Any]:
         organization_id=str(cluster.org_id),
         cluster_id=str(cluster.id),
         mcp_endpoints={"executor": endpoint},
+        credentials=credentials,
         namespace=namespace,
     )
 
@@ -224,19 +217,18 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
             return _conn_row(name, False, False, "No provider set, so no investigation can start. Choose one on the AI & metrics tab.")
         return _conn_row(name, True, False, str(exc))
 
-    saved_key = llm.get("api_key")
-    key = saved_key or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    key = llm.get("api_key")
     try:
         validate_provider_credentials(llm["provider"], api_key=key)
     except ProviderConfigError:
-        return _conn_row(name, False, False, "No API key: none is saved for this cluster and this server has none. Save one on the AI & metrics tab.")
+        return _conn_row(name, False, False, "No API key saved, so no investigation can start. Save one on the AI & metrics tab.")
 
     model, replaced = llm.get("model"), None
     if model:
         resolution = model_catalog.resolve(model)
         model = resolution.model_id.rsplit("/", 1)[-1]
         replaced = resolution.replaced.rsplit("/", 1)[-1] if resolution.replaced else None
-    base = model_endpoint(llm.get("base_url"), saved_key) or ANTHROPIC_API_BASE
+    base = model_endpoint(llm.get("base_url"), key) or ANTHROPIC_API_BASE
     url = f"{base}/v1/models/{quote(model, safe='')}" if model else f"{base}/v1/models"
     try:
         r = await client.get(
@@ -251,9 +243,14 @@ async def _check_llm(cluster: Any, client: httpx.AsyncClient) -> Dict[str, Any]:
         model=model,
         replaced=replaced,
         routed=bool(getattr(cluster, "llm_router_enabled", False)),
-        saved_key=bool(saved_key),
     )
     return _conn_row(name, True, ok, detail)
+
+
+_METRICS_NOT_CHOSEN = (
+    "This cluster's metric names are not chosen yet. In Settings, open AI & metrics "
+    "and choose Suggest from Prometheus, then save."
+)
 
 
 def _conn_row(name: str, configured: bool, ok: Optional[bool], detail: str) -> Dict[str, Any]:
@@ -367,10 +364,10 @@ async def get_cluster_services(
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     try:
         mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     return await fetch_service_health(cluster)
 
@@ -416,10 +413,10 @@ async def get_service_budgets(
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     try:
         cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     target = mp.slo_target(cfg)
     if target is None or not 0 < target < 1:
@@ -482,10 +479,10 @@ def _trend_series(points: Dict[int, float], stamps: range, dp: int) -> List[Opti
 def _profile(cluster: models.Cluster) -> Dict[str, str]:
     try:
         return mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
 
 
@@ -571,28 +568,32 @@ async def get_cluster_trends(
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
     """The cluster-wide signals of `/metrics` over the last hours. One signal
-    that cannot be read is empty; it does not take the others with it."""
+    that cannot be read is empty; it does not take the others with it. CPU is
+    left out when this cluster saved no query for it."""
     cluster = await _load_cluster(cluster_id, user, db)
     base = _prom_base(cluster)
     if not base:
         raise HTTPException(status_code=503, detail="No Prometheus endpoint configured for this cluster.")
     cfg = _profile(cluster)
     stamps = _trend_window(hours)
-    queries = (mp.q_error_rate(cfg), mp.q_latency_p95(cfg), mp.q_cpu(cfg))
+    queries = {"errors": mp.q_error_rate(cfg), "latency": mp.q_latency_p95(cfg)}
+    if cpu_query := mp.q_cpu(cfg):
+        queries["cpu"] = cpu_query
     async with tenant_client(10.0) as client:
         found = await asyncio.gather(
-            *(_query_range(client, base, q, stamps) for q in queries), return_exceptions=True
+            *(_query_range(client, base, q, stamps) for q in queries.values()), return_exceptions=True
         )
     if all(isinstance(f, BaseException) for f in found):
         raise HTTPException(status_code=502, detail=f"Couldn't read the cluster's history: {_failure_reason(found[0])}.")
-    errors, latency, cpu = ({} if isinstance(f, BaseException) else f for f in found)
+    digits = {"errors": 2, "latency": 0, "cpu": 2}
     return {
         "start": stamps[0],
         "end": stamps[-1],
         "step_seconds": stamps.step,
-        "errors": _trend_series(errors, stamps, 2),
-        "latency": _trend_series(latency, stamps, 0),
-        "cpu": _trend_series(cpu, stamps, 2),
+        **{
+            name: _trend_series({} if isinstance(f, BaseException) else f, stamps, digits[name])
+            for name, f in zip(queries, found)
+        },
     }
 
 
@@ -627,7 +628,9 @@ async def get_alert_rules(
         if rule.get("type", "alerting") != "alerting":
             continue
         labels = rule.get("labels") or {}
-        service = labels.get("service") or ""
+        service = mp.alert_service(
+            labels, mp.service_label(cluster.metrics_config)
+        ) or ""
         rows.append(
             {
                 "name": rule.get("name"),
@@ -660,7 +663,7 @@ async def get_cluster_connections(
     # No platform-wide fallback: each cluster states its own Loki URL.
     loki = (cluster.loki_url or "").rstrip("/")
     repo = cluster.github_repo
-    gh_token = _github_token(cluster)
+    gh_token = cluster.github_token
     notion_db = cluster.notion_database_id
     notion_key = cluster.notion_api_key
     org = await crud.get_org_by_id(db, user.org_id)
@@ -698,12 +701,29 @@ async def get_cluster_connections(
             r = await client.get(f"https://api.github.com/repos/{repo}", headers=headers)
             healthy, detail = _github_verdict(
                 r.status_code,
-                saved_token=bool(getattr(cluster, "github_token", None)),
-                host_token=bool(gh_token),
+                saved_token=bool(gh_token),
             )
             return _row("GitHub", True, healthy, detail)
         except Exception as e:
             return _row("GitHub", True, False, f"Unreachable: {_failure_reason(e)}.")
+
+    async def check_github_push(client):
+        name = "GitHub (pull requests)"
+        if not repo:
+            return _row(name, False, None, "No repo set — the agent cannot propose code changes.")
+        if not gh_token:
+            return _row(name, False, None, "No token saved — the agent cannot open pull requests.")
+        try:
+            # What `git push` asks first. It answers whether a push would be
+            # allowed and changes nothing.
+            r = await client.get(
+                f"https://github.com/{repo}.git/info/refs",
+                params={"service": "git-receive-pack"},
+                auth=("x-access-token", gh_token),
+            )
+            return _row(name, True, *_github_push_verdict(r.status_code))
+        except Exception as e:
+            return _row(name, True, False, f"Unreachable: {_failure_reason(e)}.")
 
     async def check_notion(client):
         if not (notion_db and notion_key):
@@ -757,18 +777,19 @@ async def get_cluster_connections(
         httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client,
         tenant_client(4.0) as own,
     ):
-        prom_r, loki_r, k8s_r, llm_r, gh_r, notion_r, slack_r = await asyncio.gather(
+        prom_r, loki_r, k8s_r, llm_r, gh_r, push_r, notion_r, slack_r = await asyncio.gather(
             check_prometheus(own),
             check_loki(own),
             _check_kubernetes_writes(cluster),
             _check_llm(cluster, own),
             check_github(client),
+            check_github_push(client),
             check_notion(client),
             check_slack(client),
         )
 
     return {
-        "checks": [prom_r, loki_r, check_alerts(), k8s_r, llm_r, gh_r, notion_r, slack_r],
+        "checks": [prom_r, loki_r, check_alerts(), k8s_r, llm_r, gh_r, push_r, notion_r, slack_r],
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -779,7 +800,8 @@ async def get_cluster_metrics(
     user: models.User = Depends(get_current_user_and_org),
     db: AsyncSession = Depends(database.get_db),
 ) -> Dict[str, Any]:
-    """Cluster-wide golden signals (error %, p95 latency, CPU, memory)."""
+    """Cluster-wide golden signals (error %, p95 latency), and CPU and memory
+    when this cluster saved a query for them."""
     cluster = await _load_cluster(cluster_id, user, db)
     base = _prom_base(cluster)
     if not base:
@@ -787,21 +809,24 @@ async def get_cluster_metrics(
 
     try:
         cfg = mp.resolve(cluster.metrics_config, cluster.namespace)
-    except mp.MetricsProfileNotConfigured as exc:
+    except mp.MetricsProfileNotConfigured:
         raise HTTPException(
             status_code=503,
-            detail=f"Observability profile is not fully configured: missing {', '.join(exc.missing)}. Set these in Settings -> AI & metrics.",
+            detail=_METRICS_NOT_CHOSEN,
         )
     async with tenant_client(6.0) as client:
         errors = await _query_scalar(client, base, mp.q_error_rate(cfg))
         latency = await _query_scalar(client, base, mp.q_latency_p95(cfg))
-        cpu = await _query_scalar(client, base, mp.q_cpu(cfg))
-        mem = await _query_scalar(client, base, mp.q_mem(cfg))
+        usage = {
+            name: await _query_scalar(client, base, query)
+            for name, query in (("cpu", mp.q_cpu(cfg)), ("mem", mp.q_mem(cfg)))
+            if query
+        }
 
     def r(v: Optional[float], dp: int = 2) -> Optional[float]:
         return None if v is None or v != v else round(v, dp)
 
-    return {"errors": r(errors), "latency": r(latency, 0), "cpu": r(cpu), "mem": r(mem)}
+    return {"errors": r(errors), "latency": r(latency, 0), **{k: r(v) for k, v in usage.items()}}
 
 
 def _window_seconds(window: Optional[str]) -> int:
@@ -821,12 +846,16 @@ async def cluster_nl_query(
     arbitrary code), then runs the *validated* query against this cluster's
     Prometheus. A cluster without a complete profile gets a reason, not an
     answer computed from some other application's metric names."""
-    from sre_agent.nl_query import plan_for_profile
-
     cluster = await _load_cluster(cluster_id, user, db)
     question = str((payload or {}).get("question", "")).strip()
     if not question:
         raise HTTPException(status_code=400, detail="question is required")
+    return await ask_metrics(cluster, question)
+
+
+async def ask_metrics(cluster: Any, question: str) -> Dict[str, Any]:
+    """Plan, check and run one metric question on `cluster`. Also behind Slack."""
+    from sre_agent.nl_query import plan_for_profile
 
     result: Dict[str, Any] = {
         "question": question,

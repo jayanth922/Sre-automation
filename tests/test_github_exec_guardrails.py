@@ -21,39 +21,35 @@ sys.modules[_spec.name] = g
 _spec.loader.exec_module(g)
 
 
-@pytest.fixture(autouse=True)
-def _clean(monkeypatch):
-    for k in ("GITHUB_EXEC_ALLOWED_REPOS", "GITHUB_REPO"):
-        monkeypatch.delenv(k, raising=False)
-
-
-def test_revert_allowed_with_identifier(monkeypatch):
-    monkeypatch.setenv("GITHUB_EXEC_ALLOWED_REPOS", "org/repo")
-    ok, _ = g.guardrail_check("create_revert_pr", "org/repo", {"identifier": "abc123"})
+def test_revert_allowed_with_identifier():
+    ok, _ = g.guardrail_check(
+        "create_revert_pr", "org/repo", {"identifier": "abc123"}, has_token=True
+    )
     assert ok is True
 
 
-def test_revert_requires_identifier(monkeypatch):
-    monkeypatch.setenv("GITHUB_EXEC_ALLOWED_REPOS", "org/repo")
-    ok, reason = g.guardrail_check("create_revert_pr", "org/repo", {})
+def test_revert_requires_identifier():
+    ok, reason = g.guardrail_check("create_revert_pr", "org/repo", {}, has_token=True)
     assert ok is False and "commit_sha or pr_number" in reason
 
 
-def test_empty_allow_list_refuses_writes():
-    ok, reason = g.guardrail_check("create_revert_pr", "org/repo", {"identifier": "abc"})
-    assert ok is False
-    assert "empty allow-list" in reason or "ALLOWED_REPOS" in reason
+@pytest.mark.parametrize(
+    "repo, has_token, reason",
+    [
+        ("", True, "no GitHub repository"),
+        ("org/repo", False, "no GitHub token"),
+        ("--repo=x", True, "owner/name"),
+        ("org/repo/../other", True, "owner/name"),
+    ],
+)
+def test_an_unusable_target_is_refused(repo, has_token, reason):
+    ok, said = g.guardrail_check("comment_on_pr", repo, {"pr_number": 1}, has_token=has_token)
+    assert ok is False and reason in said
 
 
 def test_disallowed_action_refused():
-    ok, reason = g.guardrail_check("force_push", "org/repo", {})
+    ok, reason = g.guardrail_check("force_push", "org/repo", {}, has_token=True)
     assert ok is False and "allow-list" in reason
-
-
-def test_repo_allow_list(monkeypatch):
-    monkeypatch.setenv("GITHUB_EXEC_ALLOWED_REPOS", "org/a, org/b")
-    assert g.guardrail_check("comment_on_pr", "org/a", {"pr_number": 1})[0] is True
-    assert g.guardrail_check("comment_on_pr", "org/c", {"pr_number": 1})[0] is False
 
 
 if __name__ == "__main__":

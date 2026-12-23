@@ -30,8 +30,8 @@ the same persisted gates and mutation boundary as the API.
   to incidents, and routes replies.
 - [`war_room_service.py`](../../src/sre_agent/war_room_service.py) opens threads,
   persists mappings, and forwards incident events.
-- [`nl_query.py`](../../src/sre_agent/nl_query.py) validates bounded PromQL
-  templates before execution.
+- [`nl_query.py`](../../src/sre_agent/nl_query.py) answers metric questions
+  from the metric names saved for the cluster, and checks each query before it runs.
 
 ## Configuration
 
@@ -46,8 +46,7 @@ An admin connects Slack on the Team page:
 Saving checks both tokens, posts one message to the channel, and starts
 listening without a restart. Tokens are stored encrypted and never returned. The
 page then says whether replies are heard and which admins have a matching Slack
-account. `SLACK_APP_TOKEN` still works as a fallback for an organization that
-has saved only a bot token.
+account. No Slack token is read from the environment.
 
 Do not place real Slack tokens in documentation, fixtures, screenshots, or
 terminal captures. The bot is optional and failures to post must not change the

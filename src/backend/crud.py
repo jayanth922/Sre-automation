@@ -245,6 +245,7 @@ async def create_cluster(
         loki_url=cluster.loki_url,
         k8s_api_server=cluster.k8s_api_server,
         k8s_token=cluster.k8s_token,
+        k8s_ca_cert=cluster.k8s_ca_cert or None,
         github_token=cluster.github_token,
         github_repo=cluster.github_repo,
         notion_api_key=cluster.notion_api_key,
@@ -264,6 +265,7 @@ async def create_cluster(
         # cluster created as production unlabelled and on the default TTL.
         environment=cluster.environment or None,
         approval_ttl_minutes=cluster.approval_ttl_minutes or None,
+        live_fixes_enabled=bool(cluster.live_fixes_enabled),
     )
     if db_cluster.llm_provider:
         from sre_agent.cluster_context import resolve_authorized_llm
@@ -320,11 +322,13 @@ async def update_cluster(
         "loki_url",
         "k8s_api_server",
         "k8s_token",
+        "k8s_ca_cert",
         "github_token",
         "github_repo",
         "notion_api_key",
         "notion_database_id",
         "llm_router_enabled",
+        "live_fixes_enabled",
     ):
         if field in data and data[field] is not None:
             setattr(cluster, field, data[field])
@@ -369,6 +373,7 @@ async def update_cluster(
         "prometheus_url",
         "loki_url",
         "k8s_api_server",
+        "k8s_ca_cert",
         "github_repo",
         "notion_database_id",
         "namespace",
@@ -376,6 +381,7 @@ async def update_cluster(
         "llm_model",
         "llm_base_url",
         "llm_router_enabled",
+        "live_fixes_enabled",
     }
     if credential_fields.intersection(data):
         cluster.key_version = crypto.current_key_version()
@@ -512,7 +518,7 @@ async def lock_incident_dedup(db: AsyncSession, cluster_id: Any, title: str) -> 
     API more than once at a time. Sequentially the dedup is airtight; run
     concurrently, every request's lookup returns nothing before any of them
     commits, and each opens its own incident. That is how one
-    ``InventorySlowQueries`` firing produced three incidents 330 ms apart —
+    a slow-query alert firing produced three incidents 330 ms apart —
     three Slack war rooms, three investigations and three approval prompts for
     one condition, on a product where Slack is the only channel.
 

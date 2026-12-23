@@ -42,10 +42,7 @@ def test_env_example_ships_no_seed_account():
     ):
         assert dead not in text, dead
 
-    # CLUSTER_TOKEN survives the cull: agent_runtime.py reads it for the
-    # self-hosted single-cluster runtime. It must still ship empty.
-    assert 'CLUSTER_TOKEN=""' in text
-    assert not re.search(r'CLUSTER_TOKEN="cl_[0-9a-f]{20,}"', text)
+    assert not re.search(r"\bCLUSTER_TOKEN\b", text)
 
 
 def test_env_example_is_declared_optional():

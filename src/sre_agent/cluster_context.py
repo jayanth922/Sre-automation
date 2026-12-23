@@ -69,9 +69,8 @@ def model_endpoint(base_url: Optional[str], api_key: Optional[str]) -> Optional[
     """The API root model calls go to, or None for Anthropic's own.
 
     Refuses an address Sentinel will not call, and an endpoint without a key of
-    its own: every client falls back to ``ANTHROPIC_API_KEY`` when given none,
-    which would send the deployment's key to a host the tenant chose. A
-    trailing ``/v1`` is dropped because the clients add it themselves.
+    its own: the SDK clients read ``ANTHROPIC_API_KEY`` when given none, which
+    would send that key to a host the tenant chose. A trailing ``/v1`` is dropped because the clients add it themselves.
     """
     if not base_url or not str(base_url).strip():
         return None
@@ -81,8 +80,7 @@ def model_endpoint(base_url: Optional[str], api_key: Optional[str]) -> Optional[
         raise UnauthorizedLLMConfigError(str(exc)) from exc
     if not api_key or not str(api_key).strip():
         raise UnauthorizedLLMConfigError(
-            "This LLM base URL has no API key of its own. Save the key for that "
-            "address: Sentinel does not send this server's key to it."
+            "This LLM base URL has no API key saved. Save the key for that address."
         )
     return checked.removesuffix("/v1").rstrip("/")
 
@@ -117,7 +115,11 @@ def resolve_llm(cluster: Any) -> Dict[str, Optional[str]]:
         "base_url": _attr(cluster, "llm_base_url")
         or (os.getenv("LLM_BASE_URL") if use_env_fallbacks else None),
         "api_key": _attr(cluster, "llm_api_key")
-        or (os.getenv("LLM_API_KEY") if use_env_fallbacks else None),
+        or (
+            (os.getenv("LLM_API_KEY") or os.getenv("ANTHROPIC_API_KEY"))
+            if use_env_fallbacks
+            else None
+        ),
     }
 
 
@@ -131,9 +133,8 @@ def authorize_llm(
     resolved_provider = (provider or "").strip().lower()
     if not resolved_provider:
         raise UnauthorizedLLMConfigError(
-            "No LLM provider configured for this cluster. Set one explicitly "
-            "in cluster Settings (or LLM_PROVIDER for local/self-hosted mode "
-            "with no bound cluster) — there is no silent platform default."
+            "No model is set up for this cluster. Choose one and enter its key "
+            "in the cluster's settings, then investigate again."
         )
     if resolved_provider not in SUPPORTED_LLM_PROVIDERS:
         raise UnauthorizedLLMConfigError(
@@ -189,8 +190,7 @@ def bind_cluster_llm(source: Any) -> Tuple[Any, Any, Any]:
 
     ``source`` is a cluster row or an ``ExecutionContext``. The values travel
     in context variables (never in the checkpointed state), so an entry point
-    that does not bind them silently uses the deployment's own key, default
-    model and endpoint instead. Bind all three together: a key bound without
+    that does not bind them has no key and its model calls are refused. Bind all three together: a key bound without
     its URL would be sent to the wrong host. Returns tokens for
     ``reset_cluster_llm``.
     """

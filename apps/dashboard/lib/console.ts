@@ -12,15 +12,19 @@ export interface Cluster {
   prometheus_url: string | null
   loki_url: string | null
   k8s_api_server: string | null
+  k8s_ca_cert?: string | null
   github_repo: string | null
   notion_database_id: string | null
   metrics_config: string | null
   namespace: string | null
   llm_provider: string | null
+  llm_key_saved?: boolean
   llm_model: string | null
   llm_base_url: string | null
   llm_router_enabled: boolean
-  // null = inheriting the deployment default rather than holding a value.
+  // Whether approved fixes are carried out, or only rehearsed.
+  live_fixes_enabled?: boolean
+  // null = not set: production, and 30 minutes.
   environment: string | null
   approval_ttl_minutes: number | null
 }
@@ -163,6 +167,7 @@ export interface ServiceBudgets {
 }
 
 const spanOf = (hours: number) => {
+  if (hours < 1) return "first hour"
   const n = Math.round(hours >= 48 ? hours / 24 : hours)
   return `${n} ${hours >= 48 ? "day" : "hour"}${n === 1 ? "" : "s"}`
 }
@@ -211,8 +216,9 @@ export function budgetHistory(b: ServiceBudgets): string | null {
 export interface MetricsSnapshot {
   latency: number | null
   errors: number | null
-  cpu: number | null
-  mem: number | null
+  /** Absent when the cluster saved no query for it. */
+  cpu?: number | null
+  mem?: number | null
 }
 
 export interface Analytics {
@@ -302,7 +308,7 @@ export interface ClusterTrends {
   step_seconds: number
   errors: (number | null)[]
   latency: (number | null)[]
-  cpu: (number | null)[]
+  cpu?: (number | null)[]
 }
 
 /** Failure and p95 levels at which the API calls a service degraded or critical. */
@@ -485,7 +491,7 @@ export function incidentService(title: string): string | null {
 
 /**
  * An incident's title for reading: the alert name in words, with the service
- * apart from it. "[checkout-service] CheckoutHighErrorRate" becomes "Checkout
+ * apart from it. "[orders-api] OrdersHighErrorRate" becomes "Orders
  * high error rate". A title someone typed is left exactly as it is.
  */
 export function incidentName(title: string): string {

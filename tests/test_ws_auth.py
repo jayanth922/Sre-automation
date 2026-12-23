@@ -134,9 +134,11 @@ def test_dashboard_websocket_uses_the_console_origin_on_every_deploy():
     assert "wsBase" not in values
 
 
-def test_helm_rejects_missing_or_placeholder_signing_key():
+def test_helm_generates_a_missing_signing_key_and_rejects_a_placeholder():
     src = (
         _ROOT / "infra" / "helm" / "sentinel" / "templates" / "secret.yaml"
     ).read_text()
-    assert 'eq $secretKey "change-me-to-a-long-random-string"' in src
-    assert 'fail "secrets.secretKey must be set' in src
+    assert '"SECRET_KEY" (randAlphaNum 64)' in src
+    assert 'contains "change-me"' in src and "fail (printf" in src
+    values = (_ROOT / "infra" / "helm" / "sentinel" / "values.yaml").read_text()
+    assert '  secretKey: ""\n' in values

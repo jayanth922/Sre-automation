@@ -233,7 +233,11 @@ class Platform:
 
     def relayed(self):
         """The headers the run's MCP tools were opened with."""
-        return self.mcp_configs[-1]["k8s"]["headers"]
+        return {
+            name: value
+            for server in self.mcp_configs[-1].values()
+            for name, value in server["headers"].items()
+        }
 
 
 @pytest.fixture
@@ -304,6 +308,7 @@ def saved_cluster(h, monkeypatch, engine, open_session):
                 llm_provider="anthropic",
                 llm_model=dry.ANCHOR,
                 llm_api_key=dry.API_KEY,
+                live_fixes_enabled=True,
                 environment="production",
                 k8s_api_server="https://k8s.before",
                 k8s_token="k8s-before",
@@ -332,12 +337,9 @@ def saved_cluster(h, monkeypatch, engine, open_session):
 
     # A fresh cache, and MCP servers that answer from the dry run's world.
     monkeypatch.setattr(agent_runtime, "_runtime_cache", runtime_cache.AgentRuntimeCache())
-    for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS"):
+    for name in ("K8S", "METRICS", "LOGS", "RUNBOOKS", "GITHUB"):
         monkeypatch.setenv(f"MCP_{name}_URI", f"http://mcp.dry-run/{name.lower()}")
     monkeypatch.setenv("MCP_SERVICE_TOKEN", "dry-run-service-token")
-    # What the deployment writes to: the targets saved before each test.
-    monkeypatch.setenv("EXECUTOR_K8S_API_SERVER", "https://K8S.before:443/")
-    monkeypatch.setenv("GITHUB_REPO", "Before/repo")
 
     class McpClient:
         def __init__(self, config):
@@ -499,6 +501,28 @@ def test_read_credentials_reach_the_tool_servers(platform, field, value, header)
     run(body())
 
 
+def test_the_saved_ca_certificate_reaches_the_kubernetes_servers(platform):
+    import base64
+    import ssl
+
+    import certifi
+
+    der = ssl.create_default_context(cafile=certifi.where()).get_ca_certs(binary_form=True)[0]
+    pem = ssl.DER_cert_to_PEM_cert(der)
+    path = f"/api/v1/clusters/{CLUSTER}"
+
+    async def body():
+        await platform.save(k8s_ca_cert=pem)
+        await platform.cache_runtime()
+        sent = platform.relayed()["X-Sentinel-Relay-K8s-Ca"]
+        assert base64.b64decode(sent).decode().strip() == pem.strip()
+        await platform.call("PATCH", path, {"k8s_ca_cert": "not a certificate"}, status=422)
+        # A token must not travel in the clear.
+        await platform.call("PATCH", path, {"k8s_api_server": "http://k8s.saved"}, status=422)
+
+    run(body())
+
+
 @pytest.mark.parametrize(
     "fields, published",
     [
@@ -591,7 +615,7 @@ def _code_fix_params():
         candidate_command=[],
         patch="",
         failure_signature="x",
-        repo="org/repo",
+        repo="before/repo",
     )
 
 
@@ -710,20 +734,31 @@ def test_emergency_lock_stops_an_approved_write(platform, locked):
     run(body())
 
 
+@pytest.mark.parametrize("on", [True, False])
+def test_live_fixes_decide_whether_an_approved_fix_runs(platform, on):
+    async def body():
+        await platform.after(live_fixes_enabled=on)
+        await platform.approve()
+        assert bool(platform.h.cluster.patches) is on
+
+    run(body())
+
+
 # -- writes go where the reads came from --------------------------------------
 
 
 @pytest.mark.parametrize(
     "saved_server, allowed",
-    [("https://k8s.before", True), ("https://k8s.other", False), ("", True)],
+    [("https://k8s.before", True), ("https://k8s.other", True), ("", False)],
 )
-def test_a_write_to_another_kubernetes_is_blocked_in_the_plan(platform, saved_server, allowed):
+def test_a_plan_can_only_write_to_a_saved_kubernetes(platform, saved_server, allowed):
     async def body():
         await platform.after(k8s_api_server=saved_server)
         [action] = (await platform.act_report())["action_reports"]
         assert (action["decision"] == "requires_approval") is allowed
+        assert action.get("write_target") == (saved_server or None)
         if not allowed:
-            assert "k8s.other" in action["reason"]
+            assert "Kubernetes API server address" in action["reason"]
             # A blocked plan still pauses for a person; approving releases nothing.
             await platform.approve()
             assert platform.h.cluster.patches == []
@@ -835,8 +870,11 @@ def test_the_reading_before_a_write_uses_the_saved_prometheus(platform, monkeypa
             await _BUILD_MCP_TOOL_CALLER(context, name, uri=f"http://mcp.dry-run/{name}")
         metrics, writes = opened
         assert metrics["metrics"]["headers"][header] == "http://prometheus.saved"
-        # The write server gets none of the cluster's credentials.
-        assert not [h for h in writes["executor"]["headers"] if "Relay" in h]
+        # The write server gets what a Kubernetes write needs and nothing else.
+        assert {h for h in writes["executor"]["headers"] if "Relay" in h} == {
+            "X-Sentinel-Relay-K8s-Api-Server",
+            "X-Sentinel-Relay-K8s-Token",
+        }
 
     run(body())
 
@@ -942,8 +980,10 @@ SAVED = {
 
 def test_saved_urls_stay_with_their_tenant(platform, other_tenant):
     def telemetry(config):
-        headers = config["metrics"]["headers"]
-        return [headers.get(f"X-Sentinel-Relay-{n}-Url") for n in ("Prometheus", "Loki")]
+        return [
+            config[server]["headers"].get(f"X-Sentinel-Relay-{name}-Url")
+            for server, name in (("metrics", "Prometheus"), ("logs", "Loki"))
+        ]
 
     async def body():
         platform.accepted_key = "sk-ant-saved"

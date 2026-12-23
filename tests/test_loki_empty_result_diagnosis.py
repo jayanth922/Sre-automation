@@ -13,6 +13,7 @@ sound selector over a quiet window is reported as genuine silence.
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -31,6 +32,11 @@ MODULE_PATH = (
 _spec = importlib.util.spec_from_file_location("loki_real_server", MODULE_PATH)
 server = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(server)
+
+
+@pytest.fixture(autouse=True)
+def _a_cluster_with_loki(saved):
+    saved(loki_url="http://loki.example")
 
 
 # Measured against the live Loki behind the Meridian cluster. There is no `app`
@@ -158,7 +164,7 @@ TRIAL6_APP_QUERIES = [
 @pytest.mark.parametrize("logql", TRIAL6_APP_QUERIES)
 def test_nonexistent_label_is_reported_as_broken_not_silent(logql):
     """The exact queries trial 6 ran. Each must come back labelled invalid."""
-    with patch.object(server.requests, "get", fake_loki()):
+    with patch.object(server, "_loki_get", fake_loki()):
         payload = json.loads(server.query_logs(logql=logql, limit=100))
 
     assert payload["count"] == 0
@@ -176,7 +182,7 @@ def test_existing_label_with_nonexistent_value_is_reported_as_broken():
     """Trial 6's fallback. `job` is a real label; `inventory-service` is not one
     of its values, so the query still cannot match."""
     logql = '{job="inventory-service", namespace="meridian"}'
-    with patch.object(server.requests, "get", fake_loki()):
+    with patch.object(server, "_loki_get", fake_loki()):
         payload = json.loads(server.query_logs(logql=logql, limit=100))
 
     assert payload["selector_valid"] is False
@@ -194,9 +200,7 @@ def test_valid_selector_whose_filters_excluded_everything_is_evidence():
     """get_error_logs' own selector is correct. When its line filter matches
     nothing but the streams are live, that IS evidence of silence."""
     logql = f'{INVENTORY_SELECTOR} |~ "ERROR"'
-    with patch.object(
-        server.requests,
-        "get",
+    with patch.object(server, "_loki_get",
         fake_loki(streams_for={INVENTORY_SELECTOR: [_stream(level="INFO")]}),
     ):
         payload = json.loads(server.query_logs(logql=logql, limit=100))
@@ -209,7 +213,7 @@ def test_valid_selector_whose_filters_excluded_everything_is_evidence():
 
 def test_valid_selector_over_a_quiet_window_is_evidence():
     """A line from before the window shows the store was already collecting."""
-    with patch.object(server.requests, "get", fake_loki(lines_at=[_hours_ago(5)])):
+    with patch.object(server, "_loki_get", fake_loki(lines_at=[_hours_ago(5)])):
         payload = json.loads(server.query_logs(logql=INVENTORY_SELECTOR, limit=100))
 
     assert payload["selector_valid"] is True
@@ -223,7 +227,7 @@ def test_a_window_from_before_collection_is_not_silence(lines_at):
     """2026-12-19: Loki had been rebuilt with the cluster and held nothing from
     before that. It answered for the earlier window with zero lines, and this
     tool called them genuine evidence that the service had logged nothing."""
-    with patch.object(server.requests, "get", fake_loki(lines_at=lines_at)):
+    with patch.object(server, "_loki_get", fake_loki(lines_at=lines_at)):
         payload = json.loads(
             server.query_logs(
                 logql=INVENTORY_SELECTOR,
@@ -241,7 +245,7 @@ def test_a_window_from_before_collection_is_not_silence(lines_at):
 
 def test_a_filtered_miss_over_a_half_collected_window_says_so():
     started = _hours_ago(0.5)
-    with patch.object(server.requests, "get", fake_loki(lines_at=[started])):
+    with patch.object(server, "_loki_get", fake_loki(lines_at=[started])):
         payload = json.loads(
             server.query_logs(
                 logql=f'{INVENTORY_SELECTOR} |~ "ERROR"',
@@ -255,9 +259,7 @@ def test_a_filtered_miss_over_a_half_collected_window_says_so():
 
 
 def test_results_carry_no_diagnosis():
-    with patch.object(
-        server.requests,
-        "get",
+    with patch.object(server, "_loki_get",
         fake_loki(streams_for={INVENTORY_SELECTOR: [_stream()]}),
     ):
         payload = json.loads(server.query_logs(logql=INVENTORY_SELECTOR, limit=100))
@@ -272,7 +274,7 @@ def test_results_carry_no_diagnosis():
 
 
 def test_unreadable_label_index_refuses_to_call_it_silence():
-    with patch.object(server.requests, "get", fake_loki(labels=[])):
+    with patch.object(server, "_loki_get", fake_loki(labels=[])):
         payload = json.loads(server.query_logs(logql=INVENTORY_SELECTOR, limit=100))
 
     assert payload["selector_valid"] is None
@@ -284,7 +286,7 @@ def test_unreadable_label_index_refuses_to_call_it_silence():
 
 
 def test_get_error_logs_builds_a_service_selector_and_carries_the_verdict():
-    with patch.object(server.requests, "get", fake_loki()) as _:
+    with patch.object(server, "_loki_get", fake_loki()) as _:
         payload = json.loads(
             server.get_error_logs(app="inventory-service", namespace="meridian")
         )
@@ -294,11 +296,44 @@ def test_get_error_logs_builds_a_service_selector_and_carries_the_verdict():
     assert payload["selector_valid"] is True
 
 
+@pytest.mark.parametrize("label", ["app", "service_name", "svc"])
+def test_get_error_logs_finds_the_label_this_loki_uses(label):
+    """Nothing says a cluster's logs are labelled `service`; `svc` is a label no
+    collector uses by default."""
+    labels = ["namespace", "job", label]
+    values = {
+        "namespace": ["orders-api"],  # spelled like the service, still not one
+        "job": ["kubernetes-pods"],
+        label: ["orders-api"],
+    }
+    with patch.object(server, "_loki_get", fake_loki(labels=labels, values=values)):
+        payload = json.loads(server.get_error_logs(app="orders-api", namespace="shop"))
+
+    assert payload["query"].startswith(f'{{{label}="orders-api",namespace="shop"}}')
+
+
+@pytest.mark.parametrize(
+    "level, line, hit",
+    [
+        ("error", '{"level":"error"}', True),
+        ("error", "2026 ERROR db", True),
+        ("error", "error_rate=0", False),
+        ("warn", "WARNING slow", True),
+        ("", "anything", True),
+    ],
+)
+def test_get_error_logs_matches_the_level_in_any_case(level, line, hit):
+    with patch.object(server, "_loki_get", fake_loki()):
+        query = json.loads(server.get_error_logs(app="inventory-service", level=level))["query"]
+    found = re.search(r'\|~ (".*")$', query)
+    assert bool(re.search(json.loads(found.group(1)) if found else "", line)) is hit
+
+
 def test_analyze_log_patterns_forwards_the_verdict():
     """It builds its own payload, so without explicit forwarding a broken
     selector arrives as a bare total_logs=0."""
     logql = '{app="inventory-service", namespace="meridian"}'
-    with patch.object(server.requests, "get", fake_loki()):
+    with patch.object(server, "_loki_get", fake_loki()):
         payload = json.loads(
             server.analyze_log_patterns(logql=logql, pattern="not_found|404")
         )

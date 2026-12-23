@@ -5,6 +5,8 @@ It used to plan from templates naming the demo application's metrics
 cluster a well-formed question produced a query for metrics that cluster does
 not have."""
 
+import json
+
 import pytest
 
 from sre_agent import metrics_profile as mp
@@ -66,8 +68,9 @@ def test_cpu_runs_the_profile_query_as_saved():
     assert plan.service is None
 
 
-def test_a_demo_only_question_is_refused_not_guessed():
-    plan = plan_for_profile("are payment failures up", PROFILE, SERVICES)
+@pytest.mark.parametrize("question", ["are payment failures up", "invoice errors", "show me the warehouse latency"])
+def test_a_subject_no_service_has_is_refused_not_answered_for_the_whole_cluster(question):
+    plan = plan_for_profile(question, PROFILE, SERVICES)
 
     assert not plan.valid
     assert plan.promql == ""
@@ -165,3 +168,24 @@ def test_a_named_service_is_asked_for_as_written_when_the_list_cannot_be_read():
     assert plan.service == "payment-service"
     assert plan.window == "10m"
     assert '"payment-service"' in plan.promql
+
+
+@pytest.mark.parametrize("question", [
+    "show errors", "what is the error rate", "how many failed requests in the last hour", "p95 latency",
+    "is the traffic high", "give me the total requests per second", "are errors up", "how many 5xx errors",
+])
+def test_plain_wording_is_not_mistaken_for_a_subject(question):
+    plan = plan_for_profile(question, PROFILE, SERVICES)
+
+    assert plan.valid, plan.reason
+
+
+def test_a_cluster_without_cpu_or_memory_queries_still_answers_the_rest():
+    cfg = {k: v for k, v in PROFILE.items() if k not in mp.USAGE_KEYS}
+    saved = {k: cfg[k] for k in mp.REQUIRED_KEYS}
+    assert mp.resolve(json.dumps(saved), namespace="shop") == cfg
+
+    plan = plan_for_profile("cpu usage", cfg, SERVICES)
+    assert not plan.valid
+    assert "no CPU query saved" in plan.reason
+    assert plan_for_profile("traffic", cfg, SERVICES).valid

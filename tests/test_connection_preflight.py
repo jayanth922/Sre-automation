@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""The preflight must grade the credential the agent will actually use.
-
-Settings stores an encrypted per-cluster GitHub PAT, and
-`ExecutionContext.from_cluster` reads it. While this check consulted only
-`GITHUB_TOKEN`, the Settings page -- whose whole job is telling a new operator
-whether their setup is wired -- answered about a different credential: red for
-a tenant who configured one correctly, green for a tenant who configured
-nothing on a host that happens to export the variable.
-"""
+"""The preflight must grade the credentials the agent will actually use: the
+ones saved for the cluster, and never the server's own."""
 
 from types import SimpleNamespace
 
@@ -18,60 +11,33 @@ from sre_agent.api.v1 import services
 from sre_agent.api.v1.services import (
     _executor_verdict,
     _failure_reason,
-    _github_token,
+    _github_push_verdict,
     _github_verdict,
     _llm_verdict,
 )
 
 
-class _Cluster:
-    def __init__(self, token):
-        self.github_token = token
-
-
-def test_the_cluster_pat_wins_over_the_process_env(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", "from-the-host")
-    assert _github_token(_Cluster("from-settings")) == "from-settings"
-
-
-def test_the_env_var_is_only_a_fallback(monkeypatch):
-    """Single-tenant local runs still work -- `from_environment` is their context."""
-    monkeypatch.setenv("GITHUB_TOKEN", "from-the-host")
-    assert _github_token(_Cluster(None)) == "from-the-host"
-
-
-def test_nothing_configured_anywhere_is_no_token(monkeypatch):
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    assert _github_token(_Cluster(None)) is None
-
-
-def test_a_row_without_the_attribute_does_not_raise(monkeypatch):
-    """The check runs against whatever `_load_cluster` returns; it must not 500."""
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-
-    class _Bare:
-        pass
-
-    assert _github_token(_Bare()) is None
-
-
 def test_a_public_repo_with_no_token_is_not_reported_as_a_working_token():
     """The check said "Repo accessible." with nothing saved, while every one of
     the agent's GitHub calls failed."""
-    healthy, detail = _github_verdict(200, saved_token=False, host_token=False)
+    healthy, detail = _github_verdict(200, saved_token=False)
     assert healthy
     assert "without a token" in detail and "60 requests an hour" in detail
 
-    assert _github_verdict(200, saved_token=True, host_token=True) == (True, "Repo accessible.")
-    assert "None is saved for this cluster" in _github_verdict(
-        200, saved_token=False, host_token=True
-    )[1]
+    assert _github_verdict(200, saved_token=True) == (True, "Repo accessible.")
 
 
 def test_a_missing_repo_without_a_token_might_just_be_private():
-    healthy, detail = _github_verdict(404, saved_token=False, host_token=False)
+    healthy, detail = _github_verdict(404, saved_token=False)
     assert not healthy
     assert "private" in detail
+
+
+def test_a_token_that_can_only_read_is_reported_before_a_pull_request_needs_it():
+    assert _github_push_verdict(200)[0]
+    healthy, detail = _github_push_verdict(403)
+    assert not healthy and "only read" in detail
+    assert not _github_push_verdict(401)[0]
 
 
 # --- why a probe failed -------------------------------------------------------
@@ -114,16 +80,16 @@ def _report(**overrides):
     return payload
 
 
-def test_the_write_path_passes_only_with_the_allow_list_and_every_permission():
+def test_the_write_path_passes_only_in_the_clusters_namespace_with_every_permission():
     ok, detail = _executor_verdict(_report(), "shop")
     assert ok is True
     assert "patch deployments" in detail
 
 
-def test_a_namespace_off_the_allow_list_fails_and_names_the_list():
+def test_a_namespace_the_executor_did_not_accept_fails():
     ok, detail = _executor_verdict(_report(allowed_namespaces=["demo-app"]), "shop")
     assert ok is False
-    assert "demo-app" in detail and "shop" in detail
+    assert "shop" in detail
 
 
 def test_a_denied_permission_fails_and_names_it():
@@ -149,7 +115,10 @@ def test_an_unreadable_answer_fails():
 
 
 def _cluster(**kw):
-    base = dict(id="c1", org_id="o1", namespace="shop")
+    base = dict(
+        id="c1", org_id="o1", namespace="shop",
+        k8s_api_server="https://k8s.example:6443", k8s_token="k8s-token",
+    )
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -163,6 +132,7 @@ async def test_the_write_check_asks_the_executor_about_the_clusters_namespace(mo
 
     async def fake_builder(context):
         assert context.mcp_endpoints == {"executor": "http://executor/sse"}
+        assert context.credentials["k8s_token"] == "k8s-token"
 
         async def caller(tool, args):
             calls.append((tool, args))
@@ -202,6 +172,9 @@ async def test_the_write_check_fails_without_an_executor_or_a_namespace(monkeypa
     row = await services._check_kubernetes_writes(_cluster())
     assert row["ok"] is False and "MCP_EXECUTOR_URI" in row["detail"]
 
+    row = await services._check_kubernetes_writes(_cluster(k8s_token=None))
+    assert row["configured"] is False
+
     monkeypatch.setattr(namespace_scope, "namespace_required", lambda: True)
     row = await services._check_kubernetes_writes(_cluster(namespace=""))
     assert row["ok"] is False and row["configured"] is False
@@ -211,23 +184,17 @@ async def test_the_write_check_fails_without_an_executor_or_a_namespace(monkeypa
 
 
 def test_an_accepted_key_with_a_retired_model_names_the_replacement():
-    ok, detail = _llm_verdict(200, model="claude-new", replaced="claude-old", routed=False, saved_key=True)
+    ok, detail = _llm_verdict(200, model="claude-new", replaced="claude-old", routed=False)
     assert ok is True
     assert "claude-old is retired" in detail and "claude-new" in detail
     assert "server's own key" not in detail
 
 
-def test_the_detail_says_when_the_servers_own_key_answered():
-    ok, detail = _llm_verdict(200, model=None, replaced=None, routed=True, saved_key=False)
-    assert ok is True
-    assert "router" in detail and "server's own key answered" in detail
-
-
 def test_a_rejected_key_and_an_unavailable_model_fail_with_distinct_reasons():
-    assert "401" in _llm_verdict(401, model="m", replaced=None, routed=False, saved_key=True)[1]
-    ok, detail = _llm_verdict(404, model="claude-x", replaced=None, routed=False, saved_key=True)
+    assert "401" in _llm_verdict(401, model="m", replaced=None, routed=False)[1]
+    ok, detail = _llm_verdict(404, model="claude-x", replaced=None, routed=False)
     assert ok is False and "claude-x is not available" in detail
-    assert _llm_verdict(529, model=None, replaced=None, routed=False, saved_key=True) == (False, "Anthropic responded 529.")
+    assert _llm_verdict(529, model=None, replaced=None, routed=False) == (False, "Anthropic responded 529.")
 
 
 def _llm_client(seen, status=200):
@@ -253,25 +220,12 @@ async def test_the_model_check_asks_for_the_pinned_model_with_the_saved_key(monk
 
 
 @pytest.mark.asyncio
-async def test_the_model_check_falls_back_to_the_servers_key_as_the_runtime_does(monkeypatch):
-    monkeypatch.delenv("ALLOWED_LLM_MODELS", raising=False)
-    monkeypatch.delenv("ALLOWED_LLM_PROVIDERS", raising=False)
+async def test_the_model_check_fails_without_a_provider_or_its_own_key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-host-0123456789abcdef")
     seen = []
-    cluster = _cluster(llm_provider="anthropic", llm_model=None, llm_api_key=None)
     async with _llm_client(seen) as client:
-        row = await services._check_llm(cluster, client)
-    assert row["ok"] is True, row
-    assert seen[0].url.path == "/v1/models"
-    assert seen[0].headers["x-api-key"] == "sk-ant-host-0123456789abcdef"
-    assert "server's own key answered" in row["detail"]
-
-
-@pytest.mark.asyncio
-async def test_the_model_check_fails_without_a_provider_or_any_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    async with _llm_client([]) as client:
         row = await services._check_llm(_cluster(llm_provider=None), client)
         assert row["ok"] is False and row["configured"] is False
         row = await services._check_llm(_cluster(llm_provider="anthropic", llm_api_key=None), client)
         assert row["ok"] is False and "No API key" in row["detail"]
+    assert seen == []  # a key in the environment is never borrowed

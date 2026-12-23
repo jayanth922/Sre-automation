@@ -412,7 +412,9 @@ def test_the_litellm_transport_no_longer_drops_the_default_ceiling(monkeypatch):
     monkeypatch.setattr(litellm_backend, "build_litellm_llm", fake_build)
     monkeypatch.setattr(model_accounting, "instrument_llm", lambda llm, **k: llm)
 
-    model_router.route_llm(model_router.TaskType.SPECIALIST, provider="anthropic")
+    model_router.route_llm(
+        model_router.TaskType.SPECIALIST, provider="anthropic", api_key="test"
+    )
 
     assert captured["max_tokens"] == SREConstants.model.default_max_tokens
 
@@ -433,7 +435,7 @@ def test_an_explicit_ceiling_reaches_the_litellm_transport(monkeypatch):
     monkeypatch.setattr(model_accounting, "instrument_llm", lambda llm, **k: llm)
 
     model_router.route_llm(
-        model_router.TaskType.SPECIALIST, provider="anthropic", max_tokens=777
+        model_router.TaskType.SPECIALIST, provider="anthropic", max_tokens=777, api_key="test"
     )
 
     assert captured["max_tokens"] == 777

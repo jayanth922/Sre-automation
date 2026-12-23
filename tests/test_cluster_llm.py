@@ -73,7 +73,7 @@ def test_resolve_llm_env_fallback_only_with_no_cluster(monkeypatch):
 
 
 def test_authorize_rejects_unconfigured_provider():
-    with pytest.raises(UnauthorizedLLMConfigError, match="No LLM provider configured"):
+    with pytest.raises(UnauthorizedLLMConfigError, match="No model is set up for this cluster"):
         authorize_llm(None)
 
 
@@ -81,7 +81,7 @@ def test_resolve_authorized_llm_fails_closed_for_unconfigured_cluster():
     """Fails closed even though the autouse fixture leaves LLM_PROVIDER=anthropic
     set — a bound cluster must never inherit that as a silent default."""
     cluster = _cluster()
-    with pytest.raises(UnauthorizedLLMConfigError, match="No LLM provider configured"):
+    with pytest.raises(UnauthorizedLLMConfigError, match="No model is set up for this cluster"):
         resolve_authorized_llm(cluster)
 
 

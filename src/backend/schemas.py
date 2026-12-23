@@ -181,6 +181,7 @@ class ClusterCreate(BaseModel):
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
     k8s_token: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
     notion_api_key: Optional[str] = None
@@ -189,7 +190,7 @@ class ClusterCreate(BaseModel):
     metrics_config: Optional[Dict[str, str]] = None
     # Scope: namespace this cluster represents. Empty = whole cluster (infra).
     namespace: Optional[str] = None
-    # Per-cluster LLM override (null = platform default).
+    # The model this cluster's agent runs on, with its own key.
     llm_provider: Optional[str] = None
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
@@ -198,6 +199,7 @@ class ClusterCreate(BaseModel):
     # Operational policy. Null leaves the cluster on the deployment default.
     environment: Optional[ClusterEnvironment] = None
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    live_fixes_enabled: Optional[bool] = None
 
 class ClusterUpdate(BaseModel):
     name: Optional[str] = None
@@ -205,6 +207,7 @@ class ClusterUpdate(BaseModel):
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
     k8s_token: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_token: Optional[str] = None
     github_repo: Optional[str] = None
     notion_api_key: Optional[str] = None
@@ -218,6 +221,7 @@ class ClusterUpdate(BaseModel):
     llm_router_enabled: Optional[bool] = None
     environment: Optional[ClusterEnvironment] = None
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    live_fixes_enabled: Optional[bool] = None
 
 class ClusterResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -232,6 +236,7 @@ class ClusterResponse(BaseModel):
     prometheus_url: Optional[str] = None
     loki_url: Optional[str] = None
     k8s_api_server: Optional[str] = None
+    k8s_ca_cert: Optional[str] = None
     github_repo: Optional[str] = None
     notion_database_id: Optional[str] = None
     metrics_config: Optional[str] = None
@@ -241,15 +246,19 @@ class ClusterResponse(BaseModel):
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_router_enabled: bool = False
+    llm_key_saved: bool = False
     # Null here means "inheriting the deployment default", which the settings
     # page shows as such rather than inventing a value the row does not hold.
     environment: Optional[str] = None
     approval_ttl_minutes: Optional[int] = None
+    live_fixes_enabled: bool = False
 
 class LlmModelsRequest(BaseModel):
     # Optional: lets the dashboard list models for a key the admin just typed
     # but hasn't saved yet. Falls back to the cluster's saved llm_api_key.
     api_key: Optional[str] = None
+    # The address typed next to that key; ignored without a typed key.
+    base_url: Optional[str] = None
 
 # ----------------------------------------------------------------------
 # Incident Schemas

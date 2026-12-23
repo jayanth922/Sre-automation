@@ -218,8 +218,8 @@ def test_the_patch_is_a_compare_and_swap_on_resource_version():
     "to_hash, expected_hash",
     [("", "bbb222"), ("aaa111", None), ("AAA111", "bbb222"), ("aaa111", "aaa111"), ("a b", "bbb222")],
 )
-def test_a_rollback_without_two_distinct_template_hashes_is_refused(monkeypatch, to_hash, expected_hash):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "meridian")
+def test_a_rollback_without_two_distinct_template_hashes_is_refused(saved, to_hash, expected_hash):
+    saved(namespace="meridian")
     ok, _ = guardrails.guardrail_check(
         "rollback", "meridian",
         {"to_template_hash": to_hash, "expected_template_hash": expected_hash},
@@ -227,8 +227,8 @@ def test_a_rollback_without_two_distinct_template_hashes_is_refused(monkeypatch,
     assert ok is False
 
 
-def test_a_bound_rollback_passes_the_guardrail(monkeypatch):
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "meridian")
+def test_a_bound_rollback_passes_the_guardrail(saved):
+    saved(namespace="meridian")
     ok, _ = guardrails.guardrail_check(
         "rollback", "meridian", {"to_template_hash": "aaa111", "expected_template_hash": "bbb222"}
     )
@@ -310,7 +310,6 @@ def load_executor_server(monkeypatch):
     monkeypatch.setitem(
         sys.modules, "preconditions", _load("executor_preconditions", "preconditions.py")
     )
-    monkeypatch.setenv("EXECUTOR_ALLOWED_NAMESPACES", "meridian")
     spec = importlib.util.spec_from_file_location("executor_real_server", _EXECUTOR_DIR / "server.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

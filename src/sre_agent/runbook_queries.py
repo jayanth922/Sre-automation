@@ -3,7 +3,7 @@
 An alert's runbook is the operator's own answer, and for a latency alert that
 answer is usually a specific expression over a specific histogram. The brief
 already carries the runbook text; nothing turned the query inside it into a
-query the agent ran. In the graded ``inventory_slow_queries`` trial the
+query the agent ran. In the graded slow-query trial the
 Prometheus specialist opened with ``get_golden_signals``, got the cluster's one
 configured latency histogram (``http_request_duration_seconds_bucket``), and
 never touched ``db_query_duration_seconds_bucket`` — the metric the runbook
@@ -30,7 +30,7 @@ from typing import List
 
 # Where a runbook that shows a query at all shows it.
 _FENCE = re.compile(r"```[a-zA-Z0-9_+.-]*\n(.*?)```", re.DOTALL)
-# And the table form: "| inventory-service db p90 |
+# And the table form: "| stock-api db p90 |
 # `db_query_duration_seconds_bucket` | **1.0 s** |".
 _INLINE = re.compile(r"`([^`\n]{4,400})`")
 _BLANK_LINE = re.compile(r"\n\s*\n")
@@ -96,8 +96,8 @@ def _fence_candidates(block: str) -> List[str]:
     """Split a fenced block the way its author meant it.
 
     Blank lines separate statements. So does a plain newline, but only when
-    every line in the group is a whole expression on its own: the Meridian
-    high-latency runbook fences the payment p95 and the payment error ratio
+    every line in the group is a whole expression on its own: a sample
+    high-latency runbook fences a p95 and an error ratio
     on consecutive lines, and joining them yields a string that is balanced,
     looks runnable, and is not a query. A genuinely wrapped expression has
     unbalanced lines, so it stays joined.

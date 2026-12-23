@@ -1,8 +1,7 @@
 # =============================================================================
 # Edge MCP tool servers — the agent's hands. Each listens on :3000 (SSE at
-# /sse). The k8s / executor servers talk to the cluster API via their
-# ServiceAccount (in-cluster config); the rest read the cluster's Prometheus /
-# Loki / GitHub as configured.
+# /sse). They hold no credentials: each call carries the ones saved for its
+# cluster in the dashboard.
 # =============================================================================
 
 # ── mcp-k8s (read) ───────────────────────────────────────────────────────────
@@ -17,7 +16,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-k8s } }
     spec:
-      serviceAccountName: sentinel-observer
+      automountServiceAccountToken: false
       containers:
         - name: mcp-k8s
           image: sentinel/mcp-k8s:latest
@@ -26,6 +25,12 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: SENTINEL_TENANT_URL_DENY_PRIVATE
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
+            - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_ALLOWED_HOSTS } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -49,7 +54,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-executor } }
     spec:
-      serviceAccountName: sentinel-actuator
+      automountServiceAccountToken: false
       containers:
         - name: mcp-executor
           image: sentinel/mcp-executor:latest
@@ -58,10 +63,14 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: EXECUTOR_ALLOWED_NAMESPACES
-              valueFrom: { configMapKeyRef: { name: sentinel-config, key: EXECUTOR_ALLOWED_NAMESPACES } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: EXECUTOR_MIN_REPLICAS
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: EXECUTOR_MIN_REPLICAS } }
+            - name: SENTINEL_TENANT_URL_DENY_PRIVATE
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
+            - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
+              valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_ALLOWED_HOSTS } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -85,6 +94,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-prometheus } }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: mcp-prometheus
           image: sentinel/mcp-prometheus:latest
@@ -93,8 +103,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: PROMETHEUS_URL
-              valueFrom: { configMapKeyRef: { name: sentinel-config, key: PROMETHEUS_URL } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -122,6 +132,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-loki } }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: mcp-loki
           image: sentinel/mcp-loki:latest
@@ -130,8 +141,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: LOKI_URL
-              valueFrom: { configMapKeyRef: { name: sentinel-config, key: LOKI_URL } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -159,6 +170,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-github } }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: mcp-github
           image: sentinel/mcp-github:latest
@@ -167,8 +179,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: GITHUB_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: GITHUB_TOKEN } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -192,6 +204,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-github-exec } }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: mcp-github-exec
           image: sentinel/mcp-github-exec:latest
@@ -200,8 +213,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: GITHUB_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: GITHUB_TOKEN } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -213,8 +226,7 @@ spec:
   selector: { app: mcp-github-exec }
   ports: [{ port: 3000, targetPort: 3000 }]
 ---
-# ── mcp-runbooks (Notion-hosted; static creds are the single-tenant fallback,
-#    SaaS clusters relay per-cluster Notion creds over MCP instead) ───────────
+# ── mcp-runbooks ─────────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -226,6 +238,7 @@ spec:
   template:
     metadata: { labels: { app: mcp-runbooks } }
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: mcp-runbooks
           image: sentinel/mcp-runbooks:latest
@@ -234,10 +247,8 @@ spec:
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: NOTION_API_KEY
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: NOTION_API_KEY, optional: true } }
-            - name: NOTION_DATABASE_ID
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: NOTION_DATABASE_ID, optional: true } }
+            - name: MCP_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5

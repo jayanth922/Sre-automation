@@ -63,8 +63,8 @@ dependencies = [
     # its middleware (src/sre_agent/specialist_middleware.py) arrived in 1.0.
     "langchain>=1.0.0",
     # Slack war-room forwarding + interactive bot (src/sre_agent/war_room_service.py,
-    # src/sre_agent/integrations/slack_bot.py). No-op at runtime unless SLACK_BOT_TOKEN
-    # (and SLACK_APP_TOKEN for the Socket Mode bot) are configured.
+    # src/sre_agent/integrations/slack_bot.py). No-op at runtime until an
+    # admin saves the organization's Slack tokens on the Team page.
     "slack-bolt>=1.18.0",
     # LiteLLM model-router backend (src/sre_agent/litellm_backend.py). On by default
     # via MODEL_ROUTER_BACKEND=litellm (.env.example); langchain-litellm provides

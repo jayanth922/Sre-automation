@@ -84,20 +84,14 @@ def require_supported_provider(raw: Optional[str]) -> str:
 
 def validate_provider_credentials(
     provider: str,
-    environ: Optional[Mapping[str, str]] = None,
-    *,
-    api_key: Optional[str] = None,
+    api_key: Optional[str],
 ) -> None:
-    """Ensure the selected provider has the credentials/settings it needs."""
-    provider = require_supported_provider(provider)
-
-    if provider == "anthropic":
-        key = (api_key or _env(environ, "ANTHROPIC_API_KEY")).strip()
-        if _is_placeholder(key):
-            raise ProviderConfigError(
-                "LLM_PROVIDER=anthropic requires a real ANTHROPIC_API_KEY."
-            )
-        return
+    """Ensure the cluster saved a real key for its provider."""
+    require_supported_provider(provider)
+    if _is_placeholder((api_key or "").strip()):
+        raise ProviderConfigError(
+            "No model API key is saved for this cluster. Save one in its Settings."
+        )
 
 
 def validate_startup_config(
@@ -139,27 +133,12 @@ def validate_startup_config(
     if _env(source, "SKIP_LLM_VALIDATION").lower() in {"1", "true", "yes"}:
         return _env(source, "LLM_PROVIDER", DEFAULT_PROVIDER).lower()
 
-    # A bad/legacy provider *name* is a real misconfiguration (typo, or a
-    # provider that was removed) — that still fails closed so it's never
-    # silently swapped for a default. A missing/placeholder *credential* is
-    # not a misconfiguration, just "not set up yet": clients configure their
-    # real LLM key per cluster from the dashboard (Settings) and it's
-    # enforced strictly there (see agent_runtime._build_runtime), so boot
-    # only warns here instead of refusing to start the whole platform over
-    # a key that may simply not be filled in yet.
-    provider = require_supported_provider(
+    # A bad or removed provider name fails closed, so it is never silently
+    # swapped for a default. Model keys are not checked here: each cluster
+    # brings its own, and agent_runtime._build_runtime refuses a run without one.
+    return require_supported_provider(
         _env(source, "LLM_PROVIDER") or DEFAULT_PROVIDER
     )
-    try:
-        validate_provider_credentials(provider, source)
-    except ProviderConfigError as exc:
-        print(
-            f"startup config warning: {exc} LLM-dependent features (incident "
-            "investigation) won't work until a real key is set — add it to "
-            "the platform env or per-cluster in the dashboard's Settings.",
-            file=sys.stderr,
-        )
-    return provider
 
 
 def main(argv: Optional[list[str]] = None) -> int:

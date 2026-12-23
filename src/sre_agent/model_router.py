@@ -517,6 +517,14 @@ def route_llm(
     from .cluster_context import model_endpoint
 
     api_key = kwargs.get("api_key") or _current_api_key.get()
+    if not api_key or not str(api_key).strip():
+        # Checked here because LiteLLM and the SDKs would otherwise read a key
+        # from the environment, and the run would be paid for by nobody's choice.
+        from .llm_utils import LLMAuthenticationError
+
+        raise LLMAuthenticationError(
+            "No model API key is saved for this cluster. Save one in its Settings."
+        )
     base_url = model_endpoint(
         kwargs.get("base_url") or _current_base_url.get(), api_key
     )

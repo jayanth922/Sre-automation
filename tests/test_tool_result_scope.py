@@ -245,6 +245,9 @@ def _fake_deployment():
         ),
         spec=SimpleNamespace(
             replicas=2,
+            selector=SimpleNamespace(
+                match_labels={"part-of": "shop", "name": "inventory"}
+            ),
             template=SimpleNamespace(
                 spec=SimpleNamespace(containers=[], init_containers=[])
             ),
@@ -266,6 +269,11 @@ def _deployment_spec():
                 )
             )
         )
+
+
+def test_deployment_spec_says_how_to_find_its_pods():
+    """Not every app labels its pods `app=<name>`."""
+    assert _deployment_spec()["pod_label_selector"] == "name=inventory,part-of=shop"
 
 
 def test_deployment_spec_states_what_it_read():
@@ -595,3 +603,36 @@ def test_the_agent_is_told_what_an_event_search_covers():
     )
     assert "also returns the events on its ReplicaSets and pods" in prompt
     assert "only for the objects `scope.covers` names" in prompt
+
+
+# --------------------------------------------------------------------------
+# A token for one namespace: a refusal is one sentence, and no read needs more
+# than the plain `get` such a token has.
+# --------------------------------------------------------------------------
+
+
+def test_a_refusal_is_the_api_servers_sentence_without_the_headers():
+    error = SimpleNamespace(
+        status=403, reason="Forbidden", headers={"Audit-Id": "abc"},
+        body=json.dumps({"message": "nodes is forbidden: cannot list"}),
+    )
+    assert k8s._why(error) == "(403) nodes is forbidden: cannot list"
+    assert k8s._why(SimpleNamespace(status=500, reason="Boom", body="<html>")) == "(500) Boom"
+    assert k8s._why(RuntimeError("no route")) == "no route"
+
+
+def test_status_reads_ask_for_the_object_not_its_status_subresource():
+    api = MagicMock()
+    api.read_namespaced_pod.side_effect = RuntimeError("read")
+    api.read_namespaced_deployment.side_effect = RuntimeError("read")
+    api.read_node.side_effect = RuntimeError("read")
+    with (
+        patch.object(k8s, "get_k8s_api", return_value=api),
+        patch.object(k8s, "get_apps_v1_api", return_value=api),
+    ):
+        outs = [
+            asyncio.run(k8s.get_pod_status("p", "ns")),
+            asyncio.run(k8s.get_deployment_status("d", "ns")),
+            asyncio.run(k8s.get_node_status("n")),
+        ]
+    assert all(out.endswith("read") for out in outs), outs

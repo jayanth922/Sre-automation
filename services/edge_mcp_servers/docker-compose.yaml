@@ -1,16 +1,13 @@
 # =============================================================================
 # Customer Edge Stack — Lightweight relay + MCP tool servers
 #
-# Connects to the client's observability stack (Prometheus, Loki) running in
-# Kubernetes via localhost port mappings. Used for the local-dev topology where
-# the local platform + edge run in Docker; the in-cluster topology uses infra/k8s.
+# These servers hold no credentials and no addresses: each call carries the ones
+# saved for its cluster in the dashboard. Used for the local-dev topology where
+# the platform and these servers run in Docker; in-cluster uses infra/k8s.
 #
 # Usage:
-#   1. Ensure a client / workload environment is reachable (Prometheus, Loki, …)
-#   2. Create .env: cp .env.example .env  (point PROMETHEUS_URL / LOKI_URL;
-#      set EXECUTOR_ALLOWED_NAMESPACES to your workload ns if enabling ACT)
-#   3. docker compose up -d --build
-# Optional reference-client overlays: examples/
+#   1. cp .env.example .env and set MCP_SERVICE_TOKEN
+#   2. docker compose up -d --build
 # =============================================================================
 
 services:
@@ -36,12 +33,11 @@ services:
       dockerfile: mcp_servers/k8s_real/Dockerfile
     image: ${SENTINEL_EDGE_K8S_REAL_IMAGE:-sentinel/edge-k8s_real:local}
     container_name: mcp-k8s
-    volumes:
-      - ${HOME}/.kube:/root/.kube:ro
     environment:
       - HOST=0.0.0.0
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
-      - KUBERNETES_API_SERVER_HOST=host.docker.internal
+      - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
+      - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -97,8 +93,6 @@ services:
       dockerfile: mcp_servers/github_real/Dockerfile
     image: ${SENTINEL_EDGE_GITHUB_REAL_IMAGE:-sentinel/edge-github_real:local}
     container_name: mcp-github
-    env_file:
-      - .env
     environment:
       - HOST=0.0.0.0
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
@@ -118,9 +112,6 @@ services:
     environment:
       - HOST=0.0.0.0
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
-      # Static single-tenant fallback; per-cluster creds are relayed over MCP for SaaS.
-      - NOTION_API_KEY=${NOTION_API_KEY:-}
-      - NOTION_DATABASE_ID=${NOTION_DATABASE_ID:-}
     ports:
       - "127.0.0.1:4004:3000"
     networks:
@@ -136,8 +127,6 @@ services:
       dockerfile: mcp_servers/github_exec/Dockerfile
     image: ${SENTINEL_EDGE_GITHUB_EXEC_IMAGE:-sentinel/edge-github_exec:local}
     container_name: mcp-github-exec
-    env_file:
-      - .env
     environment:
       - HOST=0.0.0.0
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
@@ -156,15 +145,11 @@ services:
       dockerfile: mcp_servers/executor_real/Dockerfile
     image: ${SENTINEL_EDGE_EXECUTOR_REAL_IMAGE:-sentinel/edge-executor_real:local}
     container_name: mcp-executor
-    volumes:
-      - ${HOME}/.kube:/root/.kube:ro
     environment:
       - HOST=0.0.0.0
       - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
-      - KUBERNETES_API_SERVER_HOST=host.docker.internal
-      # Empty = refuse all mutations. Set in services/edge_mcp_servers/.env for a client
-      # namespace (e.g. demo-app). Reference clients: examples/.
-      - EXECUTOR_ALLOWED_NAMESPACES=${EXECUTOR_ALLOWED_NAMESPACES:-}
+      - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
+      - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
       - EXECUTOR_MIN_REPLICAS=${EXECUTOR_MIN_REPLICAS:-1}
     extra_hosts:
       - "host.docker.internal:host-gateway"

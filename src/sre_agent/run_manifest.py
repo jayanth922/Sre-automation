@@ -354,7 +354,9 @@ def build_run_manifest(
             "checkpointer_backend": os.getenv("CHECKPOINTER_BACKEND", "memory"),
             "model_router_enabled": os.getenv("MODEL_ROUTER_ENABLED", "true").lower(),
             "model_router_backend": os.getenv("MODEL_ROUTER_BACKEND", "provider"),
-            "executor_live": os.getenv("EXECUTOR_LIVE", "false").lower(),
+            "executor_live": str(
+                getattr(execution_context, "live_fixes", False) is True
+            ).lower(),
             # The OODA act phase is unconditional -- graph_builder
             # ._act_phase_enabled() returns True and nothing reads the old env
             # var. Recording os.getenv(..., "false") here stamped every

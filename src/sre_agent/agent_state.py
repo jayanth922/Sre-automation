@@ -25,8 +25,8 @@ CALL_NOT_RUN = "call_not_run"
 
 # A tool-call array the model wrote out in the XML parameter form instead of
 # JSON: `<parameter name="0">first</parameter><parameter name="1">{...}` — the
-# closing tags are sometimes missing. Seen on 2026-09-29 (PaymentProviderDown,
-# incident 3fec162e): `discrepancies`, `causal_chain` and `evidence` all came
+# closing tags are sometimes missing. Seen on 2026-09-29
+# (incident 3fec162e): `discrepancies`, `causal_chain` and `evidence` all came
 # back this way, the reflector's correct diagnosis was discarded as a
 # ValidationError, and the planner and the resolution message worked from
 # "Unable to analyze findings automatically" instead.
@@ -163,17 +163,17 @@ class InvestigationFindings(BaseModel):
 # structured_grading.py) and is not offered here.
 FAULT_MODES: tuple[str, ...] = (
     "bad_deploy",
-    "charge_failure",
     "compound_degradation",
     "concurrent_benign_signal",
     "db_connectivity",
+    "dependency_failure",
     "exporter_down_beside_real_fault",
     "exporter_down_without_fault",
     "latency",
     "latency_cascade",
     "memory_leak",
-    "payment_gateway_failure",
     "provider_outage",
+    "request_failure",
     "resource_exhaustion",
     "retry_amplified_latency",
     "slow_query",

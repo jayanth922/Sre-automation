@@ -108,6 +108,7 @@ async def _severity_telemetry_node(
     # no labels from the real object, which left `service` empty and made this
     # node a no-op in production while every test still passed.
     from .act_phase import _get
+    from .metrics_profile import critical_services
     from .severity_telemetry import measure_for_incident
 
     metadata = dict(state.get("metadata", {}) or {})
@@ -116,6 +117,13 @@ async def _severity_telemetry_node(
     # Prometheus label values are case-sensitive.
     service = str(_get(labels, "service") or _get(labels, "app") or "").strip()
 
+    marked = critical_services(
+        (getattr(execution_context, "credentials", None) or {}).get("metrics_config")
+    )
+    # Absent when the cluster never said, which the gate reads as "critical".
+    if marked is not None:
+        metadata["critical_services"] = sorted(marked)
+
     cluster_id = getattr(execution_context, "cluster_id", None)
     try:
         telemetry = await measure_for_incident(cluster_id=cluster_id, service=service)
@@ -123,7 +131,7 @@ async def _severity_telemetry_node(
         # Severity degrades to UNKNOWN without these, which only means the
         # plan needs a human. That is never worth failing an investigation for.
         logger.warning("Severity telemetry failed, severity stays unknown: %s", exc)
-        return {}
+        return {"metadata": metadata} if marked is not None else {}
 
     if not telemetry:
         logger.info(
@@ -132,7 +140,7 @@ async def _severity_telemetry_node(
             service,
             cluster_id,
         )
-        return {}
+        return {"metadata": metadata} if marked is not None else {}
     metadata["severity_telemetry"] = telemetry
     return {"metadata": metadata}
 
@@ -190,13 +198,14 @@ async def _prepare_approval_node(
         incident_is_resolved,
     )
     from .checkpointer import durable_checkpointer_configured, thread_id_from_state
-    from .write_target import saved_target_policy
+    from .write_target import bind_write_targets, saved_target_policy
 
     act_report = build_act_report(
         state,
         environment=str(getattr(execution_context, "environment", "production")),
         evaluate_fn=saved_target_policy(execution_context),
     )
+    bind_write_targets(act_report, execution_context)
     report_payload = act_report.to_dict()
     from .trace_evidence import record_span_from_state
 
@@ -343,7 +352,7 @@ async def _prepare_approval_node(
         # escalation is notify-only and autonomous, and holding it behind the
         # held actions meant the human learned of a SEV1 only by being asked
         # to approve its fix. Recorded so the approved run does not page twice.
-        if os.getenv("EXECUTOR_LIVE", "false").lower() in ("true", "1", "yes"):
+        if getattr(execution_context, "live_fixes", False) is True:
             from .act_phase import deliver_notifications_ahead_of_approval
 
             try:
@@ -765,13 +774,14 @@ async def _act_gate_node(
     try:
         from .act_phase import build_act_report
         from .approval_flow import compute_action_hash
-        from .write_target import saved_target_policy
+        from .write_target import bind_write_targets, saved_target_policy
 
         report = build_act_report(
             state,
             environment=str(getattr(execution_context, "environment", "production")),
             evaluate_fn=saved_target_policy(execution_context),
         )
+        bind_write_targets(report, execution_context)
         report_payload = report.to_dict()
         incident_id = state.get("incident_id") or (state.get("metadata", {}) or {}).get("incident_id")
         metadata = state.get("metadata", {}) or {}
@@ -909,10 +919,10 @@ async def _act_gate_node(
                 DEFERRED_TO_DETERMINISTIC_PIPELINE
             )
 
-        # Live remediation is a separate opt-in. Autonomous plans proceed
+        # Live remediation is a separate opt-in, saved on the cluster. Autonomous plans proceed
         # directly; held actions proceed only when this exact report hash was
         # resumed through the durable approval gate.
-        live_on = os.getenv("EXECUTOR_LIVE", "false").lower() in ("true", "1", "yes")
+        live_on = getattr(execution_context, "live_fixes", False) is True
         if not remediation_suppressed and live_on and (
             execution_report.aggregate_decision == "autonomous" or human_approved
         ) and execution_report.plan_present:
@@ -969,7 +979,10 @@ async def _act_gate_node(
                                 execution_context
                             )
                         reading_before = await reading_before_write(
-                            state, metrics_caller, write_started=started
+                            state,
+                            metrics_caller,
+                            write_started=started,
+                            profile=execution_context.metrics_profile(),
                         )
                     except Exception as reading_err:
                         logger.warning(
@@ -1063,6 +1076,7 @@ async def _act_gate_node(
                             metrics_caller,
                             wait_seconds=wait,
                             reading_before=reading_before,
+                            profile=execution_context.metrics_profile(),
                         )
                         logger.info(f"⚙️  ACT: verification → {report_payload['verification']['status']}")
                 except Exception as verify_err:
@@ -1086,7 +1100,7 @@ async def _act_gate_node(
         # docs/ai/PHASE5_DETERMINISTIC_PIPELINE_PLAN.md Phase B/C) when
         # Temporal is enabled and sandbox params are complete, or the same
         # INCONCLUSIVE messaging as before otherwise — independent of
-        # EXECUTOR_LIVE, since neither path touches a live cluster directly.
+        # the cluster's live-fixes switch, since neither path touches a live cluster directly.
         if not remediation_suppressed and code_action_report is not None:
             try:
                 params = code_action_report.get("parameters") or {}
@@ -1145,7 +1159,7 @@ async def _act_gate_node(
                         candidate_command=list(candidate_command),
                         patch=str(patch),
                         failure_signature=str(failure_signature),
-                        repo=os.getenv("GITHUB_REPO", ""),
+                        repo=str(ctx.credentials.get("github_repo") or ""),
                         fix_description=str(
                             params.get("description")
                             or code_action_report.get("target") or ""
@@ -2161,9 +2175,9 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # and the infra prescan runs kubernetes_agent before routing on every
     # incident, so the Prometheus specialist's measurements never reached
     # this prompt. E2E Run 4 (2026-09-30, incident c986154e): three
-    # specialists measured the payment error ratio at 0.5-1.7% against a 0.10
+    # specialists measured the error ratio at 0.5-1.7% against a 0.10
     # threshold, yet the hypothesis repeated the alert's claimed 11.8% and
-    # called payment_provider_up "never executed" -- the Prometheus
+    # called the provider-health metric "never executed" -- the Prometheus
     # specialist had reported it as 1. Run 3 got it right only because its
     # logs finding happened to restate the measured ratio. Runbook findings
     # had no slot at all.
@@ -2242,7 +2256,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # One block per lane, each at the size its report is already bounded to.
     # Kubernetes and Prometheus used to share one block under the wrapper's
     # default cap: on 2026-12-19 the Kubernetes report alone filled it, so the
-    # reflector twice called the payment-provider reading "never reported"
+    # reflector twice called the provider-health reading "never reported"
     # while the Prometheus report that held it sat in state.
     infra_block = "\n\n".join(
         _lane_evidence(source, body)
@@ -2563,12 +2577,11 @@ def planner_namespace_scope(cluster_namespace: Any) -> str:
     *is*. The deeper-investigation node gets a SCOPE clause (see
     `investigation_swarm_node`); the node that actually emits the namespaces
     being scope-checked did not, so the model had to infer one from evidence —
-    runbook snippets full of `kubectl -n demo-app`, MCP tool signatures whose
-    default argument is `namespace="demo-app"` — and every wrong guess became a
+    runbook snippets full of `kubectl -n other-app`, MCP tool signatures whose
+    default argument named some other app — and every wrong guess became a
     dead action.
 
-    Observed live on 2026-09-14: incident f8ca9a54 in cluster namespace
-    `meridian` had 3 of its 5 proposed actions blocked as "outside this
+    Observed live on 2026-09-14: incident f8ca9a54 had 3 of its 5 proposed actions blocked as "outside this
     cluster's scope", among them the `rollback` and the `inspect` — the only
     two that could have helped. What survived was one `escalate` and one
     `code_fix` that maps to no tool, and the plan aggregated to `blocked`.
@@ -2756,7 +2769,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
             if rb.title in applicable:
                 # Whole: the planner may only propose what a branch prescribes,
                 # and the last branch is as binding as the first. Under the
-                # default cap checkout's rollback branch arrived as a heading.
+                # default cap a runbook's rollback branch arrived as a heading.
                 body = wrap_untrusted(
                     "mcp:get_runbook_content", f"# {rb.title}\n\n{markdown}", max_len=None
                 )
@@ -2788,8 +2801,8 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
 
     # 1b. Semantic runbook search (genuine RAG, complementary to the keyword
     # search above). search_runbooks (MCP) only matches shared vocabulary; a
-    # query like "checkout pods crashlooping" won't surface a runbook titled
-    # "OOMKilled remediation for payment-service" through keyword scoring
+    # query like "orders pods crashlooping" won't surface a runbook titled
+    # "OOMKilled remediation" through keyword scoring
     # alone. This queries sre_agent's own runbook index directly (not via
     # MCP — see src/sre_agent/runbook_index.py's docstring for why) and only
     # covers auto-generated runbooks indexed since that feature shipped.
@@ -3106,7 +3119,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
        6); if a literal env var switches the leaking path off, a
        'config_change' with parameters.env is also legitimate (instruction 7).
     11. If the diagnosis is an EXTERNAL PROVIDER OUTAGE — a third-party
-       dependency this service calls (payment processor, SaaS API) is down,
+       dependency this service calls (for example a SaaS API) is down,
        and nothing in this service or its deploys changed — nothing inside the
        cluster fixes it. Propose 'escalate' so on-call engages the provider.
        Do NOT propose 'restart', 'rollback', 'revert_commit' or 'scale' of

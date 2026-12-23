@@ -19,6 +19,9 @@ COPY mcp_servers/k8s_real/spec_view.py .
 COPY mcp_servers/k8s_real/server.py .
 COPY mcp_auth.py .
 COPY relay_credentials.py .
+COPY tenant_url.py .
+COPY telemetry_target.py .
+COPY k8s_target.py .
 
 # Expose port
 EXPOSE 3000

@@ -82,7 +82,7 @@ def _loki(*streams, honor_window=False, calls=None):
         result = [stream for stream in result if stream["values"]]
         return Response({"status": "success", "data": {"result": result}})
 
-    return patch.object(server.requests, "get", get)
+    return patch.object(server, "_loki_get", get)
 
 
 def _values(count, newest=NEWEST_NS, step=1_000_000):
@@ -407,7 +407,7 @@ def test_a_metric_query_has_no_first_matching_line():
                 },
             }
 
-    with patch.object(server.requests, "get", lambda *a, **k: Response()):
+    with patch.object(server, "_loki_get", lambda *a, **k: Response()):
         payload = json.loads(
             server.query_logs(f"sum(count_over_time({SELECTOR}[1m]))")
         )

@@ -237,3 +237,11 @@ def test_agent_runtime_uses_context_cache_not_process_singletons():
     assert "mcp_client_global" not in source
     assert "global agent_graph" not in source
     assert "agent_graph = None" not in source
+
+
+def test_switching_live_fixes_changes_the_fingerprint():
+    """A run approved while fixes were off must not be mistaken for one with them on."""
+    from dataclasses import replace
+
+    off = _context("tenant", "https://prometheus.example")
+    assert replace(off, live_fixes=True).fingerprint() != off.fingerprint()

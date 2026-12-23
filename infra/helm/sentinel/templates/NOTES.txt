@@ -18,11 +18,11 @@ needs no port-forward of its own.
 {{- end }}
 
 First run: open the console and register. The first person to sign up creates the
-organization and becomes its admin — from there, invite teammates (they register
-with the same organization name) and manage roles under Team.
+organization and becomes its admin. Everyone else joins by an invitation from
+the Team page.
 
 Model provider: {{ .Values.llm.provider }} (anthropic is the only supported value)
 
-Next: connect a cluster in the console (Settings) — its Prometheus/Loki endpoints
-and metric conventions — and point your Alertmanager webhook at
-  POST /api/v1/alerts/webhook   with the cluster token.
+Next: connect a cluster in the dashboard. Its addresses, credentials, metric names
+and model key are all entered there. Then point its Alertmanager at
+  POST /api/v1/alerts/webhook   with the token shown when you connect it.

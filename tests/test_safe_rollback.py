@@ -54,6 +54,12 @@ CONTEXT = ExecutionContext(
     cluster_id="22222222-2222-2222-2222-222222222222",
     namespace="meridian",
     allowlist=("meridian",),
+    credentials={
+        "k8s_api_server": "https://k8s.test",
+        "k8s_token": "k8s-token",
+        "github_repo": "org/repo",
+        "github_token": "gh-token",
+    },
 )
 ALLOW = lambda a, e, r: (True, "allowed")  # noqa: E731
 

@@ -95,3 +95,24 @@ def test_creating_a_cluster_is_checked_the_same_way(saved):
     with pytest.raises(HTTPException):
         asyncio.run(clusters.create_cluster(body, user, None))
     assert saved == []
+
+
+@pytest.mark.parametrize(
+    "was, sent, recorded",
+    [(False, True, "Turned on"), (True, False, "Turned off"), (True, True, None), (True, None, None)],
+)
+def test_switching_live_fixes_is_recorded_with_who_did_it(saved, monkeypatch, was, sent, recorded):
+    events = []
+
+    async def audit(**event):
+        events.append(event)
+
+    monkeypatch.setattr(clusters.crud, "create_audit_event", audit)
+    user = SimpleNamespace(org_id=uuid.uuid4(), email="admin@example.com")
+    body = schemas.ClusterUpdate(**({} if sent is None else {"live_fixes_enabled": sent}))
+    owned = SimpleNamespace(live_fixes_enabled=was)
+    asyncio.run(clusters.update_cluster_endpoint(uuid.uuid4(), body, user, None, owned))
+
+    assert [(e["actor_id"], e["details"]) for e in events] == (
+        [("admin@example.com", recorded)] if recorded else []
+    )
