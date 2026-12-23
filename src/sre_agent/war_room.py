@@ -135,13 +135,8 @@ async def _platform_user_id_for_email(
     if not email or cluster is None:
         return None
     try:
-        from sqlalchemy import select
-
-        from backend import models
-
-        result = await db.execute(select(models.User).where(models.User.email == email))
-        user = result.scalar_one_or_none()
-        if user is None or str(user.org_id) != str(getattr(cluster, "org_id", "")):
+        user = await _org_user_by_email(db, email, getattr(cluster, "org_id", None))
+        if user is None:
             return None
         return str(user.id)
     except Exception as exc:  # pragma: no cover - attribution is best-effort
@@ -269,46 +264,18 @@ async def route_gate_command(
 async def _decide_gate_for_incident(
     incident_id: str, gate: str, approved: bool, approver_email: Optional[str]
 ) -> Dict[str, Any]:
-    import uuid as _uuid
-
-    from sqlalchemy import select
-
-    from backend import crud, database, models
-
     from .approval_flow import (
         ApprovalValidationError,
         decide_and_signal_gate,
         find_latest_pending_gate,
     )
 
-    if not approver_email:
-        return {"mode": "gate_decision", "status": "denied", "message": "Couldn't verify your Slack identity — no email on file."}
-
-    async with database.AsyncSessionLocal() as db:
-        incident = await db.get(models.Incident, _uuid.UUID(incident_id))
-        if incident is None:
-            return {"mode": "ignored"}
-        cluster = await crud.get_cluster_by_id(db, incident.cluster_id)
-        if cluster is None:
-            return {"mode": "ignored"}
-
-        user_result = await db.execute(
-            select(models.User).where(models.User.email == approver_email)
-        )
-        approver = user_result.scalar_one_or_none()
-
-    if approver is None or str(approver.org_id) != str(cluster.org_id):
-        return {
-            "mode": "gate_decision",
-            "status": "denied",
-            "message": f"{approver_email} isn't a member of this organization — can't decide this gate here.",
-        }
-    if approver.role != models.UserRole.ADMIN:
-        return {
-            "mode": "gate_decision",
-            "status": "denied",
-            "message": "Only admins can decide remediation gates.",
-        }
+    authorized = await _authorize_incident_admin(incident_id, approver_email, "gate")
+    if not authorized.get("ok"):
+        return authorized
+    incident = authorized["incident"]
+    cluster = authorized["cluster"]
+    approver = authorized["approver"]
 
     gate_approval_id = await find_latest_pending_gate(incident_id=incident_id, gate=gate)
     if gate_approval_id is None:
@@ -450,33 +417,10 @@ async def _action_decider(
 ) -> Any:
     """(incident, cluster, admin) when this Slack user may decide the pending
     fix, otherwise the reply that says why not. Yes and no share one rule."""
-    import uuid as _uuid
-
-    from sqlalchemy import select
-
-    from backend import crud, database, models
-
-    def denied(message: str) -> Dict[str, Any]:
-        return {"mode": "action_decision", "status": "denied", "message": message}
-
-    if not email:
-        return denied("Couldn't verify your Slack identity — no email on file.")
-    async with database.AsyncSessionLocal() as db:
-        incident = await db.get(models.Incident, _uuid.UUID(incident_id))
-        if incident is None:
-            return {"mode": "ignored"}
-        cluster = await crud.get_cluster_by_id(db, incident.cluster_id)
-        if cluster is None:
-            return {"mode": "ignored"}
-        user_result = await db.execute(
-            select(models.User).where(models.User.email == email)
-        )
-        user = user_result.scalar_one_or_none()
-    if user is None or str(user.org_id) != str(cluster.org_id):
-        return denied(f"{email} isn't a member of this organization — can't {verb} this here.")
-    if user.role != models.UserRole.ADMIN:
-        return denied(f"Only admins can {verb} remediations.")
-    return incident, cluster, user
+    authorized = await _authorize_incident_admin(incident_id, email, verb)
+    if not authorized.get("ok"):
+        return authorized
+    return authorized["incident"], authorized["cluster"], authorized["approver"]
 
 
 async def route_fix_decline_command(
@@ -663,55 +607,115 @@ async def route_resolve_command(
     return result
 
 
+# What each decision is called in a refusal, and the mode its reply carries.
+_ADMIN_ONLY = {
+    "gate": ("gate_decision", "decide this step"),
+    "approve": ("action_decision", "approve a fix"),
+    "decline": ("action_decision", "cancel a fix"),
+    "resolve": ("resolve_decision", "close an incident"),
+    "acknowledge": ("ack_decision", "acknowledge a fix"),
+}
+
+
+async def _org_user_by_email(db: Any, email: Optional[str], org_id: Any) -> Any:
+    """The one user of this organization with this email, or None.
+
+    Capitals do not matter, because Slack and the console may store the same
+    address differently. Two accounts that differ only by capitals match
+    nobody: guessing between them could hand one person the other's role.
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import MultipleResultsFound
+
+    from backend import models
+
+    email = (email or "").strip().lower()
+    if not email:
+        return None
+    result = await db.execute(
+        select(models.User).where(
+            func.lower(models.User.email) == email, models.User.org_id == org_id
+        )
+    )
+    try:
+        user = result.scalar_one_or_none()
+    except MultipleResultsFound:
+        return None
+    return user if user is not None and str(user.org_id) == str(org_id) else None
+
+
 async def _authorize_incident_admin(
     incident_id: str, approver_email: Optional[str], action: str
 ) -> Dict[str, Any]:
-    """Resolve the Slack replier to an admin of the incident's own org.
+    """The single rule for who may decide anything from Slack.
 
-    Returns ``{"ok": True, "incident": ..., "cluster": ..., "approver": ...}``
-    or a ready-to-post refusal in the same shape the routers return.
+    The Slack account's email must belong to an active admin of the incident's
+    own organization. Everyone else can talk to the agent, and their yes or no
+    changes nothing. Returns ``{"ok": True, "incident", "cluster", "approver"}``
+    or a refusal that is ready to post.
     """
     import uuid as _uuid
 
-    from sqlalchemy import select
-
     from backend import crud, database, models
 
-    mode = f"{action}_decision"
-    if not approver_email:
-        return {
-            "mode": mode,
-            "status": "denied",
-            "message": "Couldn't verify your Slack identity — no email on file.",
-        }
+    mode, what = _ADMIN_ONLY[action]
 
     async with database.AsyncSessionLocal() as db:
         incident = await db.get(models.Incident, _uuid.UUID(incident_id))
         if incident is None:
-            return {"mode": "ignored"}
+            return {"mode": "ignored", "message": "I can't find this incident any more, so nothing has changed."}
         cluster = await crud.get_cluster_by_id(db, incident.cluster_id)
         if cluster is None:
-            return {"mode": "ignored"}
+            return {"mode": "ignored", "message": "This incident's cluster is gone, so nothing has changed."}
+        approver = await _org_user_by_email(db, approver_email, cluster.org_id)
 
-        user_result = await db.execute(
-            select(models.User).where(models.User.email == approver_email)
+    if approver is None or not approver.is_active or approver.role != models.UserRole.ADMIN:
+        why = (
+            ""
+            if approver_email
+            else " I couldn't confirm the email on your Slack account."
         )
-        approver = user_result.scalar_one_or_none()
-
-    if approver is None or str(approver.org_id) != str(cluster.org_id):
         return {
             "mode": mode,
             "status": "denied",
-            "message": f"{approver_email} isn't a member of this organization — can't {action} this incident here.",
+            "message": f"Only admins can {what}, so nothing has changed.{why} This still needs an admin.",
         }
-    if approver.role != models.UserRole.ADMIN:
-        return {
-            "mode": mode,
-            "status": "denied",
-            "message": f"Only admins can {action} an incident.",
-        }
-
     return {"ok": True, "incident": incident, "cluster": cluster, "approver": approver}
+
+
+async def route_decision_near_miss(
+    text: str,
+    thread: ThreadRef,
+    registry: WarRoomRegistry,
+    email: Optional[str],
+    poster: Callable[[Optional[ThreadRef], str], Awaitable[Any]],
+) -> Optional[Dict[str, Any]]:
+    """Answer a yes or no that isn't the exact command, or return None.
+
+    An admin is told the exact words. Anyone else is told it needs an admin,
+    since the exact words would not work for them either. Never reaches the
+    model, which could narrate an approval that did not happen.
+    """
+    if is_decline_intent_near_miss(text):
+        action, hint = "decline", (
+            "If you mean the fix waiting for approval, send the exact phrase "
+            "*cancel fix* as its own message. Nothing runs without a yes."
+        )
+    elif is_approval_intent_near_miss(text):
+        action, hint = "approve", (
+            "To approve the fix, send the exact phrase *approve fix* as its "
+            "own message. Nothing has been approved yet."
+        )
+    else:
+        return None
+    incident_id = registry.incident_for(thread)
+    if not incident_id:
+        return {"mode": "ignored"}
+    result = await _authorize_incident_admin(incident_id, email, action)
+    if result.get("ok"):
+        result = {"mode": "action_decision", "status": "not_exact", "message": hint}
+    await poster(thread, result["message"])
+    return result
 
 
 async def _mark_resolved_for_incident(

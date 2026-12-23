@@ -32,6 +32,7 @@ export interface Org {
   slack_team_id: string | null
   langfuse_public_key: string | null
   langfuse_host: string | null
+  langfuse_project?: string | null
 }
 
 export type Severity = "critical" | "high" | "medium" | "low"

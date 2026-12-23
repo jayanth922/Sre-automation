@@ -23,10 +23,8 @@ Design:
   when deploying the bot) and wires both events. If `slack_bolt` isn't
   installed the module still imports, so the logic stays testable.
 
-Deploy:
-    pip install "slack_bolt>=1.18"
-    export SLACK_BOT_TOKEN=xoxb-... SLACK_APP_TOKEN=xapp-...   # socket mode
-    python -m sre_agent.integrations.slack_bot
+The running bot is started by `war_room_service`, from the tokens an admin saves
+on the Team page.
 """
 
 from __future__ import annotations
@@ -136,19 +134,22 @@ async def process_mention(
     return reply
 
 
-async def _slack_user_email(app: Any, slack_user_id: Optional[str]) -> Optional[str]:
-    """Resolve a Slack user id to the email on their Slack profile, so
-    route_gate_command can authorize a gate decision against our own
-    User table (there is no other identity bridge between Slack and the
-    app). Requires the users:read.email OAuth scope; returns None (never
-    raises) if the lookup fails or the scope is missing, which
-    route_gate_command treats as "can't decide this gate here".
+async def _slack_user_email(
+    app: Any, slack_user_id: Optional[str], team_id: Optional[str] = None
+) -> Optional[str]:
+    """The email Slack vouches for on this account, or None.
+
+    This email decides whether someone is an admin, so an account it cannot be
+    trusted from (see `slack_oauth.trusted_slack_email`) has no email here.
+    Never raises: a failed lookup is a person without the right to decide.
     """
     if not slack_user_id:
         return None
+    from ..multitenant.slack_oauth import trusted_slack_email
+
     try:
         resp = await app.client.users_info(user=slack_user_id)
-        return (resp.get("user") or {}).get("profile", {}).get("email")
+        return trusted_slack_email(resp.get("user"), team_id)
     except Exception:
         logger.warning("slack_user_email_lookup_failed", extra={"slack_user_id": slack_user_id})
         return None
@@ -204,13 +205,12 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     from ..war_room import (
         ThreadRef,
         is_ack_command,
-        is_approval_intent_near_miss,
-        is_decline_intent_near_miss,
         is_fix_approval_command,
         is_fix_decline_command,
         is_resolve_command,
         parse_gate_command,
         route_ack_command,
+        route_decision_near_miss,
         route_fix_approval_command,
         route_fix_decline_command,
         route_gate_command,
@@ -220,6 +220,7 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
     from ..multitenant.slack_oauth import resolve_slack_bot_token
 
     token = resolve_slack_bot_token(organization) if organization is not None else os.getenv("SLACK_BOT_TOKEN")
+    team_id = getattr(organization, "slack_team_id", None)
     app = AsyncApp(token=token, authorize=_authorize_with(token)) if token else AsyncApp()
 
     async def _route_war_room_text(text, thread, event, say):
@@ -248,55 +249,38 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
             await say(text=message, thread_ts=thread.thread_ts)
 
         if is_ack_command(text):
-            approver_email = await _slack_user_email(app, event.get("user"))
+            approver_email = await _slack_user_email(app, event.get("user"), team_id)
             await route_ack_command(text, thread, registry, approver_email, poster)
             return
         if is_resolve_command(text):
-            approver_email = await _slack_user_email(app, event.get("user"))
+            approver_email = await _slack_user_email(app, event.get("user"), team_id)
             await route_resolve_command(
                 text, thread, registry, approver_email, poster
             )
             return
         if parse_gate_command(text) is not None:
-            approver_email = await _slack_user_email(app, event.get("user"))
+            approver_email = await _slack_user_email(app, event.get("user"), team_id)
             await route_gate_command(text, thread, registry, approver_email, poster)
             return
         if is_fix_approval_command(text):
-            approver_email = await _slack_user_email(app, event.get("user"))
+            approver_email = await _slack_user_email(app, event.get("user"), team_id)
             await route_fix_approval_command(
                 text, thread, registry, approver_email, poster, decided_by=decided_by
             )
             return
         if is_fix_decline_command(text):
-            approver_email = await _slack_user_email(app, event.get("user"))
+            approver_email = await _slack_user_email(app, event.get("user"), team_id)
             await route_fix_decline_command(
                 text, thread, registry, approver_email, poster, decided_by=decided_by
             )
             return
-        if is_decline_intent_near_miss(text):
-            await poster(
-                thread,
-                "If you mean the fix waiting for approval, send the exact phrase "
-                "*cancel fix* as its own message. Nothing runs without a yes.",
-            )
-            return
-        if is_approval_intent_near_miss(text):
-            # Deliberately does NOT reach the LLM chat path here: that
-            # path has no structural signal for "did an approval actually
-            # happen" and will narrate a plausible-sounding but false
-            # confirmation instead of surfacing that nothing was recorded.
-            await poster(
-                thread,
-                "To actually authorize the pending remediation I need the exact "
-                "phrase *approve fix* sent as its own message — could you resend it?",
-            )
-            return
-
         # Resolve the asker the same way the approval commands resolve the
         # approver: a follow-up question is the third turn of the incident's
         # Langfuse session, and without this it lands with userId null —
         # over Slack, the only channel, that loses who asked.
-        asker_email = await _slack_user_email(app, event.get("user"))
+        asker_email = await _slack_user_email(app, event.get("user"), team_id)
+        if await route_decision_near_miss(text, thread, registry, asker_email, poster) is not None:
+            return
         await route_thread_reply(
             text, thread, registry, poster, asker_email=asker_email
         )
@@ -337,23 +321,3 @@ def build_slack_app(registry=None, organization: Any = None, decided_by: str = "
             await _route_war_room_text(event.get("text", ""), thread, event, say)
 
     return app
-
-
-async def _run_async() -> None:  # pragma: no cover - requires Slack tokens
-    from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
-    from ..war_room_service import _get_registry
-
-    registry = await _get_registry()
-    app = build_slack_app(registry)
-    handler = AsyncSocketModeHandler(app, os.getenv("SLACK_APP_TOKEN"))
-    await handler.start_async()
-
-
-def run() -> None:  # pragma: no cover - requires Slack tokens
-    import asyncio
-
-    asyncio.run(_run_async())
-
-
-if __name__ == "__main__":  # pragma: no cover
-    run()

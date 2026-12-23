@@ -3286,3 +3286,21 @@ confirmed, and the newest report, as untrusted evidence.
 
 **Reason.** Advice cost a model call, was lost on reload, and saw only names and
 counts.
+
+## In Slack only an admin decides, and the Team page connects it (2026-12-22)
+
+**Decision.** One rule (`war_room._authorize_incident_admin`) covers approve,
+deny, acknowledge and close. The Slack account must be a full member of the
+connected workspace with a confirmed email that matches one active admin.
+Everyone else can talk; their decision changes nothing. Both tokens and the
+channel are saved per organization on the Team page. Slack and Langfuse are
+checked with the provider before anything is saved.
+
+**Reason.** Three copies of the rule had drifted: a deactivated admin could still
+approve. The app token had no place to be entered, and a wrong Langfuse key read
+as connected while runs went untraced.
+
+**Consequences.** An admin whose Sentinel email is not their Slack email cannot
+approve; the page says so. `python -m sre_agent.integrations.slack_bot` is gone.
+
+**Rejected.** Mapping Slack users to admins by hand: a second list to keep right.

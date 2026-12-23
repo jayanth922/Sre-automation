@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
+import Link from "next/link"
 import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
@@ -139,9 +140,6 @@ export default function SettingsPage() {
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [slackTeamId, setSlackTeamId] = useState<string | null>(null)
   const [slackLoadErr, setSlackLoadErr] = useState<string | null>(null)
-  const [slackErr, setSlackErr] = useState<string | null>(null)
-  const [slackManualToken, setSlackManualToken] = useState("")
-  const [slackSavingToken, setSlackSavingToken] = useState(false)
   const [metrics, setMetrics] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -182,8 +180,6 @@ export default function SettingsPage() {
       .get<{ slack_team_id: string | null }>("/organization")
       .then(({ data }) => setSlackTeamId(data.slack_team_id ?? null))
       .catch((e) => setSlackLoadErr(apiErrorDetail(e, "the API may be unreachable")))
-    // The Team page links straight to the Slack control.
-    if (new URLSearchParams(window.location.search).get("tab") === "integrations") setTab("integrations")
   }, [])
 
   useEffect(() => {
@@ -308,24 +304,6 @@ export default function SettingsPage() {
     }
   }
 
-  const saveSlackToken = async () => {
-    setSlackSavingToken(true)
-    setSlackErr(null)
-    try {
-      const { data } = await api.post<{ slack_team_id: string | null }>(
-        "/organization/slack/bot-token",
-        { bot_token: slackManualToken.trim() }
-      )
-      setSlackTeamId(data.slack_team_id ?? null)
-      setSlackManualToken("")
-    } catch (e) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-      setSlackErr(detail || "Slack rejected this token.")
-    } finally {
-      setSlackSavingToken(false)
-    }
-  }
-
   const failing = conns?.filter((c) => c.ok === false) ?? []
   const working = conns?.filter((c) => c.ok === true).length ?? 0
   const required = METRIC_FIELDS.filter((f) => !f.optional)
@@ -441,18 +419,10 @@ export default function SettingsPage() {
                 />
                 <p className="sx-lede">
                   Incidents are posted here, and fixes are approved here. One Slack connection serves every cluster in the
-                  organization.
+                  organization. It is set on the{" "}
+                  <Link className="sx-link" href={`/clusters/${id}/team#connections`}>Team page</Link>.
                 </p>
               </div>
-              <Field id="set-slack" label="Bot token" help="From your Slack app's OAuth & Permissions page. It is checked with Slack and saved by its own button, not by Save changes.">
-                <div className="sx-row" style={{ flexWrap: "nowrap" }}>
-                  <input id="set-slack" type="password" autoComplete="new-password" className="sx-input" placeholder="xoxb-…" value={slackManualToken} onChange={(e) => setSlackManualToken(e.target.value)} />
-                  <button className="sx-btn" disabled={!isAdmin || slackSavingToken || !slackManualToken.trim()} onClick={saveSlackToken}>
-                    {slackSavingToken ? "Checking" : "Save token"}
-                  </button>
-                </div>
-                {slackErr && <ErrorNote>{slackErr}</ErrorNote>}
-              </Field>
             </div>
           )}
 

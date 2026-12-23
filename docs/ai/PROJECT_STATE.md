@@ -51,14 +51,16 @@ Rule: batch fixes, verify offline, then spend.
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
-- **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22): a 429 made
-  an existing runbook look missing.
-- **Dashboard redesigned** (DECISIONS.md, 2026-12-22), browser-checked.
+- **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22).
+- **Dashboard redesigned** (DECISIONS.md, 2026-12-22).
 - **Preflight at $0, 2026-12-22** on `a0b59e3`: all eight scenarios pass and
-  the edge servers use and reach the saved Prometheus/Loki URLs. Checkout
+  the edge servers reach the saved URLs. Checkout
   traffic was 2.20/s; the leak needs 2. Rehearsal: nothing failed.
-- **Owner flags 1-14** (PR #88) and PR #89 deployed, migration `a4b5c6d7e8f9`.
-  Writes are admin only, `test_member_permissions.py`. Deferred: `docs/ai/LATER.md`.
+- **Owner flags** (PRs #88-#90) deployed. Writes are admin only. Deferred:
+  `docs/ai/LATER.md`.
+- **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
+  migration `b5c6d7e8f9a0`); only admins decide in Slack. Never run against real
+  Slack.
 - **Dev split: 7 of 8 pass
   every gradable criterion** (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
@@ -66,8 +68,7 @@ Rule: batch fixes, verify offline, then spend.
   (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
   work pauses. Spend halted, **learning off**
-  (`SENTINEL_ABLATION_ARM=full`). Runs CI release `ff5528c` (boot restores
-  it). Meridian saves `github_repo` only, so
+  (`SENTINEL_ABLATION_ARM=full`). Boot restores the recorded CI release. Meridian saves `github_repo` only, so
   `GITHUB_REPO` names it in both `.env` files; github-exec's token is a
   placeholder, so no real PR can be raised.
   Wake: `codespace_boot.sh` twice.
@@ -88,11 +89,11 @@ Rule: batch fixes, verify offline, then spend.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4155 passed, 33 skipped without Postgres (CI runs those); replay gate all MATCH. Set
+- Full suite: 4275 passed, 33 skipped (CI runs those); replay gate MATCH. Set
   `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
   `ci.yml` does.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (148 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (151 cases) pass.
 - PR #88 changed protected prompts and merged with the release evaluation gate
   red (owner approved): no benchmark evidence yet.
 
