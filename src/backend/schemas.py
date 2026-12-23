@@ -241,6 +241,8 @@ class ClusterResponse(BaseModel):
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_router_enabled: bool = False
+    # Whose key the runs use: "cluster", "server", or null for none.
+    llm_key_source: Optional[str] = None
     # Null here means "inheriting the deployment default", which the settings
     # page shows as such rather than inventing a value the row does not hold.
     environment: Optional[str] = None
@@ -250,6 +252,8 @@ class LlmModelsRequest(BaseModel):
     # Optional: lets the dashboard list models for a key the admin just typed
     # but hasn't saved yet. Falls back to the cluster's saved llm_api_key.
     api_key: Optional[str] = None
+    # The address typed next to that key; ignored without a typed key.
+    base_url: Optional[str] = None
 
 # ----------------------------------------------------------------------
 # Incident Schemas

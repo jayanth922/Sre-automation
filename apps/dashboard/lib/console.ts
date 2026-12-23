@@ -17,6 +17,7 @@ export interface Cluster {
   metrics_config: string | null
   namespace: string | null
   llm_provider: string | null
+  llm_key_source?: "cluster" | "server" | null
   llm_model: string | null
   llm_base_url: string | null
   llm_router_enabled: boolean

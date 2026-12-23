@@ -45,7 +45,9 @@ async def fetch_anthropic_models(
 
     try:
         async with tenant_client(10.0) as client:
-            response = await client.get(f"{base}/v1/models", headers=headers)
+            response = await client.get(
+                f"{base}/v1/models", params={"limit": 1000}, headers=headers
+            )
     except httpx.HTTPError as exc:
         raise AnthropicModelsError(
             f"Could not reach Anthropic API: {exc}", status_code=502

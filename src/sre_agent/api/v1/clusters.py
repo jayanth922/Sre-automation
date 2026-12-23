@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 from typing import List, Any, Union
 import uuid
@@ -125,21 +126,35 @@ async def get_cluster_llm_models(
     db: AsyncSession = Depends(database.get_db),
     owned_cluster: models.Cluster = Depends(get_owned_cluster),
 ):
-    """List Anthropic models available to this cluster's API key."""
+    """List the models this cluster can run on, with the key its runs would use:
+    the one just typed, else the saved one, else this server's own."""
     from sre_agent.anthropic_models import AnthropicModelsError, fetch_anthropic_models
+    from sre_agent.cluster_context import allowed_llm_models
 
-    api_key = (body.api_key or "").strip() or owned_cluster.llm_api_key
+    typed = (body.api_key or "").strip()
+    base_url = owned_cluster.llm_base_url
+    if typed and body.base_url is not None:
+        base_url = body.base_url
+    api_key = typed or owned_cluster.llm_api_key
+    if not api_key:
+        # This server's key only ever goes to Anthropic, never to a saved address.
+        if (base_url or "").strip():
+            raise HTTPException(
+                status_code=400, detail="Enter the API key for your own API address first."
+            )
+        api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=400,
-            detail="Enter an Anthropic API key first",
+            detail="Enter an Anthropic API key first: none is saved here and this server has none.",
         )
     try:
-        models_list = await fetch_anthropic_models(
-            api_key, base_url=owned_cluster.llm_base_url
-        )
+        models_list = await fetch_anthropic_models(api_key, base_url=base_url)
     except AnthropicModelsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    allowed = allowed_llm_models()
+    if allowed is not None:
+        models_list = [m for m in models_list if m["id"] in allowed]
     return {"models": models_list}
 
 

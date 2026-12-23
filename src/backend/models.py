@@ -1,3 +1,4 @@
+import os
 import uuid
 from datetime import datetime
 from typing import List, Optional
@@ -234,6 +235,15 @@ class Cluster(Base):
 
     def __repr__(self):
         return f"<Cluster(name='{self.name}', status='{self.status}')>"
+
+    @property
+    def llm_key_source(self) -> Optional[str]:
+        """Whose key model calls use. The server's never goes to a saved address."""
+        if self.llm_api_key:
+            return "cluster"
+        if not (self.llm_base_url or "").strip() and os.getenv("ANTHROPIC_API_KEY", "").strip():
+            return "server"
+        return None
 
 
 class Job(Base):

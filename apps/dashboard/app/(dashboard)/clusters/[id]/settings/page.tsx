@@ -217,7 +217,7 @@ export default function SettingsPage() {
     try {
       const { data } = await api.post<{ models: { id: string; display_name: string }[] }>(
         `/clusters/${id}/llm-models`,
-        { api_key: endpoints.llm_api_key || undefined }
+        endpoints.llm_api_key ? { api_key: endpoints.llm_api_key, base_url: endpoints.llm_base_url } : {}
       )
       setModels(data.models)
       if (data.models.length === 0) {
@@ -430,10 +430,16 @@ export default function SettingsPage() {
             <div className="sx-form" style={{ maxWidth: 620 }}>
               <div>
                 <SectionTitle title="Model" />
-                <p className="sx-lede">The agent runs on Claude, using your own Anthropic key. Without a key it cannot investigate anything.</p>
+                <p className="sx-lede">{cluster?.llm_key_source === "cluster"
+                    ? "The agent runs on Claude, using the Anthropic key saved here."
+                    : cluster?.llm_key_source === "server"
+                      ? "The agent runs on Claude, using this server's Anthropic key. Save one here to use your own instead."
+                      : cluster
+                        ? "The agent runs on Claude. There is no Anthropic key yet, so it cannot investigate anything until you save one."
+                        : "The agent runs on Claude."}</p>
               </div>
               <Field id="set-llm-key" label="Anthropic API key" help="A saved key is never shown.">
-                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_provider ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
+                <input id="set-llm-key" className="sx-input" placeholder={cluster?.llm_key_source === "cluster" ? KEEP : "sk-ant-…"} value={endpoints.llm_api_key} onChange={(e) => setEndpoints({ ...endpoints, llm_api_key: e.target.value })} type="password" autoComplete="new-password" />
               </Field>
               <Field id="set-llm-url" label="API address (optional)" help="Only for a proxy or self-hosted gateway. If you change it, enter the key again: a saved key is never sent to a new address.">
                 <input id="set-llm-url" className="sx-input" placeholder="api.anthropic.com" value={endpoints.llm_base_url} onChange={(e) => setEndpoints({ ...endpoints, llm_base_url: e.target.value })} />
@@ -454,6 +460,9 @@ export default function SettingsPage() {
                     {models.length > 0 ? (
                       <select id="set-llm-model" className="sx-input" value={endpoints.llm_model} onChange={(e) => setEndpoints({ ...endpoints, llm_model: e.target.value })}>
                         <option value="">Not set</option>
+                        {endpoints.llm_model && !models.some((m) => m.id === endpoints.llm_model) && (
+                          <option value={endpoints.llm_model}>{endpoints.llm_model}</option>
+                        )}
                         {models.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
                       </select>
                     ) : (
