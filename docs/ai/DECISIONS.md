@@ -3370,3 +3370,53 @@ logs; baggage never does. Redirects are not followed, so credentials stay put.
 
 **Rejected.** The 2.x SDK: `langchain-mcp-adapters` requires `mcp<2`. Move when it
 allows 2.x; the servers already keep no session, as the 2026-07-28 spec asks.
+
+## Other agents may ask, never approve (2026-12-26)
+
+**Decision.** Sentinel serves A2A 1.0 (`a2a_server.py`). Each cluster has one peer
+token, shown to its admin. A peer can start an investigation, follow it and cancel
+its own; it cannot approve, steer or read anyone else's. Ten new requests an hour.
+
+**Reason.** The owner asked for agent-to-agent communication to the industry
+standard, and for the supervisor alone to do the reasoning.
+
+**Consequences.** Peer text is untrusted and never becomes a label or an
+instruction. A blocking call waits 150 s, under the dashboard proxy's 180 s, then
+returns the task to follow.
+
+**Rejected.** Calling out to other agents, push notifications, the extended card and
+signed cards: each adds a way in or out that nothing here needs yet.
+
+## A cited source must match a call that ran (2026-12-26)
+
+**Decision.** `evidence_grounding.py` looks up each source a diagnosis cites in the
+recorded tool calls and marks the ones not found. If none is found, a live change
+needs a person. If a record cannot be read the result is "unchecked" and accuses nobody.
+
+**Reason.** Studies of agent runs find conclusions their own record does not support.
+The check is plain matching: a second model could be wrong in the same way.
+
+**Consequences.** It proves the source was read, not that it supports the claim.
+Tests build stored records with the real encoder: a hand-written one hid that no
+stored answer was being read. Traces also gained one `gen_ai` span per agent.
+
+## One incident at a time per workload (2026-12-26)
+
+**Decision.** A live change is refused (`target_in_use`) and handed to a person when
+another open incident changed the same workload in the last 15 minutes. A Postgres
+lock settles ties.
+
+**Reason.** Two right fixes to one deployment can undo each other, and neither
+recovery check could then say which one worked.
+
+## Two faults at once are part of the acceptance run (2026-12-26)
+
+**Decision.** `evals/benchmarks/simultaneous.py` runs two solo trials in step: all
+baselines, then all faults, then all alerts, and no cleanup until both are graded.
+It fails on a diagnosis, a source or a change that belongs to the other fault, and
+on a grade that passed when quiet. `ACCEPT_TOGETHER` picks the scenarios.
+
+**Reason.** The platform promises separate incidents; solo trials never test it.
+
+**Consequences.** Two, not three: the other scenarios share checkout or are felt
+there. If the investigations do not overlap, the check is incomplete, not passed.

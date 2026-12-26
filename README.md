@@ -155,6 +155,7 @@ if a name from the sample under [examples](examples) gets into it.
 
 - [Documentation index](docs/README.md)
 - [Architecture](docs/architecture/README.md)
+- [Agent engineering: practices used, skipped, and the OWASP agentic risks](docs/architecture/AGENT_ENGINEERING.md)
 - [AI results and limitations](docs/ai/AI_RESULTS.md)
 - [Current project state](docs/ai/PROJECT_STATE.md)
 - [Durable engineering decisions](docs/ai/DECISIONS.md)
