@@ -44,8 +44,7 @@ one or two paid runs, with approval.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
   replayed in CI at $0. Deliberate grading changes: `replay_eval.py accept`. Record the acceptance run into it.
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
-  `tests/test_session_signout.py`), with the audit's minor items
-  (PR #82).
+  `tests/test_session_signout.py`).
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
@@ -54,15 +53,11 @@ one or two paid runs, with approval.
 - **Setup checked at $0 (2026-12-26)**: all 10 connections, every dashboard page,
   sign-in, invitations, member limits, SLOs, emergency lock.
 - Settings and SLO changes are in the audit trail (names, never values).
-- **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22).
-- **Dashboard redesigned** (DECISIONS.md, 2026-12-22).
-- **Owner flags** (PRs #88-#90) deployed. Writes are admin only. Deferred:
-  `docs/ai/LATER.md`.
+- Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack. Connected;
   no message sent yet.
-- **Dev split: 7 of 8 pass
-  every gradable criterion** (`docs/ai/AI_RESULTS.md`).
+- Dev split, old version: 7 of 8 pass (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21). Isolation is INCOMPLETE at $0
   (halted: no live events).
