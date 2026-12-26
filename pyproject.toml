@@ -78,6 +78,7 @@ dependencies = [
     # a silent accuracy regression. Anthropic has no local tokenizer, so this is
     # cl100k_base plus a safety ratio, not an exact count.
     "tiktoken>=0.7.0",
+    "a2a-sdk[http-server]>=1.4.1,<2",
 ]
 
 [project.optional-dependencies]

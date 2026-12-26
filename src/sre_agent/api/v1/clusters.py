@@ -4,7 +4,7 @@ from typing import List, Any, Union
 import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import schemas, crud, models, database
@@ -354,6 +354,24 @@ async def get_awaiting_approval(
         "checked": len(open_incidents) - unchecked,
         "unchecked": unchecked,
         "degraded": unchecked > 0,
+    }
+
+
+@router.get("/{cluster_id}/agent-access", dependencies=[Depends(require_admin)])
+async def agent_access(
+    response: Response,
+    owned_cluster: models.Cluster = Depends(get_owned_cluster),
+):
+    """The token another agent uses to ask this cluster's Sentinel for work.
+
+    Admin only: whoever holds it can start investigations, which cost money."""
+    from sre_agent.a2a_server import A2A_PATH, CARD_PATH, access_token
+
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "token": access_token(owned_cluster.id, owned_cluster.token),
+        "endpoint_path": A2A_PATH,
+        "card_path": CARD_PATH,
     }
 
 

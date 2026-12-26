@@ -403,6 +403,10 @@ app.include_router(members_router.organization_router, prefix="/api/v1")
 from sre_agent.api.v1 import ws_tickets as ws_tickets_router
 app.include_router(ws_tickets_router.router, prefix="/api/v1")
 
+# Agent-to-agent (A2A 1.0): other agents ask for investigations here
+from sre_agent.a2a_server import create_a2a_routes
+app.router.routes.extend(create_a2a_routes())
+
 
 # Simple request/response models
 class InvocationRequest(BaseModel):
@@ -1146,11 +1150,11 @@ async def run_graph_background_saas(
 
 # Investigation triggers nobody chose. `alertmanager_webhook` is the alert
 # pipeline; `durable_queue` is `enqueue_and_kick`'s default, which is what a
-# caller that never said gets. Anything else — `manual_trigger` from the
+# caller that never said gets; `a2a` is another agent. Anything else — `manual_trigger` from the
 # dashboard, `slack` from a thread reply — is a person asking for the work on
 # purpose, and stays allowed even on a resolved incident.
 _AUTOMATIC_INVESTIGATION_TRIGGERS = frozenset(
-    {"alertmanager_webhook", "durable_queue"}
+    {"alertmanager_webhook", "durable_queue", "a2a"}
 )
 
 
