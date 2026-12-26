@@ -46,7 +46,7 @@ all policy gates pass, including a valid task-specific remediation calibration
 artifact or explicit human approval.
 
 ```bash
-# 1. bring the platform up (infra/k8s/install.sh or terraform apply)
+# 1. bring the platform up (infra/k8s/install.sh or helm install)
 # 2. connect a cluster in the console (or seed one) and note BENCH_CLUSTER_*
 uv run python evals/benchmarks/sre_bench.py
 ```

@@ -5,7 +5,7 @@
 - Docker with Compose
 - Python 3.12 or newer and `uv`
 - Node 24 or newer
-- `kubectl`, Helm, and Terraform only for their respective deployment checks
+- `kubectl` and Helm only for their respective deployment checks
 
 Anthropic is the supported model provider. A key is not required to boot the
 platform, run deterministic tests, or inspect the console, but it is required
@@ -80,7 +80,6 @@ bash scripts/ci/check_helm_rbac.sh
 bash scripts/ci/check_helm_ws.sh
 bash scripts/ci/check_helm_production.sh
 bash scripts/ci/check_kustomize.sh
-bash scripts/ci/check_terraform.sh
 ```
 
 The CI workflow additionally builds the API, dashboard, and every edge MCP

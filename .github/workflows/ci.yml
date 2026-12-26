@@ -16,7 +16,6 @@ concurrency:
 env:
   UV_VERSION: "0.6.14"
   HELM_VERSION: "v3.16.4"
-  TERRAFORM_VERSION: "1.9.8"
   # Matches the console image (infra/local/Dockerfile.dashboard).
   NODE_VERSION: "24"
   PYTHON_VERSION: "3.12"
@@ -273,24 +272,6 @@ jobs:
       - name: Unit-test the alerts
         run: promtool test rules infra/observability/sentinel-slo-rules.test.yaml
 
-  terraform:
-    name: Terraform (Helm module)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: "1.9.8"
-          terraform_wrapper: false
-      - uses: azure/setup-helm@v4
-      - name: Install kind
-        run: |
-          curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.26.0/kind-linux-amd64
-          chmod +x /tmp/kind
-          sudo mv /tmp/kind /usr/local/bin/kind
-      - name: fmt / validate / representative plan
-        run: bash scripts/ci/check_terraform.sh
-
   images-platform:
     name: Platform images (API + web)
     runs-on: ubuntu-latest
@@ -339,7 +320,6 @@ jobs:
       - frontend
       - manifests
       - slo-rules
-      - terraform
       - images-platform
       - images-edge
     steps:
@@ -353,7 +333,6 @@ jobs:
           echo "frontend=${{ needs.frontend.result }}"
           echo "manifests=${{ needs.manifests.result }}"
           echo "slo-rules=${{ needs.slo-rules.result }}"
-          echo "terraform=${{ needs.terraform.result }}"
           echo "images-platform=${{ needs.images-platform.result }}"
           echo "images-edge=${{ needs.images-edge.result }}"
           for r in \
@@ -365,7 +344,6 @@ jobs:
             "${{ needs.frontend.result }}" \
             "${{ needs.manifests.result }}" \
             "${{ needs.slo-rules.result }}" \
-            "${{ needs.terraform.result }}" \
             "${{ needs.images-platform.result }}" \
             "${{ needs.images-edge.result }}"
           do

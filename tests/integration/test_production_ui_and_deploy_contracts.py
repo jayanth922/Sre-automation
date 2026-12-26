@@ -23,7 +23,6 @@ def test_deployment_smoke_artifacts_exist():
     required = [
         ROOT / "infra" / "helm" / "sentinel" / "Chart.yaml",
         ROOT / "infra" / "k8s" / "kustomization.yaml",
-        ROOT / "infra" / "terraform" / "main.tf",
         ROOT / "scripts" / "ci" / "check_helm_rbac.sh",
         ROOT / "scripts" / "ci" / "check_helm_ws.sh",
         ROOT / "infra" / "local" / "Dockerfile",

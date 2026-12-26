@@ -18,7 +18,7 @@ uv run pytest -q
 cd apps/dashboard && npm run lint && npx tsc --noEmit && npm run build
 ```
 
-Run Helm, Kustomize, Terraform, and container checks when the change touches
+Run Helm, Kustomize, and container checks when the change touches
 deployment artifacts. Prompt, model-routing, evaluator, or tool-contract
 changes must also satisfy the content-addressed release-evidence policy under
 `evals/benchmarks/release/`.
