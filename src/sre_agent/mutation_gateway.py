@@ -8,6 +8,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Mapping, Optional
@@ -30,6 +31,7 @@ from .executor import (
     live_resource_name,
     live_tool_for_action,
     missing_capability_reason,
+    write_target,
 )
 from .policy_gate import AutonomyDecision, decide
 from .redis_state_store import get_state_store
@@ -41,7 +43,14 @@ from .write_preconditions import scope_mismatch as write_scope_mismatch
 # cluster is not in the state a write was approved against, or cannot be
 # shown to be. Later actions were planned on that state too, so the caller
 # stops the plan for a human rather than carrying on.
-ESCALATING_REJECTIONS = frozenset({"state_drift", "rollout_state_unavailable"})
+ESCALATING_REJECTIONS = frozenset(
+    {"state_drift", "rollout_state_unavailable", "target_in_use"}
+)
+
+# How long another open incident's write keeps a workload to itself. Longer
+# than one rollout plus its live verification, so the second fix is judged
+# against the first one's result and not against a rollout still in motion.
+_TARGET_HOLD = timedelta(minutes=15)
 
 logger = logging.getLogger(__name__)
 
@@ -240,9 +249,79 @@ def _as_uuid(value: str, label: str) -> uuid.UUID:
         raise MutationAuditError(f"Audit {label} must be a UUID") from exc
 
 
+def _written_workload(action: Any) -> Optional[tuple[str, str]]:
+    """The (namespace, name) a cluster write changes, or None for any other write."""
+    if str(getattr(action, "action_type", "")).lower() not in EXECUTOR_TOOL_MAP:
+        return None
+    params = getattr(action, "parameters", None) or {}
+    name = write_target(getattr(action, "target", ""))
+    return (str(params.get("namespace") or ""), name) if name else None
+
+
+async def _hold_workload(
+    db: Any, incident_id: uuid.UUID, cluster_id: uuid.UUID, workload: tuple[str, str]
+) -> None:
+    """Refuse a write to a workload another open incident has just changed.
+
+    Incidents are investigated side by side, and one fault often pages on two
+    services, so two approved plans can name the same deployment. Each is right
+    on its own; together the second undoes the first or spoils the reading that
+    verifies it. The advisory lock lasts until this write is recorded, so two
+    writes starting together cannot both find the workload free.
+    """
+    from sqlalchemy import func, select
+
+    from backend import models
+
+    key = "/".join(("sentinel-write", str(cluster_id), *workload))
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    recent = await db.execute(
+        select(models.AuditEvent.details).where(
+            models.AuditEvent.cluster_id == cluster_id,
+            models.AuditEvent.outcome == "EXECUTED",
+            models.AuditEvent.timestamp >= datetime.now(timezone.utc) - _TARGET_HOLD,
+        )
+    )
+    others = set()
+    for raw in recent.scalars():
+        try:
+            details = json.loads(raw or "")
+            other = uuid.UUID(str(details["incident_id"]))
+        except (ValueError, KeyError, TypeError):
+            continue  # an admin's change, recorded in plain words
+        if (
+            other == incident_id
+            or details.get("mode") != ExecutionMode.LIVE
+            or str(details.get("execution_detail") or "").startswith("no write:")
+        ):
+            continue
+        if _written_workload(SimpleNamespace(**details)) == workload:
+            others.add(other)
+    if not others:
+        return
+    still_open = await db.execute(
+        select(models.Incident.title)
+        .where(
+            models.Incident.id.in_(others),
+            models.Incident.status != models.IncidentStatus.RESOLVED,
+        )
+        .limit(1)
+    )
+    title = still_open.scalar_one_or_none()
+    if title is not None:
+        raise MutationRejected(
+            "target_in_use",
+            f"deployment/{workload[1]} was changed for another open incident "
+            f"({title}) in the last {int(_TARGET_HOLD.total_seconds() // 60)} minutes; "
+            "nothing was written, so that change can be checked first",
+        )
+
+
 @asynccontextmanager
 async def _incident_mutation_guard(
-    incident_id: Optional[str], context: ExecutionContext
+    incident_id: Optional[str],
+    context: ExecutionContext,
+    workload: Optional[tuple[str, str]] = None,
 ):
     """Order a live write atomically against an Alertmanager clear.
 
@@ -293,6 +372,8 @@ async def _incident_mutation_guard(
                 "incident_resolved",
                 "The source alert cleared before this write could start",
             )
+        if workload is not None:
+            await _hold_workload(db, incident.id, incident.cluster_id, workload)
         outcome = _WriteOutcome()
         yield outcome
         if outcome.applied:
@@ -515,7 +596,7 @@ async def _authorize_and_execute_unclassified(
 
     _verify_scope(action, execution_context)
     async with _incident_mutation_guard(
-        _field(gate_decision, "incident_id"), execution_context
+        _field(gate_decision, "incident_id"), execution_context, _written_workload(action)
     ) as write_outcome:
         if not idempotency_key or not str(idempotency_key).strip():
             raise MutationRejected(

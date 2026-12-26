@@ -192,6 +192,10 @@ def test_resolved_incident_blocks_before_idempotency_or_tool_call(monkeypatch):
                 def scalar_one_or_none():
                     return incident
 
+                @staticmethod
+                def scalars():
+                    return ()
+
             return _Result()
 
     monkeypatch.setattr(database, "AsyncSessionLocal", _Session)
@@ -246,6 +250,10 @@ def test_incident_lock_is_held_through_the_external_write(monkeypatch):
                 @staticmethod
                 def scalar_one_or_none():
                     return incident
+
+                @staticmethod
+                def scalars():
+                    return ()
 
             return _Result()
 
@@ -305,6 +313,10 @@ class _InFlightSession:
             @staticmethod
             def scalar_one_or_none():
                 return incident
+
+            @staticmethod
+            def scalars():
+                return ()
 
         return _Result()
 

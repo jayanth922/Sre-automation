@@ -754,6 +754,12 @@ class LiveRemediationWorkflow:
                         "the one it was approved against, so nothing was "
                         "written; no later remediation action was scheduled."
                     )
+                elif result.get("failure_class") == "target_in_use":
+                    detail = (
+                        "Another open incident had just changed the same "
+                        "workload, so nothing was written; no later remediation "
+                        "action was scheduled."
+                    )
                 return LiveRemediationResult(
                     status="MANUAL_REVIEW_REQUIRED",
                     detail=detail,
