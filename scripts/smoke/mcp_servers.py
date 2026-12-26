@@ -10,11 +10,11 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Provide defaults for the host machine when running outside Docker
-os.environ.setdefault("MCP_K8S_URI", "http://localhost:4000/sse")
-os.environ.setdefault("MCP_METRICS_URI", "http://localhost:4001/sse")
-os.environ.setdefault("MCP_LOGS_URI", "http://localhost:4002/sse")
-os.environ.setdefault("MCP_GITHUB_URI", "http://localhost:4003/sse")
-os.environ.setdefault("MCP_RUNBOOKS_URI", "http://localhost:4004/sse")
+os.environ.setdefault("MCP_K8S_URI", "http://localhost:4000/mcp")
+os.environ.setdefault("MCP_METRICS_URI", "http://localhost:4001/mcp")
+os.environ.setdefault("MCP_LOGS_URI", "http://localhost:4002/mcp")
+os.environ.setdefault("MCP_GITHUB_URI", "http://localhost:4003/mcp")
+os.environ.setdefault("MCP_RUNBOOKS_URI", "http://localhost:4004/mcp")
 os.environ.setdefault("OLLAMA_BASE_URL", "http://localhost:11434")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6380")
 os.environ.setdefault("POSTGRES_HOST", "localhost")

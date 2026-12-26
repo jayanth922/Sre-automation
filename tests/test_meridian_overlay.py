@@ -4,13 +4,14 @@
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_base_k8s_config_has_no_meridian():
     text = (ROOT / "infra" / "k8s" / "config.yaml").read_text()
     assert "meridian" not in text.lower()
-    assert 'MCP_SERVERS_JSON: ""' in text or "MCP_SERVERS_JSON: ''" in text
 
 
 def test_base_helm_values_have_no_meridian():
@@ -54,10 +55,9 @@ def test_only_the_sandbox_has_an_identity_in_sentinels_own_cluster():
 def test_meridian_overlay_contract():
     overlay = ROOT / "examples" / "meridian" / "deployment"
     helm_values = (overlay / "helm-values.yaml").read_text()
-    patch = (overlay / "patch-config.yaml").read_text()
     readme = (overlay / "README.md").read_text()
 
-    assert "meridian-signals.meridian.svc.cluster.local" in helm_values
     assert 'namespace: "meridian"' in helm_values
-    assert "meridian-signals" in patch
+    base = yaml.safe_load((overlay / "kustomization.yaml").read_text())["resources"][0]
+    assert (overlay / base).resolve() == ROOT / "infra" / "k8s"
     assert "Optional example client" in readme or "optional example client" in readme.lower()

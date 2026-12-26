@@ -53,8 +53,7 @@ fi
 
 # The edge MCP stack is a second, independently deployable Docker Compose
 # project with its own .env. scripts/dev/start.sh brings it up directly, so
-# bootstrap it here too, and sync MCP_SERVICE_TOKEN so the two stacks trust
-# each other without a manual copy-paste.
+# bootstrap it here too.
 EDGE_DIR="$repo_root/services/edge_mcp_servers"
 if [ ! -f "$EDGE_DIR/.env" ] && [ -f "$EDGE_DIR/.env.example" ]; then
     cp "$EDGE_DIR/.env.example" "$EDGE_DIR/.env"
@@ -68,17 +67,10 @@ if [ -f "$EDGE_DIR/.env" ]; then
     chmod 600 "$EDGE_DIR/.env"
 fi
 
-# Sync by current value, not by whether the file above was just created --
-# if this .env was created on an earlier run before the root MCP_SERVICE_TOKEN
-# existed yet (e.g. this script failed partway through back then), it would
-# otherwise be stuck blank forever since the block above only runs once.
-if [ -f "$EDGE_DIR/.env" ] && grep -qE '^MCP_SERVICE_TOKEN=$' "$EDGE_DIR/.env"; then
-    MCP_TOKEN_VALUE="$(grep -E '^MCP_SERVICE_TOKEN=' "$repo_root/.env" | head -1 | cut -d'"' -f2)"
-    if [ -n "$MCP_TOKEN_VALUE" ]; then
-        sed -i.bak "s|^MCP_SERVICE_TOKEN=.*|MCP_SERVICE_TOKEN=${MCP_TOKEN_VALUE}|" "$EDGE_DIR/.env"
-        rm -f "$EDGE_DIR/.env.bak"
-        echo -e "${GREEN}✅ services/edge_mcp_servers/.env MCP_SERVICE_TOKEN synced from platform .env.${NC}"
-    fi
+# Each tool server gets its own token, derived from the platform's secret. Done
+# on every start, so the two files cannot drift apart.
+if [ -d "$EDGE_DIR" ]; then
+    python3 "$repo_root/src/sre_agent/mcp_server_tokens.py" write "$repo_root/.env" "$EDGE_DIR/.env"
 fi
 
 if ! command -v docker &> /dev/null; then

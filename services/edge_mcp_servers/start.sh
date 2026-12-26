@@ -15,6 +15,10 @@ if [ ! -f "$script_dir/.env" ]; then
     echo -e "   cp .env.example .env"
     exit 1
 fi
+if ! grep -q '^MCP_SERVER_TOKEN_K8S=.' "$script_dir/.env"; then
+    python3 "$script_dir/../../src/sre_agent/mcp_server_tokens.py" write \
+        "$script_dir/../../.env" "$script_dir/.env"
+fi
 
 if ! command -v docker &> /dev/null; then
     echo -e "${RED}Docker is not installed.${NC}"

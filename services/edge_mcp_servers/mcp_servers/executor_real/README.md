@@ -2,7 +2,7 @@
 
 The **write** counterpart to the read-only `k8s_real` server. This is where the
 agent's ACT phase becomes real cluster operations. It exposes a narrow,
-allow-listed set of remediation tools over MCP (SSE), published on host port
+allow-listed set of remediation tools over MCP, published on host port
 **4005**.
 
 ## Tools
@@ -70,4 +70,4 @@ cd services/edge_mcp_servers
 docker compose up -d --build mcp-executor
 ```
 
-The agent discovers it via `MCP_EXECUTOR_URI` (e.g. `http://localhost:4005/sse`).
+The agent discovers it via `MCP_EXECUTOR_URI` (e.g. `http://localhost:4005/mcp`).

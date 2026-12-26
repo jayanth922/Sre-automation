@@ -16,16 +16,15 @@ data:
   AGENT_MODE: "api"
 
   # MCP tool servers
-  MCP_SERVERS_JSON: {{ .Values.mcp.extraServersJson | quote }}
   {{- if .Values.mcp.edge.enabled }}
-  MCP_K8S_URI: "http://mcp-k8s:3000/sse"
-  MCP_LOGS_URI: "http://mcp-loki:3000/sse"
-  MCP_METRICS_URI: "http://mcp-prometheus:3000/sse"
-  MCP_RUNBOOKS_URI: "http://mcp-runbooks:3000/sse"
-  MCP_GITHUB_URI: "http://mcp-github:3000/sse"
-  MCP_EXECUTOR_URI: "http://mcp-executor:3000/sse"
-  MCP_GITHUB_EXEC_URI: "http://mcp-github-exec:3000/sse"
-  MCP_SANDBOX_URI: "http://mcp-sandbox:3000/sse"
+  MCP_K8S_URI: "http://mcp-k8s:3000/mcp"
+  MCP_LOGS_URI: "http://mcp-loki:3000/mcp"
+  MCP_METRICS_URI: "http://mcp-prometheus:3000/mcp"
+  MCP_RUNBOOKS_URI: "http://mcp-runbooks:3000/mcp"
+  MCP_GITHUB_URI: "http://mcp-github:3000/mcp"
+  MCP_EXECUTOR_URI: "http://mcp-executor:3000/mcp"
+  MCP_GITHUB_EXEC_URI: "http://mcp-github-exec:3000/mcp"
+  MCP_SANDBOX_URI: "http://mcp-sandbox:3000/mcp"
   {{- end }}
 
   # Sandbox (code-fix verification Jobs) — operator-owned safety envelope

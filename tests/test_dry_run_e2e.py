@@ -1192,6 +1192,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
     h.wire.install(monkeypatch)
 
     # Token counts must come from cl100k, offline, or the ratio checks mean nothing.
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "svc-token")
     monkeypatch.setattr(context_compaction, "_tokenizer_cache", context_compaction._TOKENIZER_UNSET)
     assert context_compaction._tokenizer() is not None, "cl100k_base is not available offline"
 

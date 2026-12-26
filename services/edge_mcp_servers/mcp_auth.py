@@ -4,12 +4,17 @@ import os
 import secrets
 from typing import Any, Iterable, Tuple
 
+# This server's own token. The control plane derives one per server
+# (src/sre_agent/mcp_server_tokens.py), so a token taken from one server opens
+# no other. The token they are derived from never reaches a tool server.
+TOKEN_ENV = "MCP_SERVER_TOKEN"
+
 
 def bearer_authorized(
     headers: Iterable[Tuple[bytes, bytes]],
     expected_token: str | None = None,
 ) -> bool:
-    expected = expected_token or os.getenv("MCP_SERVICE_TOKEN", "").strip()
+    expected = expected_token or os.getenv(TOKEN_ENV, "").strip()
     if not expected:
         return False
     authorization = ""
@@ -28,10 +33,6 @@ class MCPBearerAuthMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http":
-            from relay_credentials import capture_relay_credentials
-
-            capture_relay_credentials(scope.get("headers", ()))
         if scope.get("type") == "http" and not bearer_authorized(
             scope.get("headers", ())
         ):
@@ -52,17 +53,20 @@ class MCPBearerAuthMiddleware:
                 }
             )
             return
+        if scope.get("type") == "http":
+            from relay_credentials import capture_relay_credentials
+
+            capture_relay_credentials(scope.get("headers", ()))
         await self.app(scope, receive, send)
 
 
-def run_authenticated_sse(mcp: Any, *, host: str, port: int) -> None:
-    """Run FastMCP's SSE ASGI app behind fail-closed bearer middleware."""
-    if not os.getenv("MCP_SERVICE_TOKEN", "").strip():
-        raise RuntimeError("MCP_SERVICE_TOKEN is required")
-    app_factory = getattr(mcp, "sse_app", None)
-    if app_factory is None:
-        raise RuntimeError("Installed MCP SDK does not expose FastMCP.sse_app()")
+def run_authenticated(mcp: Any, *, host: str, port: int) -> None:
+    """Serve Streamable HTTP behind fail-closed bearer middleware."""
+    if not os.getenv(TOKEN_ENV, "").strip():
+        raise RuntimeError(f"{TOKEN_ENV} is required")
 
     import uvicorn
 
-    uvicorn.run(MCPBearerAuthMiddleware(app_factory()), host=host, port=port)
+    uvicorn.run(
+        MCPBearerAuthMiddleware(mcp.streamable_http_app()), host=host, port=port
+    )

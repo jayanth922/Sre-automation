@@ -27,18 +27,13 @@ data:
   AGENT_MODE: "api"
 
   # --- Edge MCP tool servers (in-cluster service DNS) ---
-  # Bring your own tools: optional client-run MCP servers as JSON, merged with
-  # the built-in edge URIs below. Leave empty for a generic Sentinel deploy.
-  # Example (client overlays live under examples/):
-  #   MCP_SERVERS_JSON: '{"my-tool":{"url":"http://my-tool.ns:9000/sse","transport":"sse"}}'
-  MCP_SERVERS_JSON: ""
-  MCP_K8S_URI: "http://mcp-k8s:3000/sse"
-  MCP_METRICS_URI: "http://mcp-prometheus:3000/sse"
-  MCP_LOGS_URI: "http://mcp-loki:3000/sse"
-  MCP_GITHUB_URI: "http://mcp-github:3000/sse"
-  MCP_RUNBOOKS_URI: "http://mcp-runbooks:3000/sse"
-  MCP_EXECUTOR_URI: "http://mcp-executor:3000/sse"
-  MCP_GITHUB_EXEC_URI: "http://mcp-github-exec:3000/sse"
+  MCP_K8S_URI: "http://mcp-k8s:3000/mcp"
+  MCP_METRICS_URI: "http://mcp-prometheus:3000/mcp"
+  MCP_LOGS_URI: "http://mcp-loki:3000/mcp"
+  MCP_GITHUB_URI: "http://mcp-github:3000/mcp"
+  MCP_RUNBOOKS_URI: "http://mcp-runbooks:3000/mcp"
+  MCP_EXECUTOR_URI: "http://mcp-executor:3000/mcp"
+  MCP_GITHUB_EXEC_URI: "http://mcp-github-exec:3000/mcp"
 
   # --- Checks on URLs saved per cluster (see .env.example) ---
   SENTINEL_TENANT_URL_DENY_PRIVATE: "false"

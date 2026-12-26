@@ -1,6 +1,6 @@
 # =============================================================================
-# Edge MCP tool servers — the agent's hands. Each listens on :3000 (SSE at
-# /sse). They hold no credentials: each call carries the ones saved for its
+# Edge MCP tool servers — the agent's hands. Each listens on :3000 (MCP at
+# /mcp). They hold no credentials: each call carries the ones saved for its
 # cluster in the dashboard.
 # =============================================================================
 
@@ -17,16 +17,18 @@ spec:
     metadata: { labels: { app: mcp-k8s } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-k8s
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-k8s:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_K8S } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -55,16 +57,18 @@ spec:
     metadata: { labels: { app: mcp-executor } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-executor
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-executor:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_EXECUTOR } }
             - name: EXECUTOR_MIN_REPLICAS
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: EXECUTOR_MIN_REPLICAS } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
@@ -95,16 +99,18 @@ spec:
     metadata: { labels: { app: mcp-prometheus } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-prometheus
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-prometheus:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_METRICS } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -133,16 +139,18 @@ spec:
     metadata: { labels: { app: mcp-loki } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-loki
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-loki:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_LOGS } }
             - name: SENTINEL_TENANT_URL_DENY_PRIVATE
               valueFrom: { configMapKeyRef: { name: sentinel-config, key: SENTINEL_TENANT_URL_DENY_PRIVATE } }
             - name: SENTINEL_TENANT_URL_ALLOWED_HOSTS
@@ -171,16 +179,18 @@ spec:
     metadata: { labels: { app: mcp-github } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-github
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-github:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_GITHUB } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -205,16 +215,18 @@ spec:
     metadata: { labels: { app: mcp-github-exec } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-github-exec
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-github-exec:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_GITHUB_EXEC } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5
@@ -239,16 +251,18 @@ spec:
     metadata: { labels: { app: mcp-runbooks } }
     spec:
       automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: mcp-runbooks
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: sentinel/mcp-runbooks:latest
           imagePullPolicy: IfNotPresent
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: sentinel-secrets, key: MCP_SERVER_TOKEN_RUNBOOKS } }
           readinessProbe:
             tcpSocket: { port: 3000 }
             initialDelaySeconds: 5

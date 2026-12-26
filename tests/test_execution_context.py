@@ -115,6 +115,7 @@ def test_two_tenant_tool_callers_share_only_operator_route_and_keep_identity(
     monkeypatch.setenv("MCP_METRICS_URI", "https://operator.internal/metrics")
 
     from sre_agent.executor import build_metrics_tool_caller
+    from sre_agent.mcp_server_tokens import server_token
 
     async def exercise():
         context_a = _context("a", "https://operator.internal/metrics")
@@ -132,7 +133,7 @@ def test_two_tenant_tool_callers_share_only_operator_route_and_keep_identity(
     assert result_a["endpoint"] == "https://operator.internal/metrics"
     assert result_b["endpoint"] == "https://operator.internal/metrics"
     assert captured[0]["metrics"]["headers"]["Authorization"] == (
-        "Bearer transport-secret"
+        f"Bearer {server_token('transport-secret', 'metrics')}"
     )
     assert captured[0]["metrics"]["headers"]["X-Sentinel-Cluster-ID"] != (
         captured[1]["metrics"]["headers"]["X-Sentinel-Cluster-ID"]

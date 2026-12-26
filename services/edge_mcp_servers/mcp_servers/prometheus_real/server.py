@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, READ_ONLY
 from prometheus_api_client import PrometheusConnect
 from pydantic import BaseModel, Field
 from relay_credentials import get_metrics_config
@@ -441,12 +441,12 @@ def _evaluation_stamp(
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
 
-mcp = FastMCP("prometheus-real-mcp-server", host=host, port=port)
+mcp = EdgeMCP("prometheus-real-mcp-server", host=host, port=port)
 
 
 # Tool implementations
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def check_prometheus_health() -> str:
     """
     Check the health of the Prometheus connection.
@@ -472,7 +472,7 @@ async def check_prometheus_health() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_metric(query: str, time: str = None) -> str:
     """
     Query a Prometheus metric using PromQL at a single instant.
@@ -549,7 +549,7 @@ async def get_metric(query: str, time: str = None) -> str:
         return f"Error querying metric: {e}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_metric_range(query: str, start_time: str, end_time: str, step: str = "15s") -> str:
     """
     Query a Prometheus metric over a time range using PromQL. Returns time series data,
@@ -620,7 +620,7 @@ async def get_metric_range(query: str, start_time: str, end_time: str, step: str
         return f"Error querying metric range: {e}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_golden_signals(service: str, namespace: str = None, time: str = None) -> str:
     """
     Get Golden Signals (Latency, Traffic, Errors, Saturation) for a service.
@@ -832,7 +832,7 @@ def _alert_rules_named(payload: Any, alert_name: str) -> List[Dict[str, Any]]:
     return found[:MAX_ALERT_RULES]
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_alert_rule(alert_name: str) -> str:
     """
     The alerting rule that raises `alert_name`: its PromQL expression, how
@@ -869,7 +869,7 @@ async def get_alert_rule(alert_name: str) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_metric_names() -> str:
     """
     List every metric name currently exposed by this Prometheus (its live
@@ -886,7 +886,7 @@ async def list_metric_names() -> str:
         return json.dumps({"metric_names": [], "error": str(e)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def validate_promql_syntax(query: str) -> str:
     """
     Validate a PromQL query's grammar using Prometheus's own parser
@@ -922,5 +922,5 @@ async def validate_promql_syntax(query: str) -> str:
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
     
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

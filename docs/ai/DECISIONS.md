@@ -588,7 +588,7 @@
   (`sre-shared-network`, service alias `shared-edge-network`, created once
   via `docker network create sre-shared-network`). `sre-agent-api` and
   `temporal-worker` reach each MCP server by container name
-  (`http://mcp-k8s:3000/sse`, etc. — see `.env.example`). Each MCP server's
+  (`http://mcp-k8s:3000/mcp`, etc. — see `.env.example`). Each MCP server's
   host-published port stays `127.0.0.1:<port>:3000`.
 - **Reason:** the two compose files are independent Compose projects/
   networks. On Docker-in-Docker (this project's Codespace), a container in
@@ -3350,3 +3350,23 @@ pages; only the cited runbook title changed, and those pins were accepted.
 `audit_runbook_controls.py` was removed, because every control deleted a sentence
 from an old file; `test_runbook_scenario_coverage.py` holds that each v3 scenario
 that needs a fix has one. A page must say what an empty query result means.
+
+## Tool servers speak stateless Streamable HTTP, each with its own token (2026-12-26)
+
+**Decision.** All eight MCP servers serve `/mcp` over Streamable HTTP with no
+session, on the `mcp` 1.x SDK. `mcp_runtime.EdgeMCP` is the one server class: a
+tool without a read-only or write label stops the server from starting, and a
+failed call is an MCP error (`isError`) with its original text. Each server has
+its own token, derived from `MCP_SERVICE_TOKEN` (`mcp_server_tokens.py`; the Helm
+chart computes the same value). Containers run as uid 1000 with no capabilities.
+
+**Reason.** HTTP+SSE has been deprecated since the 2025-03-26 spec. One shared
+token meant that a leak from the log server also opened the executor.
+
+**Consequences.** Labels only tighten: a tool labelled as a write is refused during
+an investigation even if nobody listed it, and a "read-only" label proves nothing.
+Saved `/sse` addresses are rewritten to `/mcp`. The trace id reaches the server
+logs; baggage never does. Redirects are not followed, so credentials stay put.
+
+**Rejected.** The 2.x SDK: `langchain-mcp-adapters` requires `mcp<2`. Move when it
+allows 2.x; the servers already keep no session, as the 2026-07-28 spec asks.

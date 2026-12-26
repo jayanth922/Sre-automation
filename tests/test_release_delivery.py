@@ -469,6 +469,7 @@ def deploy(tmp_path):
         '    if [ "$2" = resolve ]; then cp "$FAKE_RELEASE" "$5"; exit 0; fi\n'
         '    exit "${FAKE_VERIFY_EXIT:-0}" ;;\n'
         "  */check_runtime_parity.py) exit 0 ;;\n"
+        "  */mcp_server_tokens.py) exit 0 ;;\n"
         "esac\n"
         "exit 99\n",
     )

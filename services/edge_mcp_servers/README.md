@@ -17,8 +17,16 @@ bash services/edge_mcp_servers/start.sh
 
 The main `scripts/dev/start.sh` helper performs this setup automatically.
 
-Every HTTP/SSE request requires the shared MCP bearer token. Published local
-ports bind to loopback. Cluster credentials, GitHub credentials, and Notion
+The servers speak MCP over Streamable HTTP at `/mcp`, without sessions: each
+request stands alone and carries the credentials of the cluster it is for. Every
+request also needs that server's own bearer token. The start scripts derive one
+per server from the platform's `MCP_SERVICE_TOKEN`, so a token taken from one
+server opens no other. Published local ports bind to loopback, and the
+containers run without root or Linux capabilities.
+
+Each tool is labelled read-only or able to change things, and a server does not
+start with an unlabelled tool. A tool that fails answers with `isError`.
+`mcp_runtime.py` holds these rules for all eight servers. Cluster credentials, GitHub credentials, and Notion
 credentials can be relayed per tenant and cluster; process-level values are
 single-tenant fallbacks.
 

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from sre_agent.mcp_server_tokens import server_token
+
 from sre_agent.execution_context import ExecutionContext
 from sre_agent.multitenant import relay_auth
 
@@ -63,7 +65,8 @@ def _received(server_name, **credentials):
 
 def test_every_connection_carries_the_tenant_identity():
     headers = relay_auth.relay_headers("sandbox", _context(**EVERYTHING), service_token="svc-token")
-    assert headers["Authorization"] == "Bearer svc-token"
+    # The sandbox server's own token, which opens no other server.
+    assert headers["Authorization"] == f"Bearer {server_token('svc-token', 'sandbox')}"
     assert headers["X-Sentinel-Organization-ID"] == "org-1"
     assert headers["X-Sentinel-Cluster-ID"] == "cluster-1"
 
@@ -79,7 +82,6 @@ def test_every_connection_carries_the_tenant_identity():
         ("metrics", {"prometheus_url", "metrics_config"}),
         ("logs", {"loki_url"}),
         ("sandbox", set()),
-        ("some_new_server", set()),
     ],
 )
 def test_each_server_receives_only_what_it_needs(server_name, names):
@@ -185,3 +187,9 @@ def test_all_relay_dockerfiles_copy_relay_credentials_module():
     for dockerfile in dockerfiles:
         source = dockerfile.read_text()
         assert "COPY relay_credentials.py ." in source, dockerfile
+
+
+def test_a_server_the_platform_does_not_know_gets_no_headers_at_all():
+    """No token is derived for it, so nothing is sent rather than a guess."""
+    with pytest.raises(ValueError, match="unknown MCP server"):
+        relay_auth.relay_headers("some_new_server", _context(**EVERYTHING))

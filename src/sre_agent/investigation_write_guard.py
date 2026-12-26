@@ -96,6 +96,16 @@ def is_remediation_only(tool_name: str) -> bool:
     return tool_name in remediation_only_tools()
 
 
+def labelled_as_write(tool: Any) -> bool:
+    """Whether the server itself says this tool changes something.
+
+    A label can only add a tool to the forbidden set, never take one out: MCP
+    calls it a hint, so "read-only" from a server is not proof.
+    """
+    metadata = getattr(tool, "metadata", None)
+    return isinstance(metadata, dict) and metadata.get("readOnlyHint") is False
+
+
 def wrap_tool_with_write_guard(tool: Any) -> Any:
     """Refuse, before calling anything, if this tool may only run once approved.
 
@@ -104,7 +114,7 @@ def wrap_tool_with_write_guard(tool: Any) -> Any:
     — the tool was never contacted.
     """
     tool_name = getattr(tool, "name", "unknown_tool")
-    if not is_remediation_only(tool_name):
+    if not is_remediation_only(tool_name) and not labelled_as_write(tool):
         return tool
 
     def _refuse():
