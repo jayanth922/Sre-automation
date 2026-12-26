@@ -268,9 +268,16 @@ function ReflectionView({ r }: { r: Reflection }) {
                     <div key={i}>
                       <div className="lead">{e.claim}</div>
                       <pre className="sx-logbox">{e.source}</pre>
+                      {e.check && <div className={e.check.ok ? "sub" : "warnc"}>{e.check.text}</div>}
                     </div>
                   ))}
                 </details>
+                {r.evidence.some((e) => e.check && !e.check.ok) && (
+                  <div className="warnc">
+                    {r.evidence.filter((e) => e.check && !e.check.ok).length} of {r.evidence.length} sources could not be
+                    found in anything the agent ran.
+                  </div>
+                )}
               </dd>
             </>
           )}

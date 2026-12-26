@@ -49,7 +49,10 @@ REQUIRED_SPAN_KINDS = frozenset(
 # mutation evidence would be unreadable.
 _ACT_PATH_SPAN_KINDS = frozenset({"approval", "mutation", "verification"})
 _ALWAYS_REQUIRED_SPAN_KINDS = REQUIRED_SPAN_KINDS - _ACT_PATH_SPAN_KINDS
+# Recorded when they happen, never owed: runs from before they existed are complete.
+_OPTIONAL_SPAN_KINDS = frozenset({"agent"})
 REQUIRED_ATTRIBUTES = {
+    "agent": frozenset({"gen_ai.operation.name", "gen_ai.agent.name"}),
     "root": frozenset(
         {
             "gen_ai.operation.name",
@@ -273,7 +276,7 @@ class RunTraceRecorder:
         attributes: Optional[dict[str, Any]] = None,
         payload: Any = None,
     ) -> None:
-        if span_kind not in REQUIRED_SPAN_KINDS:
+        if span_kind not in REQUIRED_SPAN_KINDS | _OPTIONAL_SPAN_KINDS:
             raise ValueError(f"unsupported trace span kind: {span_kind}")
         if status not in {"success", "error", "blocked", "not_applicable"}:
             raise ValueError(f"unsupported trace span status: {status}")
@@ -283,6 +286,7 @@ class RunTraceRecorder:
         started = started_at or datetime.now(timezone.utc).isoformat()
         semantic = {
             "gen_ai.operation.name": {
+                "agent": "invoke_agent",
                 "model": "chat",
                 "retrieval": "retrieval",
                 "tool": "execute_tool",
@@ -502,6 +506,7 @@ def record_span_from_state(
     span_kind: str,
     name: str,
     status: str = "success",
+    duration_ms: Optional[float] = None,
     attributes: Optional[dict[str, Any]] = None,
     payload: Any = None,
 ) -> None:
@@ -514,6 +519,7 @@ def record_span_from_state(
         span_kind=span_kind,
         name=name,
         status=status,
+        duration_ms=duration_ms,
         attributes=attributes,
         payload=payload,
     )

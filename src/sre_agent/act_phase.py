@@ -45,6 +45,7 @@ from .evidence_contract import (
     canonical_metric,
     coerce_metric,
 )
+from .evidence_grounding import ungrounded_reason
 from .execution_context import ExecutionContext
 from .executor import (
     EXECUTOR_TOOL_MAP,
@@ -734,6 +735,25 @@ def build_act_report(
         minimum_autonomy_probability,
     )
 
+    # A change resting on sources nobody can find in what the agent read waits
+    # for a person, however safe the action itself is. Paging someone does not.
+    ungrounded = ungrounded_reason(_get(state, "metadata", {}))
+    if ungrounded:
+        held = [
+            dataclass_replace(
+                gd,
+                decision=AutonomyDecision.REQUIRES_APPROVAL,
+                reason=f"needs a person: {ungrounded}",
+            )
+            if gd.decision is AutonomyDecision.AUTONOMOUS
+            and str(_get(action, "action_type", "")).lower() in EXECUTOR_TOOL_MAP
+            else gd
+            for action, gd in zip(actions, per_action)
+        ]
+        if held != list(per_action) and aggregate is AutonomyDecision.AUTONOMOUS:
+            aggregate = AutonomyDecision.REQUIRES_APPROVAL
+        per_action = held
+
     # Per-cluster blast radius: when this cluster is namespace-scoped, remediation
     # may only touch its own namespace. Missing namespaces default to it; anything
     # targeting a different namespace is hard-blocked before any (even dry-run)
@@ -1255,7 +1275,8 @@ async def execute_live_action_request(
         }
         if exc.code in ESCALATING_REJECTIONS:
             # Nothing was written, but the deployment is not in the state the
-            # rollback was approved against (or could not be shown to be).
+            # write was approved against (or could not be shown to be), or
+            # another incident's fix is still settling on it.
             # Later actions were planned on that state too; stop for a human.
             refused.update(failure_class=exc.code, manual_review_required=True)
         return refused

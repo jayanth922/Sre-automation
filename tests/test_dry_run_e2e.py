@@ -837,7 +837,7 @@ class Incidents:
         self._lock: Optional[asyncio.Lock] = None
 
     @contextlib.asynccontextmanager
-    async def mutation_guard(self, incident_id, context):
+    async def mutation_guard(self, incident_id, context, workload=None):
         """``_incident_mutation_guard``: the row stays locked through the write,
         and the gateway reports back whether the write was applied, which is
         what moves the incident in-progress before the lock is let go."""
@@ -903,6 +903,11 @@ class EvidenceStore:
         return ea._reference(
             self.rows[key], message_count=count, raw_response_chars=len(str(raw_response or ""))
         )
+
+    async def load(self, *, incident_id, artifact_id):
+        (row,) = [r for r in self.rows.values() if str(r.id) == str(artifact_id)]
+        assert str(row.incident_id) == str(incident_id)
+        return json.loads(gzip.decompress(row.payload))
 
     def transcripts(self) -> Dict[str, Dict[str, Any]]:
         """Each stored transcript, decoded and checked against its digest."""
@@ -1128,6 +1133,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
         agent_nodes,
         approval_flow,
         context_compaction,
+        evidence_grounding,
         executor,
         graph_builder,
         incident_remediation_workflow,
@@ -1248,6 +1254,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
     monkeypatch.setattr(approval_flow, "incident_is_resolved", h.incidents.is_resolved)
     monkeypatch.setattr(gateway, "_incident_mutation_guard", h.incidents.mutation_guard)
     monkeypatch.setattr(agent_nodes, "persist_specialist_trace", h.evidence.persist)
+    monkeypatch.setattr(evidence_grounding, "load_evidence_artifact", h.evidence.load)
     monkeypatch.setattr(act_phase, "deliver_notifications_ahead_of_approval", deliver_notifications)
     # Timeline functions are imported by name, so each importer is patched.
     for module in (incident_timeline, supervisor, agent_nodes):
@@ -1740,6 +1747,10 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
         "kubernetes_agent", "logs_agent", "metrics_agent", "runbooks_agent"
     ]  # fmt: skip
     assert not (run.final.get("metadata") or {}).get("evidence_artifact_errors")
+    # Every source the diagnosis cites is one a specialist really read there.
+    grounding = (run.final.get("metadata") or {})["evidence_grounding"]
+    assert grounding["status"] == "checked"
+    assert "unmatched" not in grounding["citations"]
 
     # What the run learned, scoped to its tenant: memory is searched, and the
     # verified recovery is stored once. The authored runbook licensed the plan,

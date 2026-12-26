@@ -1250,13 +1250,22 @@ export interface Reflection {
   label: string
   at: string
   ranking: Field<RankedHypothesis[]>
-  evidence: { claim: string; source: string }[]
+  evidence: { claim: string; source: string; check?: { text: string; ok: boolean } }[]
   unknowns: { text: string; decisive: boolean }[]
   notes: { text: string; tone: "sub" | "warn" }[]
 }
 
 function confidenceField(v: unknown): Field<string> {
   return num(v) ? { value: fmtNum(v) } : { missing: "not given" }
+}
+
+/** Whether the cited source was found in what the agent ran. Says nothing about
+ *  whether the claim reads it correctly. Older runs have no check. */
+const CITATION_CHECKS: Record<string, { text: string; ok: boolean }> = {
+  matched: { text: "Found in what the agent ran.", ok: true },
+  runbook: { text: "From a runbook, not a live reading.", ok: true },
+  alert: { text: "From the alert itself, not a live reading.", ok: true },
+  unmatched: { text: "Not found in anything the agent ran.", ok: false },
 }
 
 function reflectionFrom(p: Record<string, unknown>): Pick<Reflection, "ranking" | "evidence" | "unknowns" | "notes"> {
@@ -1286,6 +1295,9 @@ function reflectionFrom(p: Record<string, unknown>): Pick<Reflection, "ranking" 
   if (p.output_cut_off === true) {
     notes.push({ text: "The model's answer was cut off at its length limit, so parts may be missing.", tone: "warn" })
   }
+  if (p.evidence_check === "unchecked") {
+    notes.push({ text: "Its sources could not be checked against what it ran.", tone: "sub" })
+  }
   const again = strings(p.reinvestigating)
   if (again.length > 0) {
     notes.push({ text: `Not settled: sent back for more evidence to ${again.join(", ")}.`, tone: "sub" })
@@ -1307,6 +1319,7 @@ function reflectionFrom(p: Record<string, unknown>): Pick<Reflection, "ranking" 
     evidence: records(p.evidence).map((e) => ({
       claim: text(e.claim) || "claim not recorded",
       source: [text(e.source), text(e.reference)].filter(Boolean).join(": ") || "source not recorded",
+      check: CITATION_CHECKS[text(e.check)],
     })),
     // The decisive ones are named separately and are not always repeated in `unknowns`.
     unknowns: [...new Set([...decisive, ...strings(p.unknowns)])].map((t) => ({ text: t, decisive: decisive.has(t) })),

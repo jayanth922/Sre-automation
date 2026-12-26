@@ -180,6 +180,27 @@ def test_low_severity_reversible_is_autonomously_dry_run():
     assert report.executed[0]["audit_hash"]
 
 
+def test_a_change_resting_on_sources_nobody_can_find_waits_for_a_person():
+    alert = FakeAlert("warning", {"service": "inventory-service", "namespace": "demo-app"})
+    plan = FakePlan(
+        [
+            FakeAction("restart", "inventory-service", {"namespace": "demo-app"}),
+            FakeAction("escalate", "on-call", {"namespace": "demo-app"}),
+        ]
+    )
+    state = _state(alert, plan)
+    state["metadata"]["evidence_grounding"] = {"status": "checked", "matched": 0, "total": 3}
+    report = _build(state)
+    restart, escalate = report.action_reports
+    assert restart["decision"] == "requires_approval"
+    assert "none of the 3 source(s)" in restart["reason"]
+    assert escalate["decision"] == "autonomous"
+    assert report.aggregate_decision == "requires_approval"
+
+    state["metadata"]["evidence_grounding"]["matched"] = 1
+    assert _build(state).aggregate_decision == "autonomous"
+
+
 def test_self_reported_confidence_alone_cannot_authorize_dry_run():
     alert = FakeAlert(
         "warning",
