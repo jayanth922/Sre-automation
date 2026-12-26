@@ -3332,3 +3332,21 @@ entry; an approval is now bound to the target its cluster saved.
 
 **Consequences.** The owner allowed edits to protected prompts, tool servers and
 action code, so earlier benchmark evidence does not count for this version.
+
+## Notion holds the runbooks, and the repo keeps an exact copy (2026-12-26)
+
+**Decision.** The Meridian library is 19 pages, one problem each, in the Notion
+database "Meridian Runbooks". `examples/meridian/runbooks/` holds the same text,
+and `create_runbook_library.py` builds a database from that folder alone. The v3
+corpus snapshot no longer decides which pages exist.
+
+**Reason.** The owner deleted the old pages and asked for a clearer set. The old
+nine covered several alerts each, so a branch letter meant different things for
+different alerts.
+
+**Consequences.** Edit both places: the tests and the replay gate read the repo,
+the agent reads Notion. All 10 recorded runs get the same decisions with the new
+pages; only the cited runbook title changed, and those pins were accepted.
+`audit_runbook_controls.py` was removed, because every control deleted a sentence
+from an old file; `test_runbook_scenario_coverage.py` holds that each v3 scenario
+that needs a fix has one. A page must say what an empty query result means.

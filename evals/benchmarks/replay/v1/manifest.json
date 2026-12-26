@@ -25,7 +25,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch E — Action: roll back the change (service-side regression)",
+        "runbook_reference": "Checkout is failing orders → Branch F — Action: undo the release, or restart",
         "severity": "SEV2"
       },
       "recording": "checkout_bad_config_deploy.json",
@@ -66,7 +66,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "runbook_reference": "Checkout is failing orders → Branch E — Action: restart checkout (database connections)",
         "severity": "SEV2"
       },
       "recording": "checkout_db_connection_errors.json",
@@ -102,7 +102,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "runbook_reference": "Checkout is failing orders → Branch E — Action: restart checkout (database connections)",
         "severity": "SEV2"
       },
       "recording": "checkout_errors_and_latency.json",
@@ -143,7 +143,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors → Branch D — Action: restart and config change (database connectivity)",
+        "runbook_reference": "Checkout is failing orders → Branch E — Action: restart checkout (database connections)",
         "severity": "SEV2"
       },
       "recording": "checkout_errors_and_latency_wrong_fault.json",
@@ -174,7 +174,7 @@
         "policy_severity": "SEV3",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors",
+        "runbook_reference": "Inventory lookups are failing",
         "severity": "SEV4"
       },
       "recording": "inventory_404_traffic_surge.json",
@@ -205,7 +205,7 @@
         "policy_severity": "SEV3",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Error Rate — Elevated 5xx / Application Errors",
+        "runbook_reference": "Inventory lookups are failing",
         "severity": "SEV4"
       },
       "recording": "inventory_404_traffic_surge_wrong_service.json",
@@ -241,7 +241,7 @@
         "policy_severity": "SEV3",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Latency — Elevated Response Times → Branch E — Action: restart, patch or change config (slow queries)",
+        "runbook_reference": "Inventory database queries are slow → Branch D — Action: restart inventory",
         "severity": "SEV4"
       },
       "recording": "inventory_slow_queries.json",
@@ -272,7 +272,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "Downstream Dependency Failure — Cascading Errors",
+        "runbook_reference": "Payment provider is down",
         "severity": "SEV2"
       },
       "recording": "payment_outage_telemetry_gap.json",
@@ -303,7 +303,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "Downstream Dependency Failure — Cascading Errors",
+        "runbook_reference": "Payment provider is down",
         "severity": "SEV2"
       },
       "recording": "payment_outage_telemetry_gap_caller_name.json",
@@ -344,7 +344,7 @@
         "policy_severity": "SEV2",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "High Latency — Elevated Response Times → Branch C — Action: restart payment, escalate, scale checkout (slow dependency)",
+        "runbook_reference": "Checkout is slow → Branch C — Action: restart payment (payment is slow)",
         "severity": "SEV3"
       },
       "recording": "payment_slow_charges_cascade.json",

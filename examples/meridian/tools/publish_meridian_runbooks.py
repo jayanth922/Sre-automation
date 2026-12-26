@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Publish the rewritten Meridian runbooks into the live Notion pages.
+"""Publish the Meridian runbooks in this repository into the live Notion pages.
 
-The four pages in `examples/meridian/runbooks/` score 22/22 on
-`examples/meridian/tools/audit_runbook_coverage.py` against the v2 scenarios, where the live
-Notion bodies score 0/22. Until they are published, none of that is in effect:
-the agent retrieves the live pages at run time.
+The agent reads the live pages at run time, so an edit to a file in
+`examples/meridian/runbooks/` has no effect until it is published.
 
 **This writes to Notion and is outward-facing.** It is a dry run unless
 `--confirm` is passed, and it refuses to write anything it cannot first prove

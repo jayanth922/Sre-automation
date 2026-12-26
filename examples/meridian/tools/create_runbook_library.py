@@ -3,7 +3,7 @@
 
 `publish_meridian_runbooks.py` replaces the bodies of pages that already exist.
 This is for when there is nothing to replace: a new workspace, or a deleted
-database. It creates the "SRE Runbooks" database under a page shared with the
+database. It creates the "Meridian Runbooks" database under a page shared with the
 connection, then adds the curated runbooks with every property set.
 
 **This writes to Notion and is outward-facing.** It is a dry run unless
@@ -12,11 +12,9 @@ connection, then adds the curated runbooks with every property set.
 Where the pages come from
 -------------------------
 Each page is a file in `examples/meridian/runbooks/`: a title, its properties
-and its body. The v3 corpus snapshot decides which titles belong to the library
-and supplies the properties a file leaves out (Tags, Environment). `RB-AUTO`
-pages are left out: they are unreviewed drafts and authorize nothing.
+and its body. A file that leaves a property out is refused.
 
-Re-running is safe. An existing "SRE Runbooks" database is reused, missing
+Re-running is safe. An existing "Meridian Runbooks" database is reused, missing
 properties and pages are added, and a page that is already there is never
 changed. Every page is then read back and compared, so a page that differs is
 reported rather than overwritten.
@@ -30,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import os
 import sys
 from dataclasses import dataclass
@@ -60,11 +57,8 @@ from sre_agent.notion_runbooks import (  # noqa: E402
     _property_value,
 )
 
-DATABASE_TITLE = "SRE Runbooks"
+DATABASE_TITLE = "Meridian Runbooks"
 DEFAULT_DRAFTS = REPO / "examples" / "meridian" / "runbooks"
-DEFAULT_SNAPSHOT = (
-    REPO / "evals" / "benchmarks" / "datasets" / "v3" / "runbook_corpus_snapshot.json"
-)
 
 # Every column besides the title, and the type it gets in a new database.
 PROPERTY_TYPES = {
@@ -73,8 +67,7 @@ PROPERTY_TYPES = {
     "Incident Type": "select",
     "Severity": "select",
     "Owner Team": "select",
-    "Tags": "multi_select",
-    "Environment": "select",
+    "Area": "select",
     "Escalation Channel": "rich_text",
 }
 
@@ -87,33 +80,20 @@ class Entry:
     source: str
 
 
-def load_library(snapshot: Path, drafts: Path) -> List[Entry]:
-    """The curated runbooks, each with its properties and newest body."""
-    bodies = {}
+def load_library(drafts: Path) -> List[Entry]:
+    """The runbooks in ``drafts``, each with its properties and body."""
+    entries = []
     for path in sorted(drafts.glob("*.md")):
         text = path.read_text()
-        bodies[_title_of(text)] = (*split_draft(text), path.name)
-
-    entries = []
-    for page in json.loads(snapshot.read_text())["pages"]:
-        title = page["properties"]["Name"]
-        if title.startswith("RB-AUTO"):
-            continue
-        if title not in bodies:
-            raise SystemExit(f"no draft for {title!r} in {drafts}")
-        written, body, source = bodies.pop(title)
-        properties = {
-            name: value
-            for name in PROPERTY_TYPES
-            if (value := written.get(name) or page["properties"].get(name))
-        }
-        empty = [name for name in PROPERTY_TYPES if name not in properties]
+        written, body = split_draft(text)
+        properties = {name: written[name] for name in PROPERTY_TYPES if written.get(name)}
+        empty = [n for n in PROPERTY_TYPES if n not in properties]
         if empty:
-            raise SystemExit(f"{source} leaves these properties empty: {empty}")
-        entries.append(Entry(title, properties, body, source))
+            raise SystemExit(f"{path.name} leaves these properties empty: {empty}")
+        entries.append(Entry(_title_of(text), properties, body, path.name))
 
-    if bodies:
-        raise SystemExit(f"drafts with no page in the snapshot: {sorted(bodies)}")
+    if not entries:
+        raise SystemExit(f"no runbooks in {drafts}")
     broken = [e.title for e in entries if not _round_trips(e.body)]
     if broken:
         raise SystemExit(f"these do not survive the Notion block round trip: {broken}")
@@ -337,7 +317,7 @@ def _api_key(args: argparse.Namespace) -> str:
 
 
 async def _main(args: argparse.Namespace) -> int:
-    entries = load_library(args.snapshot, args.drafts)
+    entries = load_library(args.drafts)
     api_key = _api_key(args)
     async with httpx.AsyncClient(timeout=30.0) as client:
         return await run(
@@ -353,7 +333,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cluster-id", help="read the token from the platform database")
     parser.add_argument("--parent-page-id", help="needed only if several pages are shared")
-    parser.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     parser.add_argument("--drafts", type=Path, default=DEFAULT_DRAFTS)
     parser.add_argument(
         "--confirm", action="store_true", help="actually write to Notion (default is a dry run)"
