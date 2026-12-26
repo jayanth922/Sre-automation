@@ -33,6 +33,7 @@ export default function RunbooksPage() {
   }, [load])
 
   const shown = runbooks.filter((r) => `${r.title} ${r.service} ${r.incident_type} ${problemName(r.incident_type)} ${r.alert_name ?? ""} ${r.id}`.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => a.title.localeCompare(b.title))
   const paged = usePaged(shown, q)
 
   return (

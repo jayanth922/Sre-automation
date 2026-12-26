@@ -334,6 +334,17 @@ const PROBLEMS: Record<string, string> = {
   dependency: "A service it depends on failing",
   saturation: "CPU near its limit",
   overview: "Shared rules",
+  high_latency: "Slow responses",
+  high_error_rate: "Requests failing",
+  crash_loop: "Keeps restarting",
+  image_pull: "Image cannot be pulled",
+  cpu_saturation: "CPU near its limit",
+  dependency_outage: "A service it depends on failing",
+  service_down: "Service not running",
+  memory: "Running out of memory",
+  node_pressure: "Machine short on resources",
+  stock: "Item out of stock",
+  triage: "Choosing a runbook",
 }
 
 /** What a runbook covers, in words. A type with no entry is shown as written in Notion. */

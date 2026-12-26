@@ -1,6 +1,7 @@
 import logging
 import re
 from typing import List, Any, Union
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -117,6 +118,38 @@ async def list_clusters(
     """List all clusters for the user's organization."""
     return await crud.get_clusters_for_org(db, org_id=user.org_id)
 
+# What each saved setting is called on the Settings page. The audit trail names
+# the settings that changed and never their values: several are credentials.
+_SETTING_NAMES = {
+    "name": "cluster name",
+    "namespace": "namespace",
+    "approval_ttl_minutes": "minutes to approve a fix",
+    "prometheus_url": "Prometheus URL",
+    "loki_url": "Loki URL",
+    "k8s_api_server": "Kubernetes API server",
+    "k8s_token": "Kubernetes token",
+    "k8s_ca_cert": "Kubernetes CA certificate",
+    "github_repo": "GitHub repository",
+    "github_token": "GitHub token",
+    "notion_database_id": "Notion database ID",
+    "notion_api_key": "Notion integration token",
+    "llm_provider": "model provider",
+    "llm_api_key": "Anthropic API key",
+    "llm_base_url": "API address",
+    "llm_router_enabled": "choosing the model for each step",
+    "llm_model": "model for every step",
+    "metrics_config": "metric names and severity rules",
+}
+
+
+def _saved_settings(cluster) -> dict:
+    saved = {field: getattr(cluster, field, None) or None for field in _SETTING_NAMES}
+    # Stored as JSON text, so the same names in another order are not a change.
+    if isinstance(saved["metrics_config"], str):
+        saved["metrics_config"] = json.loads(saved["metrics_config"])
+    return saved
+
+
 @router.patch("/{cluster_id}", response_model=schemas.ClusterResponse)
 async def update_cluster_endpoint(
     cluster_id: uuid.UUID,
@@ -131,12 +164,27 @@ async def update_cluster_endpoint(
     _require_callable_urls(update)
     _normalize_ca(update)
     was_live = bool(getattr(owned_cluster, "live_fixes_enabled", False))
+    # Read before the save: it updates this same object.
+    before = _saved_settings(owned_cluster)
     try:
         cluster = await crud.update_cluster(db, cluster_id, user.org_id, update)
     except UnauthorizedLLMConfigError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
+    after = _saved_settings(cluster)
+    changed = [label for field, label in _SETTING_NAMES.items() if after[field] != before[field]]
+    if changed:
+        await crud.create_audit_event(
+            db=db,
+            cluster_id=cluster_id,
+            action_type="CLUSTER_SETTINGS_CHANGED",
+            resource_target="cluster",
+            outcome="SUCCESS",
+            actor_type="USER",
+            actor_id=user.email,
+            details=f"Changed: {', '.join(changed)}",
+        )
     if update.live_fixes_enabled is not None and update.live_fixes_enabled != was_live:
         await crud.create_audit_event(
             db=db,
@@ -399,7 +447,7 @@ async def set_cluster_lock(
         outcome="SUCCESS",
         actor_type="USER",
         actor_id=user.email,
-        details=f"Lock set to {locked}"
+        details="Turned on" if locked else "Turned off",
     )
     
     return {"locked": locked}

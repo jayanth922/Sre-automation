@@ -23,6 +23,8 @@ test("details say what allowed the action, and only when the row does", () => {
   assert.equal(readDetails(JSON.stringify({ human_approved: false, mode: "dry_run" })).permission, "Ran without an approval, mode: dry run")
   assert.equal(readDetails(JSON.stringify({ command: "kubectl get pods" })).permission, null)
   assert.equal(readDetails("Invited a colleague").line, "Invited a colleague")
+  assert.equal(readDetails("Lock set to True").line, "Turned on")
+  assert.equal(readDetails("Lock set to False").line, "Turned off")
   assert.equal(readDetails(null).line, null)
 })
 
