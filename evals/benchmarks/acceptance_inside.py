@@ -282,9 +282,12 @@ async def snapshot(args: dict[str, Any]) -> dict[str, Any]:
             models.AuditEvent,
             models.AuditEvent.cluster_id == cluster_id,
             models.AuditEvent.timestamp >= since,
+            # Only the mutation gateway writes these, as JSON; an admin's
+            # change is recorded in plain words.
+            models.AuditEvent.outcome == "EXECUTED",
         ):
             details = json.loads(event.details or "{}")
-            if event.outcome == "EXECUTED" and details.get("mode") == "live":
+            if details.get("mode") == "live":
                 out["writes"].append(
                     {
                         "incident_id": details.get("incident_id"),

@@ -42,7 +42,7 @@ one or two paid runs, with approval.
 - **Incident evidence** (DECISIONS.md, 2026-12-21) on the incident page. The
   reflector prompt changed; only the paid run can judge it.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
-  replayed in CI at $0. Deliberate grading changes: `replay_eval.py accept`. Record the acceptance run into it.
+  replayed in CI at $0. Accept deliberate changes: `replay_eval.py accept`.
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
   `tests/test_session_signout.py`).
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
@@ -82,9 +82,8 @@ one or two paid runs, with approval.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4367 passed, 0 failed, 33 skipped (2026-12-26). Set
-  `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
-  `ci.yml` does.
+- Full suite: passes (2026-12-26). Set `DATABASE_URL` to a scratch Postgres 15,
+  or 33 tests, the acceptance harness among them, are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (151 cases) pass.
 - `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
@@ -99,7 +98,7 @@ one or two paid runs, with approval.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
-- A local-image deploy is not recorded: if it migrates the DB, boot then
+- A local-image deploy is unrecorded: if it migrates the DB, boot
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
