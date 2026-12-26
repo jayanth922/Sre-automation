@@ -8,8 +8,9 @@ approvals, status and operator-facing claims.
 
 ## Current milestone
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
-2026-12-23), on branch `generalize-clusters` (it contains PR #92, which is on
-hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespace.
+2026-12-23). Generalized, cleared and set up again (PRs #93, #94, deployed).
+**Meridian is the only cluster** (owner, 2026-12-25). What is left is the proof:
+one or two paid runs, with approval.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -41,29 +42,28 @@ hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespa
 - **Incident evidence** (DECISIONS.md, 2026-12-21) on the incident page. The
   reflector prompt changed; only the paid run can judge it.
 - **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
-  replayed in CI at $0. Deliberate grading changes: `replay_eval.py accept`. Record the acceptance run into it.
+  replayed in CI at $0. Accept deliberate changes: `replay_eval.py accept`.
 - **Sign-out ends the session on the server** (DECISIONS.md, 2026-12-22;
-  `tests/test_session_signout.py`), with the audit's minor items
-  (PR #82).
+  `tests/test_session_signout.py`).
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
-- **Refused Notion reads are retried** (DECISIONS.md, 2026-12-22).
-- **Dashboard redesigned** (DECISIONS.md, 2026-12-22).
-- **Owner flags** (PRs #88-#90) deployed. Writes are admin only. Deferred:
-  `docs/ai/LATER.md`.
+- **Runbooks rewritten** (DECISIONS.md, 2026-12-26): 19 pages, live in Notion,
+  copied in `examples/meridian/runbooks/`. No live run has used them.
+- **Setup checked at $0 (2026-12-26)**: all 10 connections, every dashboard page,
+  sign-in, invitations, member limits, SLOs, emergency lock.
+- Settings and SLO changes are in the audit trail (names, never values).
+- Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
-  migration `b5c6d7e8f9a0`); only admins decide in Slack. Never run against real
-  Slack.
-- **Dev split: 7 of 8 pass
-  every gradable criterion** (`docs/ai/AI_RESULTS.md`).
+  migration `b5c6d7e8f9a0`); only admins decide in Slack. Connected;
+  no message sent yet.
+- Dev split, old version: 7 of 8 pass (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21). Isolation is INCOMPLETE at $0
   (halted: no live events).
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
   work pauses. Spend halted, **learning off**
   (`SENTINEL_ABLATION_ARM=full`). Boot restores the recorded CI release.
-  Its cluster has no GitHub token or model key saved yet: enter both in setup.
   Wake: `codespace_boot.sh` twice.
 
 ## Active problem
@@ -82,9 +82,8 @@ hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespa
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4339 passed, 0 failed, 33 skipped (2026-12-23); deploy checks pass. Set
-  `DATABASE_URL` to a scratch Postgres 15 (OrbStack, port 55432); install as
-  `ci.yml` does.
+- Full suite: passes (2026-12-26). Set `DATABASE_URL` to a scratch Postgres 15,
+  or 33 tests, the acceptance harness among them, are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (151 cases) pass.
 - `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
@@ -93,18 +92,19 @@ hold). Proven at $0 on a second app (`examples/library`); not yet on the Codespa
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
-- Not checked: real Slack, Langfuse or GitHub push, `codespace_boot.sh`
-  namespace lookup.
+- Only a live run can prove: a Slack message and approval, an opened pull
+  request, the incident, agent-run, trends and advice pages with real data.
 - **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
-- A local-image deploy is not recorded: if it migrates the DB, boot then
+- A local-image deploy is unrecorded: if it migrates the DB, boot
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-Merge and deploy `generalize-clusters` (ask first). Then:
-1. List everything to be cleared, accounts included, and **ask before deleting**.
-2. Set Meridian up again using only the dashboard.
-3. Check every component at $0, then ask approval for 1-2 full paid runs
-   (about $13, cap $15).
+1. Merge and deploy `dashboard-check-fixes` (ask first).
+2. Before the paid run the owner decides two settings: **Running fixes** is off
+   (fixes need it on), and "Choose the model for each step" is off (every step
+   uses `claude-sonnet-5`).
+3. Ask approval for 1-2 full paid runs (about $13, cap $15), and for each real
+   GitHub write.

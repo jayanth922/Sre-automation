@@ -42,20 +42,25 @@ def _act(action_type, target, **parameters):
 def library():
     return [
         _example(n)
-        for n in ("downstream-dependency-failure", "high-error-rate", "high-latency", "oom-memory")
+        for n in (
+            "payment-provider-down", "checkout-failing-orders", "checkout-slow",
+            "inventory-lookups-failing", "checkout-leaking-memory",
+        )
     ]
 
 
 def test_the_shipped_runbooks_parse_into_branches_with_their_alerts(library):
-    oom = next(rb for rb in library if rb.title == "oom-memory")
+    oom = next(rb for rb in library if rb.title == "checkout-leaking-memory")
 
     assert oom.addresses("CheckoutMemoryApproachingLimit")
     assert not oom.addresses("PaymentProviderDown")
     assert [b.heading for b in oom.branches] == [
         "Branch A — Action: none, close the incident",
-        "Branch B — Action: replace the process, then remove the cause",
+        "Branch B — Action: escalate only (no measurements)",
+        "Branch C — Action: undo the release that leaks",
+        "Branch D — Action: restart checkout",
     ]
-    assert oom.branches[1].covers("restart_deployment", "checkout-service")
+    assert oom.branches[3].covers("restart_deployment", "checkout-service")
     assert not oom.draft
 
 
@@ -66,7 +71,7 @@ def test_a_prescribed_fix_is_authorized_and_names_its_branch(library):
 
     assert verdict.authorized
     assert verdict.reference == (
-        "oom-memory → Branch B — Action: replace the process, then remove the cause"
+        "checkout-leaking-memory → Branch C — Action: undo the release that leaks"
     )
 
 
@@ -96,9 +101,9 @@ def test_an_alert_no_runbook_lists_is_not_remediable(library):
 
 
 def test_actions_from_different_branches_are_not_a_prescription(library):
-    """Branch B restarts checkout, Branch E restarts inventory; nobody wrote both."""
+    """Branch C restarts payment, Branch E restarts checkout; nobody wrote both."""
     verdict = authorize_plan(
-        [_act("restart", "checkout-service"), _act("restart", "inventory-service")],
+        [_act("restart", "checkout-service"), _act("restart", "payment-service")],
         library,
         "CheckoutHighLatency",
     )
@@ -108,11 +113,11 @@ def test_actions_from_different_branches_are_not_a_prescription(library):
     assert "no single runbook branch" in verdict.reason
 
 
-def test_an_env_prescription_does_not_license_a_memory_patch(library):
-    latency = [rb for rb in library if rb.title == "high-latency"]
+def test_an_env_prescription_does_not_license_a_memory_patch():
+    latency = [_example("inventory-slow-queries")]
 
     env = authorize_plan(
-        [_act("config_change", "inventory-service", env={"DB_POOL_SIZE": "40"})],
+        [_act("config_change", "inventory-service", env={"SLOW_QUERY_RATE": "0"})],
         latency,
         "InventorySlowQueries",
     )
@@ -126,13 +131,13 @@ def test_an_env_prescription_does_not_license_a_memory_patch(library):
     assert not memory.authorized
 
 
-def test_a_placeholder_target_means_the_affected_service(library):
+def test_a_named_target_is_authorized_for_its_own_alert(library):
     verdict = authorize_plan(
         [_act("rollback", "inventory-service")], library, "InventoryHighErrorRate"
     )
 
     assert verdict.authorized
-    assert "Branch E" in verdict.branch
+    assert "Branch D" in verdict.branch
 
 
 def test_a_negated_call_prescribes_nothing():
@@ -284,7 +289,9 @@ def _model(monkeypatch, actions):
 
 @pytest.fixture
 def oom_notion():
-    return _notion({"p-oom": ("OOM / Memory", (_RUNBOOKS / "oom-memory.md").read_text())})
+    return _notion({
+        "p-oom": ("Checkout is leaking memory", (_RUNBOOKS / "checkout-leaking-memory.md").read_text())
+    })
 
 
 def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, oom_notion):
@@ -298,10 +305,10 @@ def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, o
 
     assert [a.action_type for a in plan.actions] == ["restart"]
     assert plan.runbook_gap is None
-    assert plan.runbook_reference.startswith("OOM / Memory → Branch B")
+    assert plan.runbook_reference.startswith("Checkout is leaking memory → Branch C")
     assert plan.source_runbook_url == "https://notion.so/p-oom"
     # The model was shown the full runbook, not a search excerpt.
-    assert "Branch B — Action: replace the process" in seen["prompts"][0]
+    assert "Branch D — Action: restart checkout" in seen["prompts"][0]
     assert "THE RUNBOOKS ABOVE ARE THE ONLY PERMITTED FIXES" in seen["prompts"][0]
     search, content = oom_notion
     assert search.calls == [{
@@ -317,7 +324,7 @@ def test_the_planner_reads_the_last_branch_and_the_whole_analysis(monkeypatch):
     runbook just after the heading of the rollback branch, and kept under half
     of the analysis. The planner may only propose what a branch prescribes."""
     monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
-    runbook = (_RUNBOOKS / "high-error-rate.md").read_text()
+    runbook = (_RUNBOOKS / "checkout-failing-orders.md").read_text()
     seen = _model(monkeypatch, [])
     state = _state("CheckoutHighErrorRate", "checkout-service")
     state["reflector_analysis"] = state["reflector_analysis"].model_copy(
@@ -326,13 +333,13 @@ def test_the_planner_reads_the_last_branch_and_the_whole_analysis(monkeypatch):
 
     asyncio.run(
         graph_builder._planner_node(
-            state, _notion({"p-err": ("High Error Rate", runbook)})
+            state, _notion({"p-err": ("Checkout is failing orders", runbook)})
         )
     )
 
     # The evidence block is JSON, so line breaks in it are written out.
     prompt = seen["prompts"][0].replace("\\n", "\n").replace('\\"', '"')
-    last_branch = runbook[runbook.index("## Branch E"):].strip()
+    last_branch = runbook[runbook.index("## Branch F"):].strip()
     assert "`rollback_deployment(" in last_branch
     assert last_branch in prompt
     assert "the reading that decides the branch" in prompt

@@ -703,6 +703,9 @@ def test_every_shipped_meridian_runbook_keeps_its_verification_step():
         }
         brief = render_runbook_brief(hit, body)
 
+        if "## Verification" not in body:
+            assert path.name == "start-here.md"
+            continue
         assert "## Verification" in brief, (
             f"{path.name}: the verification step was dropped to fit the "
             f"brief budget ({brief_max_chars()} chars, body is {len(body)})"

@@ -107,7 +107,7 @@ def test_a_runbook_that_stops_authorizing_the_recorded_fix_is_caught(
 ):
     runbooks = tmp_path / "runbooks"
     shutil.copytree(replay_eval.RUNBOOK_ROOT, runbooks)
-    (runbooks / "high-latency.md").unlink()
+    (runbooks / "inventory-slow-queries.md").unlink()
     monkeypatch.setattr(replay_eval, "RUNBOOK_ROOT", runbooks)
     statuses = _statuses(replay_eval.evaluate())
     assert statuses["inventory_slow_queries.json"] == "REGRESSED"

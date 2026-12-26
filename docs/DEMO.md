@@ -27,8 +27,8 @@ The fault is a real rollout: the bench changes checkout-service's
 `ERROR_RATE` env from 0 to 0.6 with `kubectl set env`, which creates a new
 Deployment revision, the way a bad config deploy lands. A restart keeps the
 env, so it does not fix anything. Only rolling back to the previous revision
-does, and that is what the runbook's service-side-regression branch says to
-do (`examples/meridian/runbooks/high-error-rate.md`, Branch E).
+does, and that is what the runbook's "undo the release" branch says to
+do (`examples/meridian/runbooks/checkout-failing-orders.md`, Branch F).
 
 ```bash
 BENCH_SCENARIOS=checkout_bad_config_deploy BENCH_RUNS_PER_SCENARIO=1 \

@@ -91,14 +91,20 @@ def test_every_shipped_runbook_has_the_same_headings_and_nothing_empty(path: Pat
     publisher = _load_publisher()
     properties, body = publisher.split_draft(path.read_text())
     assert set(properties) == {
-        "Alert Name", "Service", "Incident Type", "Severity", "Owner Team", "Escalation Channel",
+        "Alert Name", "Service", "Area", "Incident Type", "Severity", "Owner Team",
+        "Escalation Channel",
     }
     headings = [line[3:] for line in body.splitlines() if line.startswith("## ")]
     shared = [h.split(" — ")[0] for h in headings if not h.startswith("Branch ")]
-    assert shared[:6] == [
-        "Summary", "Symptoms", "Diagnosis procedure", "Mitigation", "Verification", "Escalation",
-    ]
-    assert shared[6:] in (["Background"], ["Related signals"])
+    if path.name == "start-here.md":
+        # The index: it sends the reader to a page and prescribes nothing.
+        assert shared[0] == "Summary" and shared[-1] == "Escalation"
+        assert not any(b.prescriptions for b in parse_runbook("t", body).branches)
+    else:
+        assert shared[:5] == [
+            "Summary", "Symptoms", "Diagnosis procedure", "Verification", "Escalation",
+        ]
+        assert shared[5:] in ([], ["Background"])
     for section in body.split("\n## ")[1:]:
         assert section.partition("\n")[2].strip(), f"empty section: {section}"
     # Notion would show these marks as typed.

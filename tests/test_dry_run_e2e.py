@@ -63,8 +63,8 @@ from sre_agent import model_catalog
 from sre_agent.execution_context import ExecutionContext
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNBOOK = ROOT / "examples" / "meridian" / "runbooks" / "high-error-rate.md"
-RUNBOOK_TITLE = "High Error Rate — Elevated 5xx / Application Errors"
+RUNBOOK = ROOT / "examples" / "meridian" / "runbooks" / "checkout-failing-orders.md"
+RUNBOOK_TITLE = "Checkout is failing orders"
 
 ORG = "11111111-1111-1111-1111-111111111111"
 CLUSTER = "22222222-2222-2222-2222-222222222222"
@@ -286,9 +286,9 @@ def world_tools(world: World) -> List[StructuredTool]:
         if ALERT not in (query, alert_name):
             return json.dumps({"results": []})
         hit = {
-            "runbook_id": "high-error-rate",
+            "runbook_id": "checkout-failing-orders",
             "title": RUNBOOK_TITLE,
-            "path": "runbooks/high-error-rate.md",
+            "path": "runbooks/checkout-failing-orders.md",
             "alert_name": ALERT,
             "excerpt": "Work the decision procedure below in order",
         }
@@ -297,13 +297,13 @@ def world_tools(world: World) -> List[StructuredTool]:
     async def get_runbook_content(page_id: str) -> str:
         """Read one runbook in full."""
         world.runbook_reads.append(f"read:{page_id}")
-        if page_id != "high-error-rate":
+        if page_id != "checkout-failing-orders":
             return json.dumps({"error": "not found"})
         return json.dumps(
             {
                 "title": RUNBOOK_TITLE,
                 "content": RUNBOOK.read_text(),
-                "path": "runbooks/high-error-rate.md",
+                "path": "runbooks/checkout-failing-orders.md",
                 "alert_name": ALERT,
             }
         )
@@ -365,14 +365,14 @@ STRUCTURED: Dict[str, Dict[str, Any]] = {
             {
                 "source": "loki",
                 "reference": '{service="checkout-service"} |= "db_pool_exhausted"',
-                "claim": "no database-side errors, so the runbook's Branch D does not apply",
+                "claim": "no database-side errors, so the runbook's Branch E does not apply",
             },
         ],
         "unknowns": [],
         "confidence": 0.9,
         "requires_deeper_investigation": False,
         "recommended_agents": [],
-        "reasoning": "The ratio crossed the threshold right after revision 2 rolled out and the DB is clean: runbook Branch E.",
+        "reasoning": "The ratio crossed the threshold right after revision 2 rolled out and the DB is clean: runbook Branch F.",
     },
     "RemediationPlan": {
         "plan_id": "dry-run-rollback",
@@ -415,7 +415,7 @@ LANE_STEPS: Dict[str, List[List[tuple]]] = {
     ],
     "runbooks": [
         [("search_runbooks", {"query": ALERT, "alert_name": ALERT, "service": SERVICE})],
-        [("get_runbook_content", {"page_id": "high-error-rate"})],
+        [("get_runbook_content", {"page_id": "checkout-failing-orders"})],
     ],
 }
 RUNBOOK_WRITER = "You write concise SRE runbooks."
@@ -444,7 +444,7 @@ LANE_FINDINGS = {
     "kubernetes": "checkout-service runs revision 2 (checkout:v2), rolled out at 09:58:40Z; 3/3 replicas ready.",
     "metrics": "checkout-service's error ratio is 0.60, above the runbook's 0.45 act threshold.",
     "logs": "checkout-service logs nil-pointer 500s from version v2; no db_pool_exhausted, db_connection_refused or db_timeout lines.",
-    "runbooks": "High Error Rate runbook, Branch E: a service-side regression after a deploy; rollback_deployment is the primary action.",
+    "runbooks": "Checkout is failing orders, Branch F: a service-side regression after a deploy; rollback_deployment is the primary action.",
 }
 
 

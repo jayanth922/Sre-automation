@@ -97,6 +97,8 @@ test("a runbook's properties read as words, and an empty one says so", () => {
   assert.deepEqual(runbookFacts(rb).map((f) => `${f.label}: ${f.text}`), [
     "Alerts: Not filled in", "Service: checkout-service", "Problem it covers: Out of memory", "Severity: High", "Owned by: Checkout",
   ])
-  assert.equal(problemName("high_error_rate"), "High error rate")
+  assert.equal(problemName("high_error_rate"), "Requests failing")
+  assert.equal(problemName("cpu_saturation"), "CPU near its limit")
+  assert.equal(problemName("queue_backlog"), "Queue backlog")
   assert.equal(nestBranches("## Mitigation\n## Branch A\ntext ## Branch"), "## Mitigation\n### Branch A\ntext ## Branch")
 })

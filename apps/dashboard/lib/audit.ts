@@ -45,7 +45,9 @@ export function readDetails(raw: string | null): AuditDetails {
   } catch {
     // Not JSON: a plain sentence, shown as written.
   }
-  return { ...NONE, line: raw }
+  // Rows written before the lock was recorded in words.
+  const lock = /^Lock set to (True|False)$/.exec(raw)
+  return { ...NONE, line: lock ? `Turned ${lock[1] === "True" ? "on" : "off"}` : raw }
 }
 
 const DONE = /^(EXECUTED|SUCCESS)$/i
@@ -60,6 +62,10 @@ const EVENTS: Record<string, string> = {
   ORG_LANGFUSE_CONNECTED: "connected Langfuse",
   EMERGENCY_LOCK_TOGGLE: "switched the emergency lock",
   LIVE_FIXES_TOGGLE: "switched whether the agent runs fixes",
+  CLUSTER_SETTINGS_CHANGED: "changed the settings",
+  SLO_CREATED: "added an SLO",
+  SLO_CHANGED: "edited an SLO",
+  SLO_DELETED: "deleted an SLO",
 }
 
 const AGENT_ACTIONS = new Set(["rollback", "restart", "scale", "recreate_pod", "patch", "config_change", "revert_commit", "escalate", "inspect"])

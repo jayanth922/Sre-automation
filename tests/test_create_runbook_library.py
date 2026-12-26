@@ -26,9 +26,9 @@ library = importlib.util.module_from_spec(spec)
 sys.modules["create_runbook_library"] = library
 spec.loader.exec_module(library)
 
-ENTRIES = library.load_library(library.DEFAULT_SNAPSHOT, library.DEFAULT_DRAFTS)
+ENTRIES = library.load_library(library.DEFAULT_DRAFTS)
 # Longer than one Notion request, so the paging and the append are exercised.
-ENTRIES[0] = replace(ENTRIES[0], body="\n\n".join(f"line {i}" for i in range(150)))
+ENTRIES[-1] = replace(ENTRIES[-1], body="\n\n".join(f"line {i}" for i in range(150)))
 PARENT = {
     "object": "page",
     "id": "parent-1",
@@ -128,11 +128,11 @@ def _run(notion: FakeNotion, **kwargs: Any) -> int:
     return asyncio.run(go())
 
 
-def test_the_library_is_the_curated_pages_with_the_newest_bodies():
-    assert len(ENTRIES) == 9
+def test_the_library_is_every_runbook_in_the_folder():
+    assert len(ENTRIES) == 19
     by_title = {e.title: e for e in ENTRIES}
-    error_rate = by_title["High Error Rate — Elevated 5xx / Application Errors"]
-    assert error_rate.source == "high-error-rate.md"
+    error_rate = by_title["Checkout is failing orders"]
+    assert error_rate.source == "checkout-failing-orders.md"
     assert "CheckoutHighErrorRate" in error_rate.properties["Alert Name"]
     assert not any(e.title.startswith("RB-AUTO") for e in ENTRIES)
 
@@ -143,9 +143,15 @@ def test_no_page_is_created_with_an_empty_property():
         assert all(entry.properties.values()), entry.title
 
 
-def test_a_library_page_without_a_draft_is_refused(tmp_path):
-    with pytest.raises(SystemExit, match="no draft for"):
-        library.load_library(library.DEFAULT_SNAPSHOT, tmp_path)
+def test_a_runbook_with_a_property_missing_is_refused(tmp_path):
+    (tmp_path / "page.md").write_text("# A page\n\n**Service:** checkout-service\n\n## Summary\n")
+    with pytest.raises(SystemExit, match="page.md leaves these properties empty: .*Alert Name"):
+        library.load_library(tmp_path)
+
+
+def test_an_empty_folder_is_refused(tmp_path):
+    with pytest.raises(SystemExit, match="no runbooks in"):
+        library.load_library(tmp_path)
 
 
 def test_a_checkout_error_rate_alert_may_be_rolled_back():
@@ -154,7 +160,7 @@ def test_a_checkout_error_rate_alert_may_be_rolled_back():
         for e in ENTRIES
     ]
     applicable = applicable_runbooks(runbooks, "CheckoutHighErrorRate")
-    assert [r.title for r in applicable] == ["High Error Rate — Elevated 5xx / Application Errors"]
+    assert [r.title for r in applicable] == ["Checkout is failing orders"]
     assert any(b.covers("rollback_deployment", "checkout-service") for b in applicable[0].branches)
 
 
@@ -168,9 +174,9 @@ def test_a_dry_run_writes_nothing(capsys):
 def test_it_creates_every_page_whole_and_a_second_run_writes_nothing(capsys):
     notion = FakeNotion([PARENT])
     assert _run(notion, confirm=True) == 0
-    assert len(notion.pages) == 9
+    assert len(notion.pages) == 19
     assert max(len(b) for b in notion.blocks.values()) > 100
-    assert "all 9 pages match" in capsys.readouterr().out
+    assert "all 19 pages match" in capsys.readouterr().out
 
     notion.writes.clear()
     assert _run(notion, confirm=True) == 0
@@ -190,11 +196,11 @@ def test_a_page_someone_edited_is_reported_and_left_alone(capsys):
 def test_missing_columns_are_added_to_an_existing_database():
     notion = FakeNotion([PARENT])
     _run(notion, confirm=True)
-    del notion.databases["db-1"]["properties"]["Tags"]
+    del notion.databases["db-1"]["properties"]["Area"]
     notion.writes.clear()
     _run(notion, confirm=True)
     assert notion.writes == ["PATCH /databases/db-1"]
-    assert notion.databases["db-1"]["properties"]["Tags"] == {"type": "multi_select"}
+    assert notion.databases["db-1"]["properties"]["Area"] == {"type": "select"}
 
 
 def test_a_half_written_page_is_archived():

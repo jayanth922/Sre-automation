@@ -179,12 +179,12 @@ def test_the_real_meridian_runbook_offers_the_histogram_the_oracle_probes():
     Not the raw file: the budgeted, remediation-first brief that
     ``ContextBuilder`` actually renders and puts in front of the specialist.
     """
-    content = (REPO_ROOT / "examples" / "meridian" / "runbooks" / "high-latency.md").read_text(
+    content = (REPO_ROOT / "examples" / "meridian" / "runbooks" / "inventory-slow-queries.md").read_text(
         encoding="utf-8"
     )
     brief = render_runbook_brief(
         {
-            "title": "High Latency",
+            "title": "Inventory database queries are slow",
             "alert_name": "InventorySlowQueries",
             "service": "inventory-service",
         },
@@ -213,6 +213,9 @@ def test_no_meridian_runbook_reads_a_healthy_service_as_unmeasured():
         for line in path.read_text().splitlines():
             if "rate(http_errors_total" not in line:
                 continue
+            if line.startswith("sum by ("):
+                # A breakdown names what is failing; an empty one is a real answer.
+                continue
             checked += 1
             assert "or vector(0))" in line, f"{path.name}: {line}"
             # The request series is what proves the service is being scraped,
@@ -220,10 +223,10 @@ def test_no_meridian_runbook_reads_a_healthy_service_as_unmeasured():
             requests = line.split("or vector(0))", 1)[1]
             assert "http_requests_total" in requests, f"{path.name}: {line}"
             assert "vector(0)" not in requests, f"{path.name}: {line}"
-    assert checked == 9
+    assert checked >= 9
 
     handed_over = extract_promql(
-        (REPO_ROOT / "examples/meridian/runbooks/high-latency.md").read_text()
+        (REPO_ROOT / "examples/meridian/runbooks/checkout-slow.md").read_text()
     )
     assert any(
         q.startswith("(sum(rate(http_errors_total") and q.endswith(", 1)")

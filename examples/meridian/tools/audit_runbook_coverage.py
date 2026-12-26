@@ -29,11 +29,6 @@ prescriptive here. Only a live run exercises routing. `_root_cause_affinity`
 makes the reported branch the semantically likely one so the table is worth
 reading, but that is presentation, not verification.
 
-Run examples/meridian/tools/audit_runbook_controls.py after changing this file. A pass count
-means nothing unless the grader fails when the property it claims to measure
-is deleted; that harness checks exactly that, and caught an earlier version of
-this script reporting 22/22 while blind to a removed prohibition.
-
 Usage:
     python examples/meridian/tools/audit_runbook_coverage.py --corpus <dump.json>
     python examples/meridian/tools/audit_runbook_coverage.py --corpus <dump.json> --format json

@@ -119,6 +119,19 @@ async def _window_budget(
     return consumed, coverage
 
 
+async def _audit_slo(db: AsyncSession, cluster_id: uuid.UUID, user: models.User, action: str, name: str) -> None:
+    await crud.create_audit_event(
+        db=db,
+        cluster_id=cluster_id,
+        action_type=action,
+        resource_target="slo",
+        outcome="SUCCESS",
+        actor_type="USER",
+        actor_id=user.email,
+        details=name,
+    )
+
+
 @router.post("", response_model=schemas.SLOResponse, status_code=201, dependencies=[Depends(require_admin)])
 async def create_slo(
     cluster_id: uuid.UUID,
@@ -128,7 +141,9 @@ async def create_slo(
     owned_cluster: models.Cluster = Depends(get_owned_cluster),
 ):
     """Define a new SLO for a cluster."""
-    return await crud.create_slo(db, cluster_id, slo)
+    created = await crud.create_slo(db, cluster_id, slo)
+    await _audit_slo(db, cluster_id, user, "SLO_CREATED", created.name)
+    return created
 
 @router.patch("/{slo_id}", response_model=schemas.SLOResponse, dependencies=[Depends(require_admin)])
 async def update_slo_endpoint(
@@ -143,6 +158,7 @@ async def update_slo_endpoint(
     slo = await crud.update_slo(db, slo_id, update)
     if not slo:
         raise HTTPException(status_code=404, detail="SLO not found")
+    await _audit_slo(db, cluster_id, user, "SLO_CHANGED", slo.name)
     return slo
 
 @router.get("", response_model=List[schemas.SLOResponse])
@@ -217,7 +233,9 @@ async def delete_slo_endpoint(
     owned_slo: models.SLO = Depends(get_owned_slo),
 ):
     """Delete an SLO."""
+    name = owned_slo.name
     success = await crud.delete_slo(db, slo_id)
     if not success:
         raise HTTPException(status_code=404, detail="SLO not found")
+    await _audit_slo(db, cluster_id, user, "SLO_DELETED", name)
     return
