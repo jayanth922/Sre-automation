@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate Helm chart + Kustomize manifests. Terraform validate when tooling present.
+# Validate Helm chart + Kustomize manifests.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -43,18 +43,5 @@ else
 fi
 kustomize_cleanup
 trap - EXIT
-
-if [[ -f infra/terraform/main.tf ]]; then
-  echo "==> Terraform fmt -check + validate (infra/terraform)"
-  if command -v terraform >/dev/null 2>&1; then
-    terraform -chdir=infra/terraform fmt -check
-    # Provider download needs registry access (available in CI).
-    terraform -chdir=infra/terraform init -backend=false -input=false
-    terraform -chdir=infra/terraform validate
-  else
-    echo "ERROR: terraform is required for deploy template checks" >&2
-    exit 1
-  fi
-fi
 
 echo "Deploy template checks passed."

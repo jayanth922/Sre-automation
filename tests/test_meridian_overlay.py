@@ -32,7 +32,7 @@ PER_CLUSTER = (
 def test_no_deployment_file_sets_what_a_cluster_saves_in_the_dashboard():
     files = [ROOT / ".env.example", ROOT / "services/edge_mcp_servers/.env.example"]
     files += [ROOT / "services/edge_mcp_servers/docker-compose.yaml"]
-    for folder in ("infra/k8s", "infra/local", "infra/helm/sentinel", "infra/terraform"):
+    for folder in ("infra/k8s", "infra/local", "infra/helm/sentinel"):
         files += [p for p in (ROOT / folder).rglob("*") if p.is_file()]
     found = [
         f"{path.relative_to(ROOT)}: {name}"

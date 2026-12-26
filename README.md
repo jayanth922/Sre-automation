@@ -86,7 +86,6 @@ evals/benchmarks/               datasets, graders, ablations, release evidence
 infra/local/                    local Docker Compose runtime
 infra/helm/                     Helm chart
 infra/k8s/                      plain Kubernetes manifests
-infra/terraform/                Terraform wrapper for the Helm deployment
 examples/                       a sample target cluster: overlay, runbooks, tools
 scripts/ci/                     deterministic CI checks
 scripts/dev/                    local lifecycle and smoke scripts
@@ -133,7 +132,6 @@ Validate deployment artifacts when the corresponding tools are installed:
 
 ```bash
 bash scripts/ci/check_deploy_templates.sh
-bash scripts/ci/check_terraform.sh
 ```
 
 Live benchmark campaigns make paid model calls and require explicit budget
@@ -147,7 +145,6 @@ variables or the explicit `BENCH_BOOTSTRAP=1` path in
 - Local Compose: [infra/local/README.md](infra/local/README.md)
 - Kubernetes manifests: [infra/k8s/README.md](infra/k8s/README.md)
 - Helm: [infra/helm/sentinel/README.md](infra/helm/sentinel/README.md)
-- Terraform: [infra/terraform/README.md](infra/terraform/README.md)
 - Edge MCP services: [services/edge_mcp_servers/README.md](services/edge_mcp_servers/README.md)
 
 The product names no particular cluster, service or metric: each cluster

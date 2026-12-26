@@ -121,14 +121,6 @@ gha-creds-*.json
 # Kubernetes rendered secret (never commit)
 infra/k8s/secret.yaml
 
-# Terraform
-infra/terraform/.terraform/
-infra/terraform/*.tfstate
-infra/terraform/*.tfstate.*
-infra/terraform/terraform.tfvars
-infra/terraform/*.tfplan
-infra/terraform/ci.tfplan
-
 # Secrets: every .env variant, however it is suffixed.
 # `.env` under "Virtual environments" above matches only that exact name, so
 # backups like `.env.bak-phase0` or `.env.local-backup-20260910` slipped past

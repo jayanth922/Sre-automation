@@ -42,7 +42,6 @@ CONFIG_FILES = (
     ROOT / ".env.example",
     ROOT / "infra" / "k8s" / "config.yaml",
     ROOT / "infra" / "k8s" / "secret.example.yaml",
-    ROOT / "infra" / "terraform" / "secret.example.yaml",
     CHART / "values.yaml",
     CHART / "templates" / "configmap.yaml",
     CHART / "templates" / "secret.yaml",
