@@ -299,6 +299,7 @@ def bench(served, monkeypatch, tmp_path):
 
     p = served
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ACCEPT_TOGETHER", "")  # test_simultaneous.py has these
     for name, value in {
         "BENCH_BASE_URL": p.base_url,
         "BENCH_ADMIN_EMAIL": EMAIL,

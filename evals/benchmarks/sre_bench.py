@@ -2301,6 +2301,18 @@ async def _run_trial(
         )
 
 
+def _fault_router() -> Optional[FaultAdapterRouter]:
+    if FAULT_MODE != "automatic":
+        return None
+    return FaultAdapterRouter(
+        [
+            MeridianAdminConfigAdapter(FAULT_SERVICE_URLS),
+            KubernetesDeploymentEnvAdapter(kubectl=FAULT_KUBECTL),
+        ],
+        replicas=DeploymentReplicaBaseline(kubectl=FAULT_KUBECTL),
+    )
+
+
 async def run() -> None:
     print("=" * 74)
     print(
@@ -2346,17 +2358,7 @@ async def run() -> None:
     oracle_client = PrometheusOracleClient(
         PROMETHEUS_URL, bearer_token=PROMETHEUS_TOKEN
     )
-    fault_adapter = (
-        FaultAdapterRouter(
-            [
-                MeridianAdminConfigAdapter(FAULT_SERVICE_URLS),
-                KubernetesDeploymentEnvAdapter(kubectl=FAULT_KUBECTL),
-            ],
-            replicas=DeploymentReplicaBaseline(kubectl=FAULT_KUBECTL),
-        )
-        if FAULT_MODE == "automatic"
-        else None
-    )
+    fault_adapter = _fault_router()
     async with httpx.AsyncClient(timeout=30) as client:
         creds = await resolve_credentials(client)
         jwt = _Token(client, creds)
