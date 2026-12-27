@@ -3,8 +3,8 @@
 ## Project objective
 Sentinel: a production-quality SRE agent — one a senior SRE would
 let act on a live cluster. Truthful, tenant-isolated, reproducible, cheap.
-Deterministic policy and durable state, not model prose, control writes,
-approvals, status and operator-facing claims.
+Policy and durable state, not model prose, control writes, approvals and
+status.
 
 ## Current milestone
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
@@ -95,7 +95,6 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
   learned memory, telling a harmless signal from a second fault.
 - Payment-service logs are not in Loki.
 - **No paid run without approval.** ≈$72.93 spent.
-- Refresh prices by 2027-01-17.
 - Meridian master holds two planted bugs; the baseline reverts both
   (`4ed89b2`, `7a6e223`). The pull request test needs `4ed89b2` off master.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
