@@ -20,6 +20,7 @@ import {
   severityEvidenceWhy,
   specialistEvidenceWhy,
   timelineReports,
+  measuredSeverity,
   severityPoints,
 } from "./why.ts"
 
@@ -152,7 +153,7 @@ test("a bound rollback shows its decision, probability against threshold, and bo
     ],
   })
   assert.deepEqual(value(a.decision), { raw: "autonomous", label: "ran on its own", tone: "ok" })
-  assert.equal(value(a.reason), "SEV3: reversible action within policy")
+  assert.equal(value(a.reason), "SEV-3: reversible action within policy")
   assert.deepEqual(value(a.probability), { probability: 0.93, threshold: 0.9, meets: true })
   assert.match(value(a.reversibility), /^reversible/)
   assert.equal(a.binding.state, "bound")
@@ -264,6 +265,11 @@ test("fields the gate did not record are named as missing", () => {
   missing(a.probability)
 })
 
+test("a gate's reason writes a severity as the badge does", () => {
+  const [a] = actionWhys({ action_reports: [{ action_type: "restart", reason: "SEV1: uncalibrated confidence cannot authorize mutation" }] })
+  assert.equal(value(a.reason), "SEV-1: uncalibrated confidence cannot authorize mutation")
+})
+
 // ---------------------------------------------------------------- plan
 
 test("a plan with no actions says why: the runbook gap first", () => {
@@ -273,9 +279,17 @@ test("a plan with no actions says why: the runbook gap first", () => {
 
 test("a severity rounded up for an unsure diagnosis says so", () => {
   const p = planWhy({ severity: "SEV3", policy_severity: "SEV2", unknown_telemetry: true, action_reports: [{}] })
-  assert.match(value(p.severity), /SEV2 \(measured SEV3, rounded up/)
+  assert.match(value(p.severity), /SEV-2 \(measured SEV-3, rounded up/)
   assert.equal(p.unknownTelemetry, true)
   assert.equal(p.noActions, undefined)
+})
+
+test("a measured severity that differs from the alert's label is named beside it", () => {
+  assert.equal(measuredSeverity("medium", { severity: "SEV4" }), "SEV-4")
+  assert.equal(measuredSeverity("critical", { severity: "SEV2" }), "SEV-2")
+  assert.equal(measuredSeverity("medium", { severity: "SEV3" }), undefined)
+  assert.equal(measuredSeverity("medium", null), undefined)
+  assert.equal(measuredSeverity("medium", { severity: "unknown" }), undefined)
 })
 
 // ---------------------------------------------------------------- probe
@@ -1055,6 +1069,12 @@ test("the severity rule reads as sentences, and an unknown shape is kept whole",
   assert.deepEqual(severityPoints("impact=0.92(high) × urgency=0.57(medium) → SEV2; policy escalated to SEV1 (diagnosis confidence is uncalibrated)"), [
     "Impact is high (0.92) and urgency is medium (0.57), which makes it SEV-2.",
     "Raised to SEV-1 by rule: diagnosis confidence is uncalibrated.",
+  ])
+  assert.deepEqual(severityPoints("impact=0.32(low) × urgency=0.09(low) → SEV4; memory at 36% of its limit, reaching it in ~1341s raises it to SEV2; policy escalated to SEV1 (diagnosis confidence is uncalibrated); partial unknown fields present"), [
+    "Impact is low (0.32) and urgency is low (0.09), which makes it SEV-4.",
+    "Memory at 36% of its limit, reaching it in ~1341s raises it to SEV-2.",
+    "Raised to SEV-1 by rule: diagnosis confidence is uncalibrated.",
+    "Some of the readings were missing.",
   ])
   assert.deepEqual(severityPoints("something else"), ["something else"])
 })

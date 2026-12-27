@@ -10,6 +10,8 @@
  * Pure and free of React and path aliases, so `node --test` runs it as is.
  */
 
+import { type Severity, sev } from "./console.ts"
+
 /** A value, or why there is none. */
 export type Field<T> = { value: T } | { missing: string }
 
@@ -539,7 +541,7 @@ export function actionWhys(
       decision: decisionRaw
         ? { value: { raw: decisionRaw, label: known?.label ?? decisionRaw, tone: known?.tone ?? "sel" } }
         : { missing: "The gate recorded no decision for this action." },
-      reason: text(a.reason) ? { value: text(a.reason) } : { missing: "The gate recorded no reason." },
+      reason: text(a.reason) ? { value: sevName(text(a.reason)) } : { missing: "The gate recorded no reason." },
       probability: probabilityFor(a, report ?? {}),
       reversibility: reversibilityRaw
         ? { value: REVERSIBILITY_LABEL[reversibilityRaw] ?? reversibilityRaw }
@@ -559,10 +561,23 @@ export interface PlanWhy {
   noActions?: string
 }
 
+/** Every `SEV4` in a text as the rest of the dashboard writes it. */
+function sevName(raw: string): string {
+  return raw.replace(/\bSEV-?(\d)\b/g, "SEV-$1")
+}
+
+/** The severity Sentinel measured, when it is not the one on the alert. The
+ * badge shows the alert's own label, so without this the page says SEV-3 and
+ * the report below it says SEV4. */
+export function measuredSeverity(alert: Severity, report: ActReport | null | undefined): string | undefined {
+  const measured = sevName(text(report?.severity))
+  return /^SEV-\d$/.test(measured) && measured !== sev(alert).label ? measured : undefined
+}
+
 export function planWhy(report: ActReport | null | undefined): PlanWhy {
   const r = report ?? {}
-  const measured = text(r.severity)
-  const policy = text(r.policy_severity)
+  const measured = sevName(text(r.severity))
+  const policy = sevName(text(r.policy_severity))
   let severity: Field<string> = { missing: "Not recorded." }
   if (measured && policy && policy !== measured) {
     severity = { value: `${policy} (measured ${measured}, rounded up because the diagnosis was unsure)` }
@@ -1537,11 +1552,16 @@ export interface SpecialistEvidence {
 /** The severity rule's own line, as points. A line of another shape is kept whole. */
 export function severityPoints(line: string): string[] {
   const m = /^impact=([\d.]+)\((\w+)\)\s*×\s*urgency=([\d.]+)\((\w+)\)\s*→\s*SEV-?(\d)(?:;\s*(.*))?$/.exec(line.trim())
-  if (!m) return [line]
-  const raised = /^policy escalated to SEV-?(\d)\s*(?:\((.*)\))?$/.exec(m[6] ?? "")
+  if (!m) return [sevName(line)]
+  const steps = m[6] ? m[6].split(/;\s*/) : []
   return [
     `Impact is ${m[2]} (${m[1]}) and urgency is ${m[4]} (${m[3]}), which makes it SEV-${m[5]}.`,
-    ...(raised ? [`Raised to SEV-${raised[1]} by rule${raised[2] ? `: ${raised[2]}` : ""}.`] : m[6] ? [m[6]] : []),
+    ...steps.map((step) => {
+      const raised = /^policy escalated to SEV-?(\d)\s*(?:\((.*)\))?$/.exec(step)
+      if (raised) return `Raised to SEV-${raised[1]} by rule${raised[2] ? `: ${raised[2]}` : ""}.`
+      if (step === "partial unknown fields present") return "Some of the readings were missing."
+      return `${step[0].toUpperCase()}${sevName(step.slice(1)).replace(/\.?$/, ".")}`
+    }),
   ]
 }
 

@@ -48,7 +48,7 @@ def _described():
 
 
 def test_a_change_reads_as_when_what_and_for_which_incident():
-    line = _described()
+    line = _described().splitlines()[1]
     assert line.startswith("- 2026-12-27 04:49:54 UTC: rollback of cart (`sentinel rollback")
     assert "off template bbb and back to aaa" in line
     assert line.endswith("for an earlier incident: [cart] CartErrors")
@@ -60,10 +60,30 @@ def test_a_change_reads_as_when_what_and_for_which_incident():
         _audit(mode="dry_run"),
         SimpleNamespace(timestamp=AT, action_type="INVITE", resource_target="x", details=None),
         SimpleNamespace(timestamp=AT, action_type="X", resource_target="x", details="not json"),
+        # A look at a deployment is written to the same trail as a live run.
+        SimpleNamespace(
+            timestamp=AT, action_type="INSPECT", resource_target="cart",
+            details=json.dumps({"mode": "live"}),
+        ),
     ],
 )
 def test_only_a_live_write_is_a_change(row):
     assert recent_changes.own_change_from_audit(row) is None
+
+
+def test_the_list_says_how_many_of_each_it_holds():
+    """In the 2026-12-27 rerun the chat wrote "restarted five times" over four times."""
+    changes = [
+        {"at": AT, "action": action, "target": target}
+        for action, target in (
+            ("restart", "cart"), ("restart", "cart"), ("rollback", "cart"),
+            ("restart", "stock"), ("restart", "cart"),
+        )
+    ]
+    assert recent_changes.describe_own_changes(changes).splitlines()[0] == (
+        "Count of the changes listed here: restart of cart 3, rollback of cart 1, "
+        "restart of stock 1."
+    )
 
 
 def test_nothing_changed_adds_nothing_to_any_prompt():
@@ -88,7 +108,7 @@ def test_every_specialist_is_told_which_rollouts_are_sentinels_own():
     )
     assert "rollback of cart" in brief
     assert "Sentinel's own work" in brief
-    assert brief.count("rollback of cart") == 1
+    assert brief.count("UTC: rollback of cart") == 1
 
 
 def test_a_list_cannot_smuggle_in_an_instruction():
@@ -155,12 +175,13 @@ def test_the_two_lists_come_from_this_cluster_and_the_right_window(monkeypatch):
                 incident(elsewhere, "[cart] CartErrors", 2, "Another cluster.")
                 await db.flush()
 
-                def change(cluster, target, hours, outcome="EXECUTED", actor="AGENT", **over):
+                def change(cluster, target, hours, outcome="EXECUTED", actor="AGENT",
+                           action="RESTART", **over):
                     details = {"mode": "live", "command": f"restart {target}",
                                "incident_id": str(same.id), **over}
                     db.add(models.AuditEvent(
                         cluster_id=cluster.id, actor_type=actor, actor_id="a",
-                        action_type="RESTART", resource_target=target, outcome=outcome,
+                        action_type=action, resource_target=target, outcome=outcome,
                         details=json.dumps(details), timestamp=now - timedelta(hours=hours),
                     ))
 
@@ -168,6 +189,9 @@ def test_the_two_lists_come_from_this_cluster_and_the_right_window(monkeypatch):
                 change(here, "first", 3)
                 change(here, "old", 30)
                 change(here, "failed", 1, outcome="FAILED")
+                # More looks than the list may hold, all newer than the changes.
+                for _ in range(recent_changes.MAX_OWN_CHANGES + 1):
+                    change(here, "looked-at", 0.5, action="INSPECT")
                 change(here, "by-a-person", 1, actor="USER")
                 change(elsewhere, "other-cluster", 1)
                 await db.commit()

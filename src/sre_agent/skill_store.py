@@ -523,7 +523,8 @@ class SemanticSkillStore(JsonSkillStore):
                 from sre_agent.embedding import embed_text
 
             url = qdrant_url or os.getenv("QDRANT_URL", "http://localhost:6333")
-            client = QdrantClient(url=url, timeout=10)
+            # No version check on a thread of its own: see memory_store.
+            client = QdrantClient(url=url, timeout=10, check_compatibility=False)
             client.get_collections()  # connectivity check
             embed_text("startup healthcheck")  # confirms the embedding model loads
 
