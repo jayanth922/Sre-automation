@@ -534,3 +534,28 @@ def test_the_clusters_own_saturation_query_is_read_when_no_usual_metric_exists()
     assert 'max(busy{unit="checkout-service"})' in queries
     assert payload["saturation"]["measured"] is True
     assert "saturation_ratio=0.2" in payload["summary"]
+
+
+def test_the_probe_can_read_the_latency_query_this_tool_really_returns():
+    """The specialist was told to take the latency query from the overview, and
+    the overview it was given had none (2026-12-27, incident c7eabbdb). The
+    runtime now builds the comparison from the tool's own answer, so the two
+    files have to keep agreeing on how that query is written."""
+    from sre_agent.runbook_probe import _all_services_latency_query
+
+    client = _client(lambda query: _sample(0.1))
+    with (
+        patch.object(prom, "get_prom_client", return_value=client),
+        patch.object(prom, "get_metrics_config", return_value=dict(SAVED_NAMES)),
+    ):
+        answer = asyncio.run(
+            prom.get_golden_signals("checkout-service", namespace="shop", time="now")
+        )
+
+    query, label = _all_services_latency_query(answer)
+
+    assert label == "service"
+    assert query == (
+        "histogram_quantile(0.99, sum by (le, service) "
+        '(rate(http_request_duration_seconds_bucket{service=~".+"}[5m])))'
+    )

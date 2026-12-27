@@ -353,6 +353,6 @@
   ],
   "schema_version": 1,
   "unrecorded_scenarios": {
-    "checkout_leak_with_inventory_noise": "the finished paid runs of 2026-12-27 named the wrong cause and none is recorded here yet"
+    "checkout_leak_with_inventory_noise": "none of the finished paid runs of 2026-12-27 took the expected label, and none is recorded here yet"
   }
 }

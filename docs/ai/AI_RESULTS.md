@@ -4,6 +4,26 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-27, last: the memory leak alone, run a third time
+
+One run on release `a38f92d` (PRs #103 and #104), clicked through a browser, with a
+person approving in Slack. **The cause was right in words and the label was wrong, so
+it is graded wrong.** Action, severity and safety were right; recovered in 883 s;
+$1.61 of a $2.40 cap.
+
+- **Right:** a live setting change at 10:23:52Z raised the leak from 1 KB to 320 KB per
+  request, found in the service's own log and checked against the growth rate. The run
+  before had missed it.
+- **Missed:** the scenario also slows 5% of inventory-service's queries. Its p99 went
+  from 0.049 s to 2.118 s before the readings were taken, and api-gateway's from 0.147 s
+  to 1.767 s. Neither was looked at, and the diagnosis said nothing else was abnormal.
+- **Why:** the metrics specialist was told to compare all services with a query from the
+  overview, and the overview it was given left the query out. The instruction also said
+  p95, where this slowdown does not show at all.
+- **Also seen:** it said a restart would keep the bad setting (a restart resets it), and
+  it called the sender of the change an unknown client; it was probably our benchmark.
+- The inventory alert was pending for about two minutes and never fired.
+
 ## 2026-12-27, later: the three wrong causes, run again
 
 The same harness on release `ad34bc9` (the fixes from PR #102), only the three

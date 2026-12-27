@@ -2386,9 +2386,12 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
       causal chain that explains it. Starting at the same time is not a link:
       two symptoms share a fault only when a reading connects them (one
       service calls the other, or both use the resource that failed). Whatever
-      is left over is a second, separate fault. Say in the hypothesis that
-      there are two, give the second its own evidence, and if its cause was
-      not read, it is a decisive unknown. It counts only while it overlaps
+      is left over is a second, separate fault unless it is a harmless signal
+      as defined above. For a second fault, say in the hypothesis that there
+      are two, give the second its own evidence, and if its cause was not
+      read, it is a decisive unknown. For a harmless signal, name the service
+      with its values and times in the hypothesis and the evidence; its cause
+      is not a decisive unknown. Either counts only while it overlaps
       this alert: errors that had stopped before this alert's own symptom
       began belong to an earlier incident and are not a fault here.
     - Settings. A redacted value, or one the pod spec only points to, was not

@@ -165,6 +165,154 @@ def test_either_probes_envelope_is_found_whichever_comes_first():
         assert SUMMARY in probe_payload(blocks, source=GOLDEN_SIGNALS_PROBE_SOURCE)
 
 
+# --- the other services, read in the same pass --------------------------------
+#
+# Paid rerun of 2026-12-27 (incident c7eabbdb): inventory-service's p99 went
+# from 0.049s to 2.118s before the memory alert fired. The specialist was told
+# to compare every service with the latency query from this reading, the
+# reading did not carry one, so it skipped the comparison and the diagnosis
+# said nothing else was abnormal. These are that run's own numbers.
+
+LATENCY_QUERY = (
+    "histogram_quantile(0.99, rate(http_request_duration_seconds_bucket"
+    '{service="checkout-service",namespace="meridian"}[5m]))'
+)
+REAL_ANSWER = json.dumps(
+    {"summary": SUMMARY, "latency": {"query": LATENCY_QUERY, "value": {"result": []}}}
+)
+
+
+def _series(service, *values):
+    return {
+        "metric": {"service": service},
+        "values": [
+            [f"2026-12-27T10:{10 + 4 * i:02d}:15Z", str(value)]
+            for i, value in enumerate(values)
+        ],
+    }
+
+
+ALL_SERVICES = {
+    "result": [
+        _series("api-gateway", 0.147, 0.148, 0.149, 0.15, 1.767),
+        _series("checkout-service", 0.161, 0.1, 0.097, 0.097, 0.097),
+        _series("inventory-service", 0.049, 0.05, 0.05, 0.05, 2.118),
+        _series("payment-service", 0.01, 0.01, 0.01, 0.01, 0.01),
+    ],
+    "series_truncated": False,
+}
+
+
+class _Metrics:
+    """Both tools: the overview, and a range answer that can be made to fail."""
+
+    def __init__(self, ranges=ALL_SERVICES, golden=REAL_ANSWER, delay=0.0):
+        self.ranges, self.golden, self.delay = ranges, golden, delay
+        self.calls = []
+
+    async def __call__(self, tool_name, args):
+        self.calls.append((tool_name, dict(args)))
+        if tool_name == "get_golden_signals":
+            return self.golden
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if isinstance(self.ranges, Exception):
+            raise self.ranges
+        return self.ranges if isinstance(self.ranges, str) else json.dumps(self.ranges)
+
+
+def _others(metrics, **kwargs):
+    block = _probe(metrics, **kwargs)
+    return block, probe_payload(block, source=GOLDEN_SIGNALS_PROBE_SOURCE)
+
+
+def test_every_other_services_latency_is_read_and_the_largest_change_comes_first():
+    metrics = _Metrics()
+
+    block, payload = _others(metrics)
+
+    assert [name for name, _ in metrics.calls] == [
+        "get_golden_signals",
+        "get_metric_range",
+    ]
+    slowed = payload.index(
+        "inventory-service: lowest 0.049 at 10:10:15Z, "
+        "peak 2.118 at 10:26:15Z, latest 2.118 at 10:26:15Z"
+    )
+    assert slowed < payload.index("api-gateway: lowest 0.147")
+    assert payload.index("api-gateway:") < payload.index("payment-service:")
+    assert "checkout-service: lowest" not in payload, "the overview already has it"
+    assert SUMMARY in payload
+    assert "is already done" in block
+
+
+def test_the_comparison_uses_the_clusters_own_names_and_the_slowest_requests():
+    """p95 stayed at 0.049s while one request in twenty took two seconds."""
+    metrics = _Metrics(
+        golden=REAL_ANSWER.replace("http_request_duration_seconds", "rpc_seconds")
+        .replace("service=", "app=")
+    )
+
+    _others(metrics)
+
+    assert metrics.calls[1][1]["query"] == (
+        "histogram_quantile(0.99, sum by (le, app) "
+        '(rate(rpc_seconds_bucket{app=~".+"}[5m])))'
+    )
+
+
+def test_the_comparison_passes_the_runtime_scope_gate():
+    from sre_agent.namespace_scope import _enforce_investigation_query_scope
+
+    metrics = _Metrics()
+    _others(metrics)
+
+    _enforce_investigation_query_scope(*metrics.calls[1])
+
+
+@pytest.mark.parametrize(
+    "metrics, reason, kwargs",
+    [
+        (_Metrics(ranges=RuntimeError("no such tool")), "no such tool", {}),
+        (_Metrics(ranges="Error querying metric range: HTTP 500"), "HTTP 500", {}),
+        (_Metrics(ranges={"result": []}), "no series", {}),
+        (_Metrics(delay=1.0), "timed out", {"timeout_seconds": 0.05}),
+    ],
+    ids=["raises", "error-text", "empty", "slow"],
+)
+def test_a_comparison_that_fails_is_unread_never_normal(metrics, reason, kwargs):
+    block, payload = _others(metrics, **kwargs)
+
+    assert SUMMARY in payload, "the overview is kept"
+    assert "other services: not read" in payload
+    assert reason in payload
+    assert "report the other services as not read, never as normal" in block
+    assert "is already done" not in block
+
+
+def test_a_service_with_no_requests_is_named_as_unread():
+    ranges = {"result": [_series("payment-service", "NaN", "NaN")]}
+
+    _, payload = _others(_Metrics(ranges=ranges))
+
+    assert "payment-service: no requests measured" in payload
+
+
+def test_services_left_off_the_list_are_counted():
+    ranges = {
+        "result": [_series(f"svc-{i:02d}", 0.01, 0.01 + i / 10) for i in range(12)],
+        "series_truncated": True,
+        "series_total": 40,
+    }
+
+    _, payload = _others(_Metrics(ranges=ranges))
+
+    assert "svc-11: lowest" in payload
+    assert "svc-00:" not in payload
+    assert "4 more changed less than these" in payload
+    assert "28 services were not returned and are not read" in payload
+
+
 # --- the reading survives the lane -------------------------------------------
 
 
@@ -330,6 +478,20 @@ def test_the_metrics_lane_reads_golden_signals_before_its_first_turn(lane):
     # The lane wrote nothing, and its report still says what was measured.
     assert _GOLDEN_NOTE_HEADER in _report(result)
     assert "saturation MEASURED" in _report(result)
+
+
+def test_the_lanes_report_keeps_the_other_services(lane, monkeypatch):
+    """The reviewing step reads the report, not the brief."""
+    monkeypatch.setattr(
+        agent_nodes, "metrics_probe_caller", lambda *args, **kwargs: _Metrics()
+    )
+
+    result = lane.run(
+        "Performance Metrics Agent", "get_metric_range", "get_golden_signals"
+    )
+
+    assert "inventory-service: lowest 0.049" in lane.briefs[0]
+    assert "inventory-service: lowest 0.049" in _report(result)
 
 
 def test_another_lane_is_never_probed_even_holding_the_tool(lane):
