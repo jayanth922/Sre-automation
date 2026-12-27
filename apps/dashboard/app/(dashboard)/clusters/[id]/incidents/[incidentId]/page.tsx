@@ -25,7 +25,7 @@ import {
   sev,
   timeAgo,
 } from "@/lib/console"
-import { accountSentence, accountSpans, actionText, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
+import { accountSentence, accountSpans, actionText, changesMade, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
 import { reportParts, sentences, symptom } from "@/lib/plain"
 import {
@@ -515,7 +515,7 @@ export default function IncidentConsolePage() {
             note: short || topCause ? "This is the agent’s diagnosis, not a confirmed fact." : undefined,
           },
           {
-            q: executed.length > 0 ? "Fix" : planned.length > 0 ? (phase === "running" ? "Fix, running now" : "Proposed fix") : "Fix",
+            q: executed.length > 0 ? "Fix" : planned.length > 0 ? (phase === "running" ? "Fix, running now" : phase === "unreported" ? "Approved fix" : "Proposed fix") : "Fix",
             a: executed.length > 0
               ? executed.map((x) => upper(actionText(x, "done"))).join(". ")
               : planned.length > 0
@@ -529,7 +529,8 @@ export default function IncidentConsolePage() {
             q: "Did it work?",
             a: verification
               ? <><span className={`sx-badge ${liveStatusTone(verification.status === "RESOLVED" ? "OK" : verification.status)}`}>{verification.status === "RESOLVED" ? "Recovered" : upper((verification.status || "unknown").toLowerCase())}</span></>
-              : executed.length > 0 ? "No recovery check was recorded." : unanswered(inc.status, phase).worked,
+              : changesMade(actReport).length > 0 ? "No recovery check was recorded."
+                : executed.length > 0 ? "Sentinel changed nothing, so there was nothing to check." : unanswered(inc.status, phase).worked,
             note: verification?.detail ? upper(verification.detail) : undefined,
           },
         ]}

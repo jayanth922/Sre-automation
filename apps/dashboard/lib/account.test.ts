@@ -96,6 +96,23 @@ test("it stops reading as running once the result is in, or the run was cut off"
   assert.equal(fixPhase("resolved", "WAITING_APPROVAL", [ev("approval", 4)], [request({})]), null)
 })
 
+test("an incident closed while its approved fix was finishing does not claim nothing changed", () => {
+  // 2026-12-27, incident d23c6034: closed two minutes before the result came in.
+  const yes = request({ status: "approved", decided_at: at(6) })
+  const phase = fixPhase("resolved", null, [ev("approval", 4)], [yes])
+  assert.equal(phase, "unreported")
+  assert.equal(
+    accountSentence(inc(), ran("PENDING"), phase),
+    "Closed before Sentinel recorded the result of the approved fix: roll back checkout-service.",
+  )
+  assert.doesNotMatch(unanswered("resolved", phase).fix, /No change/)
+  assert.equal(phaseBadge(inc(), phase).label, "Resolved")
+  // The result settles it, and an approval nobody gave stays "no change".
+  assert.equal(fixPhase("resolved", null, [ev("approval", 4), ev("act", 9)], [yes]), null)
+  assert.equal(fixPhase("resolved", null, [ev("approval", 4)], [request({ status: "rejected", decided_at: at(6) })]), null)
+  assert.equal(fixPhase("resolved", null, [ev("approval", 4)], null), null)
+})
+
 test("an unanswered or a newer request still waits, and a declined one does not", () => {
   const yes = request({ status: "approved", decided_at: at(6) })
   assert.equal(fixPhase("awaiting_approval", "WAITING_APPROVAL", [ev("approval", 4)], [request({})]), "waiting")

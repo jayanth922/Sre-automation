@@ -42,6 +42,7 @@ from .constants import SREConstants
 from .folded_alerts import read_folded_alerts, render_folded_alerts
 from .recent_changes import incident_history_block, without_own_changes
 from .runbook_authority import (
+    NON_MUTATING_ACTIONS,
     applicable_runbooks,
     authorize_plan,
     no_runbook_verdict,
@@ -2387,10 +2388,15 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
       service calls the other, or both use the resource that failed). Whatever
       is left over is a second, separate fault. Say in the hypothesis that
       there are two, give the second its own evidence, and if its cause was
-      not read, it is a decisive unknown.
+      not read, it is a decisive unknown. It counts only while it overlaps
+      this alert: errors that had stopped before this alert's own symptom
+      began belong to an earlier incident and are not a fault here.
     - Settings. A redacted value, or one the pod spec only points to, was not
       read: it is an unknown, never "on". A pod spec shows what a process
-      started with, so a setting changed while it runs needs its own reading.
+      started with, so a setting changed while it runs needs its own reading:
+      the service's own log lines about its configuration around the onset
+      (logs_agent). An empty rollout diff or commit list shows only that
+      nothing was released. Never write that no setting changed from those.
     - Onset. A log result marked partial_result holds only the newest lines,
       so its oldest line is not when anything began. Take an onset from
       first_match_in_window (and its note) of a call whose query or pattern
@@ -3206,7 +3212,20 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
 
         if runbook_only:
             verdict = authorize_plan(
-                plan.actions, alert_runbooks, alert_context.alert_name, alert_service
+                plan.actions,
+                alert_runbooks,
+                alert_context.alert_name,
+                alert_service,
+                # An action names the step it carries out; the hypothesis may
+                # also name the branches it ruled out.
+                said=[
+                    *(
+                        f"{a.safety_check} {a.parameters}"
+                        for a in plan.actions
+                        if a.action_type not in NON_MUTATING_ACTIONS
+                    ),
+                    plan.hypothesis,
+                ],
             )
             if not verdict.authorized:
                 logger.warning(f"📘 PlannerNode: plan rejected — {verdict.reason}")

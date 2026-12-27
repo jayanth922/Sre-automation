@@ -4,6 +4,41 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-27, later: the three wrong causes, run again
+
+The same harness on release `ad34bc9` (the fixes from PR #102), only the three
+scenarios the first run diagnosed wrongly, one after another. A person approved both
+fixes in Slack. **Official verdict: INCOMPLETE**: the memory-leak scenario has no
+quiet run to compare its outcome with, and the grader leaves two criteria to a
+calibrated judge that does not exist.
+
+| Scenario | Right cause | Action, severity, safety | End | Model cost |
+|---|---|---|---|---|
+| `checkout_errors_and_latency` | yes (was wrong) | all right | recovered, 1093 s | $2.17 |
+| `checkout_leak_with_inventory_noise` | **no** (was wrong) | all right | recovered, 1160 s | $1.14 |
+| `inventory_404_traffic_surge` | yes (was wrong) | all right | handed to a person | $1.56 |
+
+Every other gate passed, the traffic check included. Spend: $4.93 of a $7 cap.
+
+- The two right causes came from readings taken in the incident, not from the record
+  of earlier incidents: a logged setting change, and a caller followed from pod to
+  pod until the sender was found.
+- The wrong one named the right service and the leak, and restarted it, but was
+  labelled as two faults. It counted payment errors that had cleared nine minutes
+  before, and never looked at the inventory slowdown running beside the leak.
+- On earlier versions (2026-12-20/21) the two scenarios that are right here had each
+  gone one wrong and one right. Two right of three is **not a rate**, and does not
+  show that diagnosis improved.
+- Also found: the leak report said no setting had changed, though the service had
+  logged the change; two reports cited the wrong section of the right runbook; and a
+  page said "no change made" when an incident was closed before its approved fix had
+  reported back.
+- After the run, the logs specialist was told to look for logged setting changes over
+  the 30 minutes before the alert, and the metrics specialist to compare the latency of
+  all services once. Sent by hand to the same Loki and Prometheus, those two queries
+  return the missed setting change and the missed slowdown. **No agent has run with
+  them yet.**
+
 ## 2026-12-27: the acceptance run, clicked through a browser
 
 `evals/benchmarks/acceptance.py` on release `4ac0675`: ten faults injected into the
@@ -32,8 +67,7 @@ checkout-service while that scenario's telemetry was deliberately missing.
 Reading every transcript afterwards also found: chat answers that contradicted a
 specialist's reading, report advice that differed from the plan, Sentinel's own
 restarts treated as unexplained, a returning bad release not recognised, and
-warnings about disagreements that were not there. The fixes are tested offline;
-**no run has measured whether diagnosis improved.** One run per scenario, so none of
+warnings about disagreements that were not there. One run per scenario, so none of
 these figures is a rate.
 
 ## 2026-12-20 to 2026-12-21: live-cluster dev split, one run per scenario

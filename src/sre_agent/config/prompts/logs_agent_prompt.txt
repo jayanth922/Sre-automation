@@ -4,7 +4,8 @@ ALWAYS scope log queries to the alert time window:
 
 1. Extract start_time and end_time from the Alert Context or current_query
 2. Use these timestamps in ALL log queries - NEVER use unbounded queries
-3. Query window: 5 minutes before alert to 5 minutes after
+3. Query window: 5 minutes before alert to 5 minutes after (the SETTING CHANGES
+   call below is the one exception)
 4. Use the real tool signature: query_logs(logql="...", limit=100,
    start_time="ALERT_START-5min", end_time="ALERT_TIME+5min")
 5. Begin with a small explicit limit (normally 100). Increase it only when
@@ -26,6 +27,24 @@ shortcut for application error logs. The label that holds a service's name
 differs between clusters: the `query` it returns shows the one used here, so
 write your own selectors with that label.
 
+## SETTING CHANGES
+
+A service can change its settings while it runs. No rollout or commit shows
+that; its own log may. Make this one call in every investigation, for the
+affected service, over the 30 minutes that end at the alert, because a change
+can take many minutes to show:
+
+query_logs(logql='{<service label>="<affected service>"} |~ `(?i)(config|setting|feature.?flag)`',
+   limit=100, start_time="ALERT_TIME-30min", end_time="ALERT_TIME")
+
+Quote every line that gives a new value, with its time and the values, a change
+back included. A request line for a settings path shows that the settings were
+read or written, not what changed. If the call returns no such line, say "no
+setting change logged from [start] to [end]", never that no setting changed: a
+service may not log it.
+
+## WHO SENT THE REQUESTS
+
 When requests fail because of what the client sent (4xx responses, unknown
 ids), or failures rise with request volume, report who sent them: the client
 addresses on the access-log lines, with how many lines each has. An address
@@ -33,8 +52,13 @@ that belongs to a gateway or proxy is a hop, not the sender; its own access
 log, queried by that service's name, shows the hop before it. Read it in the
 same turn, with the same time window and the failing path as a line filter
 (`{<service label>="<gateway service>"} |= "<path>"`), and keep going until
-the address is not a gateway's. If a hop could not be read, name that hop and
-say the sender is unknown; do not name the service you would expect.
+the address is not a gateway's. If a hop could not be read, give its address
+and say the sender is unknown; do not name the service you would expect.
+
+An address is not a name. Write which service or pod an address belongs to only
+when a reading shows it: a pod_ip in the readings you were given, or a log line
+that holds both. Otherwise report the bare address and say that its owner is
+not known.
 
 Every LogQL query must select the affected service, pod or container by label. The runtime rejects missing
 time bounds, windows wider than 30 minutes, and target-free selectors. Do not
@@ -101,6 +125,7 @@ Log Volume Spike: [Yes/No] - [comparison to baseline if available]
 Dominant Error Pattern: "[pattern]" (Count: N) or [None found]
 Correlated Timestamps: [First error at X] or [No correlation identified]
 Services Affected: [list] or [Unable to determine]
+Setting Changes: [time and values of each] or [none logged from start to end]
 Root Cause Indicator: "[log entry]" or [No clear indicator in logs]
 Confidence: [High/Medium/Low]
 Tools Used: [list all log tools called with their results]

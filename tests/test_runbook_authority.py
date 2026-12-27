@@ -68,13 +68,40 @@ def test_the_shipped_runbooks_parse_into_branches_with_their_alerts(library):
 
 def test_a_prescribed_fix_is_authorized_and_names_its_branch(library):
     verdict = authorize_plan(
-        [_act("restart", "deployment/checkout-service")], library, "CheckoutMemoryApproachingLimit"
+        [_act("restart", "deployment/checkout-service")],
+        library,
+        "CheckoutMemoryApproachingLimit",
+        said=["Branch D step 1: restart.", "Branch C is excluded: no release lines up."],
     )
 
     assert verdict.authorized
-    assert verdict.reference == (
-        "checkout-leaking-memory → Branch C — Action: undo the release that leaks"
+    assert verdict.reference == "checkout-leaking-memory → Branch D — Action: restart checkout"
+
+
+@pytest.mark.parametrize(
+    "said", [[], ["Not Branch C: no release. Branch D applies."], ["Branch DX", "Branch B"]]
+)
+def test_a_branch_the_plan_does_not_settle_is_not_cited(library, said):
+    """2026-12-27, incident d23c6034: branches C and D both prescribe the
+    restart, the plan followed D, and the page cited C as if it were known."""
+    verdict = authorize_plan(
+        [_act("restart", "checkout-service")],
+        library,
+        "CheckoutMemoryApproachingLimit",
+        said=said,
     )
+
+    assert verdict.authorized
+    assert verdict.reference == "checkout-leaking-memory"
+    assert "in 2 of its branches" in verdict.reason
+
+
+def test_the_only_branch_that_prescribes_the_fix_is_cited_without_the_plans_words(library):
+    verdict = authorize_plan(
+        [_act("rollback", "checkout-service")], library, "CheckoutMemoryApproachingLimit"
+    )
+
+    assert "Branch C" in verdict.reference
 
 
 def test_an_action_no_runbook_prescribes_is_refused(library):
@@ -266,7 +293,7 @@ def _state(alert="CheckoutMemoryApproachingLimit", service="checkout-service"):
     }
 
 
-def _model(monkeypatch, actions):
+def _model(monkeypatch, actions, hypothesis="checkout-service leaks memory until OOMKilled"):
     seen = {"prompts": []}
 
     class Structured:
@@ -274,7 +301,7 @@ def _model(monkeypatch, actions):
             seen["prompts"].append(messages[-1].content)
             return RemediationPlan(
                 plan_id="x",
-                hypothesis="checkout-service leaks memory until OOMKilled",
+                hypothesis=hypothesis,
                 actions=actions,
                 estimated_duration="5 minutes",
                 risk_level="medium",
@@ -296,6 +323,22 @@ def oom_notion():
     })
 
 
+def test_the_planner_cites_the_branch_the_restart_says_it_follows(monkeypatch, oom_notion):
+    """The hypothesis names a branch it ruled out as well; the action settles it."""
+    monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
+    _model(
+        monkeypatch,
+        [{"action_type": "restart", "target": "checkout-service", "safety_check": "Branch D step 1"}],
+        hypothesis="checkout-service leaks memory; no release, so not Branch C but Branch D",
+    )
+
+    result = asyncio.run(graph_builder._planner_node(_state(), oom_notion))
+
+    assert result["remediation_plan"].runbook_reference == (
+        "Checkout is leaking memory → Branch D — Action: restart checkout"
+    )
+
+
 def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, oom_notion):
     monkeypatch.delenv("RUNBOOK_ONLY_REMEDIATION", raising=False)
     seen = _model(monkeypatch, [
@@ -307,7 +350,7 @@ def test_the_planner_keeps_a_prescribed_plan_and_cites_the_branch(monkeypatch, o
 
     assert [a.action_type for a in plan.actions] == ["restart"]
     assert plan.runbook_gap is None
-    assert plan.runbook_reference.startswith("Checkout is leaking memory → Branch C")
+    assert plan.runbook_reference == "Checkout is leaking memory"
     assert plan.source_runbook_url == "https://notion.so/p-oom"
     # The model was shown the full runbook, not a search excerpt.
     assert "Branch D — Action: restart checkout" in seen["prompts"][0]

@@ -2,7 +2,7 @@
 // why it did not happen, and who allowed it. Built only from recorded facts;
 // a result nobody confirmed is never worded as done.
 
-import { NO_WRITE, actionText } from "./account.ts"
+import { type FixPhase, NO_WRITE, actionText } from "./account.ts"
 import { sentences } from "./plain.ts"
 import type { ActReport, ActionReport, LiveResult } from "./why.ts"
 
@@ -139,7 +139,10 @@ function permission(plan: ActionReport | undefined, type: string, approved: stri
 
 /** An approved plan whose results are not in yet. The report arrives in one
  *  piece at the end, so which action is running right now is not known. */
-const UNDERWAY: RanAction["state"] = { label: "Approved, running", tone: "neutral" }
+const APPROVED: Partial<Record<NonNullable<FixPhase>, RanAction["state"]>> = {
+  running: { label: "Approved, running", tone: "neutral" },
+  unreported: { label: "Approved, no result recorded", tone: "neutral" },
+}
 
 const PLANNED: Record<string, RanAction["state"]> = {
   requires_approval: { label: "Needs approval", tone: "warn" },
@@ -147,7 +150,7 @@ const PLANNED: Record<string, RanAction["state"]> = {
   blocked: { label: "Blocked", tone: "crit" },
 }
 
-function one(plan: ActionReport | undefined, live: LiveResult | undefined, started: boolean, approved?: string, running = false): RanAction {
+function one(plan: ActionReport | undefined, live: LiveResult | undefined, started: boolean, approved?: string, phase: FixPhase = null): RanAction {
   const act = { action_type: live?.action_type ?? plan?.action_type, target: live?.target ?? plan?.target }
   const type = (act.action_type ?? "").toLowerCase()
   const params = obj(plan?.parameters)
@@ -167,11 +170,12 @@ function one(plan: ActionReport | undefined, live: LiveResult | undefined, start
 
   if (!live) {
     if (started) return { ...base, state: { label: "Not run", tone: "neutral" }, points: ["It was in the plan, but no result was recorded"] }
+    const said = phase ? APPROVED[phase] : undefined
     return {
       ...base,
-      state: running && plan?.decision !== "blocked" ? UNDERWAY : PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
+      state: said && plan?.decision !== "blocked" ? said : PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
       points: effect(type, params, p, false),
-      permission: running ? permission(plan, type, approved) : undefined,
+      permission: said ? permission(plan, type, approved) : undefined,
     }
   }
   if (done && detail.startsWith(NO_WRITE)) {
@@ -207,12 +211,12 @@ function one(plan: ActionReport | undefined, live: LiveResult | undefined, start
 }
 
 /** Every action in the order it ran, then any the plan held that never did.
- *  `approved` says who allowed the ones that needed it; `running` that the
- *  approved plan is being carried out now. */
-export function ranActions(report: ActReport | null, approved?: string, running = false): { ran: boolean; actions: RanAction[] } {
+ *  `approved` says who allowed the ones that needed it; `phase` where that
+ *  approval stands, for a plan with no results. */
+export function ranActions(report: ActReport | null, approved?: string, phase: FixPhase = null): { ran: boolean; actions: RanAction[] } {
   const plans = [...(report?.action_reports ?? [])]
   const live = report?.live_results ?? []
-  if (live.length === 0) return { ran: false, actions: plans.map((a) => one(a, undefined, false, approved, running)) }
+  if (live.length === 0) return { ran: false, actions: plans.map((a) => one(a, undefined, false, approved, phase)) }
   const actions = live.map((r) => {
     const at = plans.findIndex((a) => a.action_type === r.action_type && a.target === r.target)
     return one(at < 0 ? undefined : plans.splice(at, 1)[0], r, true, approved)
