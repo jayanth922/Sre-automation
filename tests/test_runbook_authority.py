@@ -15,10 +15,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.tools import ToolException
 
 from sre_agent import graph_builder, model_router
 from sre_agent.agent_state import AlertContext, ReflectorAnalysis, RemediationPlan
 from sre_agent.approval_flow import format_approval_request
+from sre_agent.mcp_tool_wrapper import ToolError, ToolExecutionError
 from sre_agent.runbook_authority import (
     RunbookSourceUnavailable,
     authorize_plan,
@@ -450,39 +452,58 @@ def waits(monkeypatch):
     return slept
 
 
-def _flaky(tool, answers):
-    """The tool, giving these answers before its own."""
-    pending, real = list(answers), tool._fn
-    tool._fn = lambda args: pending.pop(0) if pending else real(args)
-    return tool
+def _returned(text):
+    return text
 
 
-def test_a_rate_limited_runbook_page_is_read_again(waits):
+def _raised(text):
+    """What the MCP adapter does with a reply marked ``isError``."""
+    raise ToolException(text)
+
+
+def _raised_by_wrapper(text):
+    """What the agent's wrapped tools do once their quick retries are spent."""
+    raise ToolExecutionError(ToolError(tool_name="runbooks", error_message=text, retry_count=3))
+
+
+@pytest.fixture(params=[_returned, _raised, _raised_by_wrapper], ids=lambda f: f.__name__.strip("_"))
+def flaky(request):
+    """A tool that gives these failures, in each form they arrive, before its own answers."""
+
+    def make(tool, answers):
+        pending, real = list(answers), tool._fn
+        tool._fn = lambda args: request.param(pending.pop(0)) if pending else real(args)
+        return tool
+
+    return make
+
+
+def test_a_rate_limited_runbook_page_is_read_again(waits, flaky):
     search, content = _notion({"oom": ("OOM", _OOM)})
     found = asyncio.run(
-        retrieve_runbooks(search, _flaky(content, [_LIMITED, _LIMITED]), "CheckoutOOM")
+        retrieve_runbooks(search, flaky(content, [_LIMITED, _LIMITED]), "CheckoutOOM")
     )
     assert [rb.title for rb, _ in found] == ["OOM"]
     assert waits == [2.0, 5.0]
 
 
-def test_a_rate_limited_search_is_run_again(waits):
+def test_a_rate_limited_search_is_run_again(waits, flaky):
     search, content = _notion({"oom": ("OOM", _OOM)})
     refused = json.dumps({"source_unavailable": True, "error": "query failed: 429 Too Many Requests"})
-    found = asyncio.run(retrieve_runbooks(_flaky(search, [refused]), content, "CheckoutOOM"))
+    found = asyncio.run(retrieve_runbooks(flaky(search, [refused]), content, "CheckoutOOM"))
     assert len(found) == 1 and waits == [2.0]
 
 
 @pytest.mark.parametrize("answer, retries", [(_LIMITED, 3), (_GONE, 0)], ids=["429", "404"])
-def test_an_unreadable_runbook_is_not_a_missing_one(waits, answer, retries):
+def test_an_unreadable_runbook_is_not_a_missing_one(waits, flaky, answer, retries):
     """It used to be skipped, and the operator told no runbook exists."""
     search, content = _notion({"oom": ("OOM", _OOM)})
     with pytest.raises(RunbookSourceUnavailable, match="could not read OOM"):
-        asyncio.run(retrieve_runbooks(search, _flaky(content, [answer] * 9), "CheckoutOOM"))
+        asyncio.run(retrieve_runbooks(search, flaky(content, [answer] * 9), "CheckoutOOM"))
     assert len(waits) == retries
 
 
-def test_one_unreadable_page_does_not_hide_a_runbook_that_was_read(waits):
+def test_one_unreadable_page_does_not_hide_a_runbook_that_was_read(waits, flaky):
     search, content = _notion({"other": ("Other", "Alert Name: Y\n"), "oom": ("OOM", _OOM)})
-    found = asyncio.run(retrieve_runbooks(search, _flaky(content, [_GONE]), "CheckoutOOM"))
+    found = asyncio.run(retrieve_runbooks(search, flaky(content, [_GONE]), "CheckoutOOM"))
     assert [rb.title for rb, _ in found] == ["OOM"]
