@@ -105,16 +105,56 @@ async def _redis_saver():
     return saver
 
 
-async def _postgres_saver():
-    # Async graph execution requires the async saver methods (aget/aput/alist).
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-
-    uri = (
+def _postgres_uri() -> str:
+    return (
         os.getenv("CHECKPOINTER_POSTGRES_URI")
         or os.getenv("DATABASE_URL")
         or _build_pg_uri()
     ).replace("postgresql+asyncpg://", "postgresql://", 1)
-    cm = AsyncPostgresSaver.from_conn_string(uri, serde=_state_serializer())
+
+
+_UNFINISHED_INDEXES = """
+    SELECT format('%I.%I', n.nspname, i.relname) AS name
+    FROM pg_index x
+    JOIN pg_class i ON i.oid = x.indexrelid
+    JOIN pg_class t ON t.oid = x.indrelid
+    JOIN pg_namespace n ON n.oid = i.relnamespace
+    WHERE NOT x.indisvalid
+      AND n.nspname = current_schema()
+      AND t.relname IN ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
+"""
+
+
+async def prepare_checkpointer() -> None:
+    """Create the saved-run tables before the API takes its first request.
+
+    On a new database LangGraph builds its indexes with CREATE INDEX
+    CONCURRENTLY, which waits for every open transaction to end. Left to the
+    first investigation, it waits on requests that hold a transaction and are
+    themselves waiting for the agent: neither ever finishes, and the waiting
+    requests use up the connection pool. At startup nothing is open yet.
+
+    A build that was interrupted leaves an index Postgres will not use and
+    that IF NOT EXISTS then skips, so those are rebuilt here.
+    """
+    if not checkpointer_enabled() or select_backend() != "postgres":
+        return
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    async with AsyncPostgresSaver.from_conn_string(_postgres_uri()) as saver:
+        await saver.setup()
+        rows = await (await saver.conn.execute(_UNFINISHED_INDEXES)).fetchall()
+        for row in rows:
+            logger.warning("Rebuilding unfinished checkpoint index %s", row["name"])
+            await saver.conn.execute(f"REINDEX INDEX {row['name']}")
+    logger.info("Saved-run tables are ready")
+
+
+async def _postgres_saver():
+    # Async graph execution requires the async saver methods (aget/aput/alist).
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    cm = AsyncPostgresSaver.from_conn_string(_postgres_uri(), serde=_state_serializer())
     saver = await cm.__aenter__()  # hold open for the process lifetime
     await saver.setup()
     _OPEN_CHECKPOINTER_CONTEXTS.append(cm)

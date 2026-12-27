@@ -728,6 +728,9 @@ async def _start(cluster_id: uuid.UUID, ask: _Ask) -> str | Message:
                     actor_id="a2a",
                 )
         # No job means this is new, or an earlier attempt could not queue it.
+        # Recording the request committed, which let the lock go: take it again, or
+        # a repeat that arrives now also finds no job and queues a second one.
+        await crud.lock_incident_dedup(db, cluster_id, "a2a-intake")
         queued = await db.execute(
             select(models.Job.id).where(models.Job.incident_id == incident.id).limit(1)
         )

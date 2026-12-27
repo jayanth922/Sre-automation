@@ -3438,3 +3438,19 @@ approval sent by the harness would skip the path the run is meant to prove.
 
 **Consequences.** The race between approvers is left out of a human run; the offline
 tests cover it.
+
+## The saved-run tables are made when the API starts, not by the first incident
+
+- **Decision:** `prepare_checkpointer()` runs LangGraph's table setup during API
+  startup, before requests are served, and rebuilds any index an interrupted
+  setup left unusable. The incident status route also ends its database
+  transaction before it waits for the agent.
+- **Reason:** LangGraph uses `CREATE INDEX CONCURRENTLY`, which waits for every
+  open transaction. On 2026-12-27, on a newly cleared database, the first
+  incident ran that setup while status polls held transactions open and waited
+  for the agent. Neither could finish, the connection pool emptied, and the
+  incident was never investigated.
+- **Consequences:** The API does not start if this setup fails. A process that
+  only reads saved runs still calls `setup()`, which then has nothing to do.
+- **Rejected alternative:** A larger connection pool. It delays the same wait
+  and does not end it.

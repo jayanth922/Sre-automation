@@ -95,6 +95,22 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
   return `${about} is open.`
 }
 
+/** What the summary says where there is no answer: "not yet" while the agent works, "none" once it stopped. */
+export function unanswered(status: Incident["status"]): { cause: string; fix: string; worked: string } {
+  if (status === "investigating") {
+    return {
+      cause: "The agent is still looking for the cause.",
+      fix: "Nothing has been changed so far.",
+      worked: "There is no fix to check yet.",
+    }
+  }
+  return {
+    cause: "The agent has not named a cause.",
+    fix: "No change was made.",
+    worked: "Nothing ran, so there is nothing to check.",
+  }
+}
+
 export type Who = "agent" | "person" | "wait" | "check" | "running"
 
 export interface Span { who: Who; label: string; ms: number }

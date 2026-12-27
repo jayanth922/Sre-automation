@@ -580,6 +580,11 @@ async def startup_event():
 
     logger.info(f"Startup: AGENT_MODE={agent_mode}")
 
+    # Before anything opens a database transaction: see prepare_checkpointer.
+    from .checkpointer import prepare_checkpointer
+
+    await prepare_checkpointer()
+
     # Reclassify cluster connectivity from observed evidence only — never fabricate
     # online heartbeats for every cluster.
     asyncio.create_task(_heartbeat_reconcile_loop())
