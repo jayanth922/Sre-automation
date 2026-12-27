@@ -105,5 +105,5 @@ that run are on branch `state-after-102`, not deployed.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. With approval (protected prompts): the logs specialist reads setting-change
-   lines, the metrics one checks the other services once. Then merge and deploy.
+1. With approval for a paid run: repeat the memory leak with inventory noise, to
+   test the new rules.

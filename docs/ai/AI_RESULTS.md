@@ -33,6 +33,11 @@ Every other gate passed, the traffic check included. Spend: $4.93 of a $7 cap.
   logged the change; two reports cited the wrong section of the right runbook; and a
   page said "no change made" when an incident was closed before its approved fix had
   reported back.
+- After the run, the logs specialist was told to look for logged setting changes over
+  the 30 minutes before the alert, and the metrics specialist to compare the latency of
+  all services once. Sent by hand to the same Loki and Prometheus, those two queries
+  return the missed setting change and the missed slowdown. **No agent has run with
+  them yet.**
 
 ## 2026-12-27: the acceptance run, clicked through a browser
 

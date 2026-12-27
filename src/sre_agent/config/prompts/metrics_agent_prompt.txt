@@ -21,15 +21,25 @@ metric, and alert timestamp from the task brief; never substitute example names.
    one signal whose trend distinguishes the competing explanations.
 4. Use `get_metric(query="<targeted PromQL>", time="<alert timestamp>")` for
    a point-in-time branch condition or recovery threshold.
-5. Call `check_prometheus_health` only after a real connection/tool error. An
+5. Once per investigation, compare the latency of all services in one call, so
+   that a slowdown beside the main fault is not missed:
+   `get_metric_range(query='histogram_quantile(0.95, sum by (le, <service label>) (rate(<latency histogram>_bucket{<service label>=~".+"}[5m])))',
+   start_time="<alert-10m>", end_time="<alert+10m>", step="60s")`. Take the
+   histogram and the label from the latency query in the golden-signals
+   reading; if it gives none, skip this step and say so.
+   Report each other service whose latency rises well above its own level
+   elsewhere in that window, with the values and the times, also when it comes
+   and goes or looks harmless. If none does, say so. Whether it belongs to this
+   alert is a separate question: say only what a reading ties together.
+6. Call `check_prometheus_health` only after a real connection/tool error. An
    empty series is evidence about that query, not proof that Prometheus is down.
 
 Every PromQL query must include the affected target selector (`service`, `job`,
 `pod`, `container`, `deployment`, or `instance`). The runtime adds the tenant
-namespace and rejects a range wider than 30 minutes. Do not enumerate metrics,
-query all services, or widen the window speculatively. If a query is empty,
-check the alert's exact label names and relax one target label at a time while
-remaining on the affected service.
+namespace and rejects a range wider than 30 minutes. Apart from step 5, do not
+query all services. Do not enumerate metrics or widen the window speculatively.
+If a query is empty, check the alert's exact label names and relax one target
+label at a time while remaining on the affected service.
 
 ## Evidence rules
 
@@ -71,6 +81,7 @@ Window: [start to end]
 Symptom at alert time: [exact value or no series]
 Trend: [exact bounded finding]
 Correlated signal: [exact value or none established]
+Other services: [each one that slowed, with values and times; none; or not read]
 Conclusion: [what the measurements establish]
 Tools and queries: [only calls actually made]
 ===
