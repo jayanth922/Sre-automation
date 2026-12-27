@@ -38,6 +38,7 @@ import {
   approvalsWhy,
   hypothesesWhy,
   isMissing,
+  measuredSeverity,
   reportSource,
   timelineReports,
 } from "@/lib/why"
@@ -463,6 +464,7 @@ export default function IncidentConsolePage() {
   const whySource = reportSource(status, statusErr, timelineReports(events))
   const actReport = isMissing(whySource) ? null : whySource.value.report
   const verification = actReport?.verification
+  const measured = measuredSeverity(inc.severity, actReport)
   const pendingGates = gates.filter((g) => g.status === "pending")
 
   // The three answers at the top. Each falls back to why it has none.
@@ -503,6 +505,7 @@ export default function IncidentConsolePage() {
           <>
             <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
             <span className={`sx-badge ${sv.tone === "sel" ? "neutral" : sv.tone}`}>{sv.label}</span>
+            {measured && <span title={`${sv.label} is the label on the alert. ${measured} is what Sentinel worked out from the readings it took.`}>on the alert, {measured} as measured</span>}
             <span title={fmtDateTimeUTC(inc.created_at)}>Opened {timeAgo(inc.created_at)}</span>
             <span>{totalText(inc, now)}</span>
           </>

@@ -25,10 +25,12 @@ import json
 import logging
 import re
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from .prompt_guard import wrap_untrusted
+from .runbook_authority import NON_MUTATING_ACTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -75,15 +77,19 @@ def _as_uuid(value: Any) -> Optional[uuid.UUID]:
 def own_change_from_audit(row: Any) -> Optional[Dict[str, Any]]:
     """One audit row as a change to the cluster, or None if it was not one.
 
-    The trail also holds invitations, settings and dry runs.
+    The trail also holds invitations, settings, dry runs and looks at a
+    deployment that changed nothing.
     """
     details = _json_object(getattr(row, "details", None))
     if str(details.get("mode") or "").lower() != "live":
         return None
+    action = str(getattr(row, "action_type", "") or "").lower()
+    if action in NON_MUTATING_ACTIONS:
+        return None
     execution = _json_object(details.get("execution_detail"))
     return {
         "at": _utc(getattr(row, "timestamp", None)),
-        "action": str(getattr(row, "action_type", "") or "").lower(),
+        "action": action,
         "target": str(getattr(row, "resource_target", "") or ""),
         "command": str(details.get("command") or ""),
         "incident_id": str(details.get("incident_id") or ""),
@@ -98,7 +104,7 @@ async def read_own_changes(incident_id: Any) -> List[Dict[str, Any]]:
     if incident_uuid is None:
         return []
     try:
-        from sqlalchemy import select
+        from sqlalchemy import func, select
 
         from backend import database, models
 
@@ -113,6 +119,7 @@ async def read_own_changes(incident_id: Any) -> List[Dict[str, Any]]:
                         models.AuditEvent.cluster_id == incident.cluster_id,
                         models.AuditEvent.actor_type == "AGENT",
                         models.AuditEvent.outcome == "EXECUTED",
+                        func.lower(models.AuditEvent.action_type).notin_(NON_MUTATING_ACTIONS),
                         models.AuditEvent.timestamp
                         >= datetime.now(timezone.utc) - OWN_CHANGES_WINDOW,
                     )
@@ -143,8 +150,15 @@ async def read_own_changes(incident_id: Any) -> List[Dict[str, Any]]:
 
 
 def describe_own_changes(changes: Sequence[Dict[str, Any]]) -> str:
-    """One plain line per change, or "" when there is none."""
-    lines: List[str] = []
+    """How many of each, then one plain line per change; "" when there is none.
+
+    The count is stated because a model asked to count the lines gets it wrong.
+    """
+    if not changes:
+        return ""
+    counts = Counter((change.get("action"), change.get("target")) for change in changes)
+    totals = ", ".join(f"{action} of {target} {n}" for (action, target), n in counts.items())
+    lines: List[str] = [f"Count of the changes listed here: {totals}."]
     for change in changes:
         line = f"- {_clock(change.get('at'))}: {change.get('action')} of {change.get('target')}"
         if change.get("command"):

@@ -10,9 +10,9 @@ approvals, status and operator-facing claims.
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
 2026-12-23). Generalized, cleared, set up again; Terraform removed (PR #96).
 **Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
-2026-12-27: FAIL, three wrong causes of ten. After PR #102 (live as `ad34bc9`)
-those three ran again: two right, the memory leak still mislabelled. Fixes from
-that run are on branch `state-after-102`, not deployed.
+2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
+three ran again: two right, the memory leak still mislabelled. Fixes from that
+run (PR #103) are live as `5fe2d76`, not proven by a paid run.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,

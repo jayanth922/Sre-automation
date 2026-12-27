@@ -79,7 +79,11 @@ class RunbookIndex:
             qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
 
         try:
-            self.client = QdrantClient(url=qdrant_url, timeout=10)
+            # The server is pinned to the client's version, and the check runs on
+            # a thread that outlives a store that failed to open.
+            self.client = QdrantClient(
+                url=qdrant_url, timeout=10, check_compatibility=False
+            )
             self.client.get_collections()
             logger.info(f"✅ Connected to Qdrant at {qdrant_url}")
 
