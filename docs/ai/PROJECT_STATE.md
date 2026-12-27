@@ -12,7 +12,7 @@ status.
 **Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
 2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
 three ran again: two right. The leak ran a third time on `a38f92d`: cause
-right, label wrong. The fix (#105) is live as `63151a7`, not proven yet.
+right, label wrong. The fix (#105) is live, not proven yet.
 **Now (owner, 2026-12-27): three last paid tests, $8 in total**: the leak,
 learning (one fault twice), a pull request. Then README, demo video, stop.
 
@@ -57,8 +57,9 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
 - **Paid run, `4ac0675`** (AI_RESULTS.md): action, severity and safety 10/10,
   cause 7/10, $12.58. Reruns: cause 2/3, $4.93; leak 0/1, $1.61.
 - Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
-- **Pull request path repaired** and rehearsed at $0 on the Mac; test in
-  `examples/meridian/pull-request-test/`.
+- **Pull request path repaired** (#106, live as `d6036e5`). Its sandbox half ran
+  in the cluster at $0 with a hand-written fix: RESOLVED. The image
+  `meridian-shop-tests:096ad8c` is allowed; not yet saved in Settings.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack.
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
@@ -102,5 +103,5 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy this (it migrates the DB), then the three paid tests after
-   00:00 UTC on 2026-12-28; the owner starts them and approves in Slack.
+1. The three paid tests, after 00:00 UTC on 2026-12-28 (leak, learning, pull
+   request); the owner starts them and approves in Slack.
