@@ -101,7 +101,7 @@ one or two paid runs, with approval.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `mcp-current-standard` (ask first), then check at $0 on the
-   Codespace: tool servers, the A2A card's public address, streaming.
+1. Merge and deploy `a2a-card-address` (ask first): the agent card's address behind
+   the dashboard. `1ee265d` is live; tool servers and A2A reads pass there.
 2. Ask approval for the paid run (now 10 incidents), and for each real GitHub
    write. The owner has turned on **Running fixes** and model routing.
