@@ -158,14 +158,14 @@ def _narrate(reflector_analysis):
 def test_the_narrator_receives_the_conclusion_shipping_beside_it():
     out, captured = _narrate(SETTLED)
     assert out == "## TL;DR\nwritten"
-    assert "REFLECTOR CONCLUSION" in captured["user"]
+    assert "SETTLED DIAGNOSIS" in captured["user"]
     assert "slow_query" in captured["user"]
     assert "DO NOT WRITE 'UNKNOWN'" in captured["system"]
 
 
 def test_an_unsupported_hypothesis_is_not_smuggled_into_the_prompt():
     _out, captured = _narrate(UNSUPPORTED)
-    assert "REFLECTOR CONCLUSION" not in captured["user"]
+    assert "SETTLED DIAGNOSIS" not in captured["user"]
     assert "possibly a downstream dependency" not in captured["user"]
     assert "correct and required answer" in captured["system"]
 
@@ -173,7 +173,7 @@ def test_an_unsupported_hypothesis_is_not_smuggled_into_the_prompt():
 def test_the_plain_aggregation_path_still_works_without_a_reflector():
     """supervisor.py's second call site has no reflector in scope."""
     _out, captured = _narrate(None)
-    assert "REFLECTOR CONCLUSION" not in captured["user"]
+    assert "SETTLED DIAGNOSIS" not in captured["user"]
     assert "correct and required answer" in captured["system"]
 
 
@@ -181,7 +181,7 @@ def test_the_conclusion_is_wrapped_as_untrusted_content():
     """It is model output derived from tool results, injection and all. The
     narrator must report it without obeying anything written inside it."""
     _out, captured = _narrate(SETTLED)
-    assert "reflector_conclusion" in captured["user"]
+    assert "settled_diagnosis" in captured["user"]
 
 
 @pytest.mark.parametrize("analysis", [SETTLED, UNSUPPORTED, None])

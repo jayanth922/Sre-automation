@@ -704,6 +704,30 @@ async def test_a_resolved_incident_is_never_dragged_back_to_investigating(
 
 
 @pytest.mark.asyncio
+async def test_a_run_that_ends_is_not_left_reading_running(monkeypatch):
+    """2026-12-27: chat said finished incidents were still being worked on,
+    because the state written at the start outlived the run by an hour."""
+    from sre_agent import agent_runtime
+
+    incident = _Incident(models.IncidentStatus.OPEN)
+    _install_guard_session(monkeypatch, _GuardSession(incident), [])
+    live = {}
+    monkeypatch.setattr(
+        agent_runtime.state_store, "set", lambda key, value, ttl=None: live.update({key: value})
+    )
+
+    async def cannot_start(_cluster_id):
+        raise RuntimeError("no agent today")
+
+    monkeypatch.setattr(agent_runtime, "initialize_agent", cannot_start)
+    with pytest.raises(Exception):
+        await agent_runtime._run_graph_impl(
+            incident.id, uuid.uuid4(), "CartSlow", job_id=uuid.uuid4()
+        )
+    assert [state["status"] for state in live.values()] == ["COMPLETED"]
+
+
+@pytest.mark.asyncio
 async def test_guard_without_a_job_returns_quietly(monkeypatch):
     """The API and mission-control call the runner with no durable job.
 

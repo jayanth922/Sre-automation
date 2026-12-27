@@ -13,6 +13,7 @@ from backend import crud, database, models
 # Safe at module scope: narrative imports nothing that leads back here.
 from .narrative import _echoed_alert_claims, join_names
 from .narration_grounding import grounding_footnote
+from .recent_changes import incident_history_block
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +214,16 @@ _THRESHOLD_CONTEXT_RE = re.compile(
 )
 
 
+# The words right in front of a bound: "above 1s", "crossed 1.0s", "> 1".
+# Only directly in front, so "2.3s, well above 1s" still reads 2.3s.
+_COMPARED_TO_RE = re.compile(
+    r"(?:\b(?:above|over|past|beyond|below|under|exceed(?:s|ed|ing)?|"
+    r"cross(?:es|ed|ing)?)|[<>≥≤]=?)\s*(?:the\s+|its\s+|a\s+)?[~≈`*]*$",
+    re.IGNORECASE,
+)
+_COMPARED_TO_LOOKBEHIND = 24
+
+
 # A service or job name next to a figure says what the figure is about.
 # On 2026-09-22 the Prometheus lane reported "<other service> p95 flat at
 # 0.0095s" as a deliberate control -- it checked a second service to rule out
@@ -243,13 +254,24 @@ def _mention_entity(text: str, start: int) -> str:
     return (last.group(1) or last.group(2) or "").lower()
 
 
-def _mention_kind(text: str, start: int, end: int) -> str:
+def _mention_kind(
+    text: str, start: int, end: int, value_start: Optional[int] = None
+) -> str:
     """Classify a numeric mention as a configured 'threshold' or an
     'observed' measurement, based on nearby context words, so a runbook's
     documented threshold isn't treated as conflicting with an actually
-    observed value for the same metric."""
+    observed value for the same metric.
+
+    A figure something is compared to ("climbed above 1s") is 'compared': it
+    marks a line, and it also says where the readings were."""
     window = text[max(0, start - 40): end + 10]
-    return "threshold" if _THRESHOLD_CONTEXT_RE.search(window) else "observed"
+    if _THRESHOLD_CONTEXT_RE.search(window):
+        return "threshold"
+    if value_start is not None and _COMPARED_TO_RE.search(
+        text[max(0, value_start - _COMPARED_TO_LOOKBEHIND): value_start]
+    ):
+        return "compared"
+    return "observed"
 
 
 def _extract_numeric_fact_mentions(
@@ -286,7 +308,9 @@ def _extract_numeric_fact_mentions(
         for pattern in label_patterns:
             for match in re.finditer(pattern, text or "", flags=re.IGNORECASE):
                 value = re.sub(r"\s+", " ", match.group(1).strip().lower())
-                kind = _mention_kind(text or "", match.start(), match.end())
+                kind = _mention_kind(
+                    text or "", match.start(), match.end(), match.start(1)
+                )
                 entity = _mention_entity(text or "", match.start())
                 if (value, kind, entity) not in seen:
                     seen.add((value, kind, entity))
@@ -349,12 +373,31 @@ def _observed_values(
     """One source's observed readings for one label, per entity measured."""
     observed: Dict[str, Dict[str, str]] = {}
     for value, kind, entity in mentions:
-        if kind != "observed":
+        if kind == "threshold":
             continue
         observed.setdefault(entity, {}).setdefault(
             _canonical_fact_value(label, value), value
         )
     return observed
+
+
+def _known_bounds(texts: Sequence[str]) -> Dict[str, set]:
+    """Every figure some text calls a threshold, per label, canonical form.
+
+    A lane quotes the alert's own line in passing ("p90 sat at 1.0s and up")
+    without a word that marks it as a line. On 2026-12-27 that 1.0s was pooled
+    with the 2.3s two lanes had measured, and a correct report was published
+    with "unreconciled figures" under it, twice.
+    """
+    bounds: Dict[str, set] = {}
+    for text in texts:
+        for label, mentions in _extract_numeric_fact_mentions(text).items():
+            for value, kind, _entity in mentions:
+                if kind != "observed":
+                    bounds.setdefault(label, set()).add(
+                        _canonical_fact_value(label, value)
+                    )
+    return bounds
 
 
 def _reading_span(observed: Dict[str, str]) -> Optional[Tuple[float, float]]:
@@ -397,10 +440,11 @@ def _detect_conflicting_numeric_facts(
 
     A conflict requires two sources that measured the same label on the
     same service and whose readings cannot be reconciled as one moving
-    fact. Four things are deliberately not conflicts:
+    fact. Five things are deliberately not conflicts:
 
     * A runbook-quoted threshold or configured limit. It describes a bound,
-      not a reading (see ``_mention_kind``).
+      not a reading (see ``_mention_kind``), and stays one where another
+      source repeats the figure without saying so (see ``_known_bounds``).
 
     * Two figures measured on different services. A lane that checks a
       second service to rule out a shared dependency is doing its job, not
@@ -425,6 +469,7 @@ def _detect_conflicting_numeric_facts(
       when a conflict exists, so the operator sees the trigger value; they
       just cannot create one on their own.
     """
+    bounds = _known_bounds([*texts, alert_text])
     per_bucket: Dict[Tuple[str, str], List[Dict[str, str]]] = {}
     for text in texts:
         for label, mentions in _extract_numeric_fact_mentions(text).items():
@@ -439,16 +484,28 @@ def _detect_conflicting_numeric_facts(
 
     disputed: Dict[str, Dict[str, str]] = {}
     for (label, _entity), sources in per_bucket.items():
-        spans = [_reading_span(observed) for observed in sources]
+        readings = [
+            {
+                canonical: value
+                for canonical, value in observed.items()
+                if canonical not in bounds.get(label, ())
+            }
+            for observed in sources
+        ]
+        # Both ways, because a figure may be a bound and a reading at once:
+        # taking it out must settle a disagreement, never start one.
+        as_written = [_reading_span(observed) for observed in sources]
+        without_bounds = [_reading_span(observed) for observed in readings]
         disagree = any(
-            not _spans_agree(earlier, later)
-            for index, earlier in enumerate(spans)
-            for later in spans[index + 1 :]
+            not _spans_agree(as_written[i], as_written[j])
+            and not _spans_agree(without_bounds[i], without_bounds[j])
+            for i in range(len(sources))
+            for j in range(i + 1, len(sources))
         )
         if not disagree:
             continue
         reported = disputed.setdefault(label, {})
-        for observed in sources:
+        for observed in readings:
             for canonical, value in observed.items():
                 reported.setdefault(canonical, value)
 
@@ -554,6 +611,56 @@ def build_supervisor_decision_content(
     return content, payload
 
 
+# A report shown without a narrator is shown as it was written, up to here.
+READABLE_REPORT_MAX_CHARS = 2400
+_HEADING_RE = re.compile(r"^#{1,6}\s+")
+# What a specialist could not do is not what it found. Reports open with it
+# because the runbook's steps start in another specialist's tools.
+_CAPABILITY_GAP_RE = re.compile(
+    r"^[\s#>*_`-]*(?:capability gaps?\b|"
+    r"(?:runbook )?steps? i (?:cannot|can't|could not) (?:execute|run)\b|"
+    r"i (?:do not|don't) have (?:the capability|a metrics|metrics|a prometheus)\b)",
+    re.IGNORECASE,
+)
+
+
+def _readable_report(raw: str, limit: int = READABLE_REPORT_MAX_CHARS) -> str:
+    """The findings of a report, in its own words and with its line breaks.
+
+    The report used to be flattened to one line and cut at 600 characters,
+    which for the cluster read was its title, a paragraph on the tools it
+    lacks, and half a sentence of the first finding.
+    """
+    blocks = [block.strip() for block in re.split(r"\n\s*\n", raw) if block.strip()]
+    kept: List[str] = []
+    skipping_section = False
+    for index, block in enumerate(blocks):
+        first_line = block.splitlines()[0]
+        is_heading = bool(_HEADING_RE.match(first_line))
+        if _CAPABILITY_GAP_RE.match(first_line):
+            # A headed gap runs to the next heading; an unheaded one is itself.
+            skipping_section = is_heading
+            continue
+        if is_heading:
+            skipping_section = False
+            if index == 0:
+                # The report's own title repeats the alert and the namespace.
+                block = "\n".join(block.splitlines()[1:]).strip()
+                if not block:
+                    continue
+        if skipping_section:
+            continue
+        kept.append(_HEADING_RE.sub("### ", block))
+    text = "\n\n".join(kept).strip() or raw.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind("\n\n"), cut.rfind(". ") + 1, cut.rfind(".\n") + 1)
+    if end < limit // 2:
+        end = cut.rfind(" ")
+    return cut[:end].rstrip() + "\n\n(The full report is kept with this finding.)"
+
+
 def build_specialist_finding_content(
     agent_name: str,
     current_query: str,
@@ -592,10 +699,7 @@ def build_specialist_finding_content(
             ]
         )
     elif raw_response:
-        snippet = re.sub(r"\s+", " ", raw_response)[:600].rstrip()
-        if len(raw_response) > 600:
-            snippet += "..."
-        content = f"{visible_label} here — {snippet}"
+        content = _readable_report(raw_response)
     else:
         content = f"{visible_label} here — I didn't get any usable output from my tools on that one."
 
@@ -908,6 +1012,83 @@ async def mark_human_event_handled(incident_id: Optional[str], event_id: Optiona
 # ---------------------------------------------------------------------------
 
 
+# What moved an incident, as opposed to what was found or said about it.
+_PROGRESS_EVENT_TYPES = frozenset(
+    {
+        "act",
+        "alert_refired",
+        "alert_resolved",
+        "approval",
+        "approval_declined",
+        "approval_expired",
+        "approval_granted",
+        "correlated_alert_folded",
+        "incident_resolved",
+        "investigation_cancelled",
+        "remediation_interrupted",
+        "system_event",
+    }
+)
+_PROGRESS_LINE_MAX_CHARS = 900
+# The closing report names every command that ran and what is left to do.
+_PROGRESS_REPORT_MAX_CHARS = 2500
+_MAX_PROGRESS_LINES = 30
+
+
+def _event_clock(event: Any) -> str:
+    created_at = getattr(event, "created_at", None)
+    return created_at.strftime("%Y-%m-%d %H:%M:%S UTC") if created_at else ""
+
+
+def _progress_line(event: Any) -> Optional[str]:
+    """One dated line for an event that moved the incident, else None."""
+    is_report = (
+        event.event_type == "assistant_message"
+        and (getattr(event, "title", "") or "") == "Resolution"
+    )
+    if not is_report and event.event_type not in _PROGRESS_EVENT_TYPES:
+        return None
+    limit = _PROGRESS_REPORT_MAX_CHARS if is_report else _PROGRESS_LINE_MAX_CHARS
+    text = _truncate(re.sub(r"\s+", " ", event.content or "").strip(), limit)
+    title = (getattr(event, "title", "") or event.event_type).strip()
+    return f"- {_event_clock(event) or 'time not recorded'}: {title}. {text}".rstrip()
+
+
+def _join_reports(reports: Sequence[Tuple[str, str]]) -> str:
+    """Every report one specialist filed, oldest first.
+
+    A second round is asked not to repeat the first, so its report alone reads
+    as if the first had never measured anything.
+    """
+    if len(reports) == 1:
+        return reports[0][1]
+    return "\n\n".join(
+        f"[Report {number} of {len(reports)}"
+        + (f", {clock}" if clock else "")
+        + f"]\n{text}"
+        for number, (clock, text) in enumerate(reports, 1)
+    )
+
+
+def merge_follow_up_findings(
+    recorded: Dict[str, str], fresh: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The incident's findings plus this turn's, without losing either.
+
+    A follow-up's specialist run used to replace what the same specialist had
+    reported during the investigation.
+    """
+    merged: Dict[str, Any] = dict(recorded or {})
+    for agent_name, report in (fresh or {}).items():
+        earlier = merged.get(agent_name)
+        text = report if isinstance(report, str) else str(report or "")
+        if not earlier:
+            merged[agent_name] = report
+        elif text.strip() and text.strip() not in earlier:
+            merged[agent_name] = f"{earlier}\n\n[Newest report, from this question]\n{text}"
+    return merged
+
+
 async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, Any]:
     """Reload the conversational context for an incident from the database.
 
@@ -919,7 +1100,9 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
         agent_results:   {agent_name: raw_response} reconstructed from prior
                          "finding" timeline events. Uses the structured
                          payload's `raw_response` when available, falling back
-                         to the visible content otherwise.
+                         to the visible content otherwise. A specialist that
+                         reported more than once has every report here, each
+                         headed with its time.
         tool_failures:   {agent_name: [{"tool", "error"}, ...]} reconstructed
                          from the same "finding" events' `tool_failures`
                          payload — real ToolMessage.status=="error" failures,
@@ -927,6 +1110,12 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
                          genuine tooling bugs apart from the investigated
                          service's own errors after the live graph state is gone.
         prior_summary:   The most recent supervisor "summary" event content.
+        progress:        One dated line for each thing that moved the
+                         incident: the approval, what ran, the recovery. Oldest
+                         first. The findings never mention any of these.
+        recent_changes:  What Sentinel changed on this cluster lately and the
+                         earlier incidents of this alert, ready for a prompt.
+                         "" when there is neither.
         recent_turns:    The last N {"role": "user"|"assistant", "content"}
                          chat turns, oldest first, so the narrator can resolve
                          follow-up references ("it", "that") across the
@@ -942,6 +1131,8 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
         "agent_results": {},
         "tool_failures": {},
         "prior_summary": "",
+        "progress": [],
+        "recent_changes": "",
         "recent_turns": [],
     }
     if not incident_id:
@@ -971,8 +1162,9 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
             incident.status.value if hasattr(incident.status, "value") else str(incident.status)
         )
 
-    agent_results: Dict[str, str] = {}
+    reports: Dict[str, List[Tuple[str, str]]] = {}
     tool_failures: Dict[str, List[Dict[str, str]]] = {}
+    progress: List[str] = []
     prior_summary: str = incident.summary or ""
     alert_context: Dict[str, Any] = {
         "alert_name": incident.title,
@@ -999,10 +1191,12 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
             agent_name = payload.get("agent_name")
             raw_response = payload.get("raw_response") or event.content or ""
             if agent_name:
-                agent_results[agent_name] = raw_response
+                filed = reports.setdefault(agent_name, [])
+                if raw_response not in [text for _clock, text in filed]:
+                    filed.append((_event_clock(event), raw_response))
                 event_failures = payload.get("tool_failures")
-                if isinstance(event_failures, list):
-                    tool_failures[agent_name] = event_failures
+                if isinstance(event_failures, list) and event_failures:
+                    tool_failures.setdefault(agent_name, []).extend(event_failures)
         elif event.event_type == "summary":
             prior_summary = event.content or prior_summary
             payload_alert = payload.get("alert_context")
@@ -1014,12 +1208,20 @@ async def load_incident_chat_context(incident_id: Optional[str]) -> Dict[str, An
             if isinstance(plan_payload, dict):
                 alert_context.setdefault("plan_reasoning", plan_payload.get("reasoning", ""))
 
+        line = _progress_line(event)
+        if line:
+            progress.append(line)
+
     return {
         "objective": objective,
         "incident_status": incident_status,
         "alert_context": alert_context,
-        "agent_results": agent_results,
+        "agent_results": {
+            agent_name: _join_reports(filed) for agent_name, filed in reports.items()
+        },
         "tool_failures": tool_failures,
         "prior_summary": prior_summary,
+        "progress": progress[-_MAX_PROGRESS_LINES:],
+        "recent_changes": await incident_history_block(incident_uuid),
         "recent_turns": recent_turns,
     }

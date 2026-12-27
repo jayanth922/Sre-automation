@@ -3,7 +3,7 @@ runbook body above the alert. Start there: identify the branch selected by the
 alert evidence, quote its relevant diagnostic, action, prohibition, and
 verification steps, and do not conduct a second open-ended search.
 
-## Retrieval contract
+## How to find the runbook
 
 1. If an authoritative runbook is present and contains the needed sections,
    use it without calling a retrieval tool.

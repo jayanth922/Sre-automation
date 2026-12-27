@@ -23,10 +23,9 @@ import {
   incidentService,
   sourceTag,
   sev,
-  statusBadge,
   timeAgo,
 } from "@/lib/console"
-import { accountSentence, accountSpans, actionText, executedActions, totalText, unanswered } from "@/lib/account"
+import { accountSentence, accountSpans, actionText, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
 import { reportParts, sentences, symptom } from "@/lib/plain"
 import {
@@ -374,17 +373,20 @@ export default function IncidentConsolePage() {
   useEffect(() => { loadLangfuse() }, [loadLangfuse, resolved])
 
   // Graph state and gates can change without a stream frame (an interrupt
-  // waiting on a person), so they are polled while the incident is live. A
-  // resolved incident has nothing left to wait on; a reopen arrives as a frame.
+  // waiting on a person), so they are polled while the incident is live. The
+  // timeline is polled with them: read alone, a new approval would sit beside
+  // an old timeline and half the page would still ask for it. A resolved
+  // incident has nothing left to wait on; a reopen arrives as a frame.
   useEffect(() => {
     if (resolved) return
     const t = setInterval(() => {
+      loadTranscript()
       loadStatus()
       loadGates()
       loadApprovals()
     }, 8000)
     return () => clearInterval(t)
-  }, [resolved, loadStatus, loadGates, loadApprovals])
+  }, [resolved, loadTranscript, loadStatus, loadGates, loadApprovals])
 
   // A new WebSocket frame for this incident → refetch canonical transcript.
   useEffect(() => {
@@ -442,7 +444,6 @@ export default function IncidentConsolePage() {
 
   const inc = tx.incident
   const sv = sev(inc.severity)
-  const sb = statusBadge(inc.status, inc.summary)
   // human_message/assistant_message are chat turns — communication now
   // happens in the incident's Slack thread, so the investigation timeline
   // shows only the agent's actual OODA-loop artifacts (findings, decisions,
@@ -452,7 +453,8 @@ export default function IncidentConsolePage() {
   // The durable incident row remains authoritative when the graph or
   // checkpointer is temporarily unavailable, so the approval cue must not
   // disappear merely because `/status` cannot inspect the interrupt.
-  const awaitingApproval = status?.status === "WAITING_APPROVAL" || inc.status === "awaiting_approval"
+  const phase = fixPhase(inc.status, status?.status, events, approvals)
+  const sb = phaseBadge(inc, phase)
 
   // One act report for the whole page, chosen and labelled by reportSource:
   // the act step's timeline record, else graph state's copy (kept under
@@ -496,7 +498,7 @@ export default function IncidentConsolePage() {
       updated={freshness}
     >
       <Account
-        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, awaitingApproval)].filter(Boolean).join(" ")}
+        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, phase)].filter(Boolean).join(" ")}
         context={
           <>
             <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>
@@ -509,16 +511,16 @@ export default function IncidentConsolePage() {
         answers={[
           {
             q: "Cause",
-            a: cause ? <Points points={sentences(cause)} /> : unanswered(inc.status).cause,
+            a: cause ? <Points points={sentences(cause)} /> : unanswered(inc.status, phase).cause,
             note: short || topCause ? "This is the agent’s diagnosis, not a confirmed fact." : undefined,
           },
           {
-            q: executed.length > 0 ? "Fix" : planned.length > 0 ? "Proposed fix" : "Fix",
+            q: executed.length > 0 ? "Fix" : planned.length > 0 ? (phase === "running" ? "Fix, running now" : "Proposed fix") : "Fix",
             a: executed.length > 0
               ? executed.map((x) => upper(actionText(x, "done"))).join(". ")
               : planned.length > 0
                 ? planned.map((x) => upper(actionText(x, "todo"))).join(". ")
-                : unanswered(inc.status).fix,
+                : unanswered(inc.status, phase).fix,
             note: closedBy
               ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}`
               : undefined,
@@ -527,7 +529,7 @@ export default function IncidentConsolePage() {
             q: "Did it work?",
             a: verification
               ? <><span className={`sx-badge ${liveStatusTone(verification.status === "RESOLVED" ? "OK" : verification.status)}`}>{verification.status === "RESOLVED" ? "Recovered" : upper((verification.status || "unknown").toLowerCase())}</span></>
-              : executed.length > 0 ? "No recovery check was recorded." : unanswered(inc.status).worked,
+              : executed.length > 0 ? "No recovery check was recorded." : unanswered(inc.status, phase).worked,
             note: verification?.detail ? upper(verification.detail) : undefined,
           },
         ]}
@@ -746,7 +748,7 @@ export default function IncidentConsolePage() {
           <Ran
             report={actReport}
             approved={closedBy ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}.` : undefined}
-            awaiting={awaitingApproval}
+            phase={phase}
           />
 
           {agent && agent.total_runs > 0 && (

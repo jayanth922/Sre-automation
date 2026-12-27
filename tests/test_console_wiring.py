@@ -236,11 +236,12 @@ def test_console_incident_status_vocabulary_matches_the_backend():
 
 
 def test_incident_approval_cue_survives_graph_status_outage():
-    page = _INCIDENT_PAGE.read_text()
+    """Either source alone is enough to say a fix is waiting for an answer."""
+    account = (_DASH / "lib" / "account.ts").read_text()
     assert (
-        'status?.status === "WAITING_APPROVAL" || '
-        'inc.status === "awaiting_approval"'
-    ) in page
+        'graphStatus === "WAITING_APPROVAL" || status === "awaiting_approval"'
+    ) in account
+    assert "fixPhase(inc.status, status?.status" in _INCIDENT_PAGE.read_text()
 
 
 def test_remediation_gate_status_vocabulary_matches_the_backend():

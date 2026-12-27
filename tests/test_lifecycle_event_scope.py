@@ -82,7 +82,7 @@ def test_the_rest_of_the_payload_is_unchanged():
 def test_every_live_call_site_passes_a_cluster():
     """A producer that supports the field but is never given it fixes nothing.
 
-    All three call sites take `cluster_id` as a required parameter, so this
+    All four call sites take `cluster_id` as a required parameter, so this
     reads the source rather than the signature: the point is that the argument
     is actually threaded through, not merely available.
     """
@@ -102,4 +102,4 @@ def test_every_live_call_site_passes_a_cluster():
                 assert any(
                     k.arg == "cluster_id" for k in node.keywords
                 ), f"{rel}:{node.lineno} publishes a lifecycle event with no cluster"
-    assert sites == 3, f"expected 3 live call sites, found {sites}"
+    assert sites == 4, f"expected 4 live call sites, found {sites}"

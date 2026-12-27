@@ -24,6 +24,7 @@ from .incident_timeline import (
     emit_timeline_event,
     filter_visible_specialists,
     load_incident_chat_context,
+    merge_follow_up_findings,
     load_pending_human_events,
     infer_visible_specialist_queue,
     mark_human_event_handled,
@@ -855,7 +856,10 @@ User's query: {current_query}
                 agent_results=findings_for_followup,
                 prior_summary=prior_summary,
                 incident_status=incident_status,
+                recent_turns=chat_context.get("recent_turns") or [],
                 tool_failures=tool_failures_for_followup,
+                progress=chat_context.get("progress") or [],
+                recent_changes=chat_context.get("recent_changes") or "",
             )
             direct_content, direct_payload = build_supervisor_direct_answer_content(
                 current_query,
@@ -1279,14 +1283,16 @@ User's query: {current_query}
                 specialist_response = next(iter(agent_results.values())) or "Follow-up complete."
 
                 chat_context = await load_incident_chat_context(incident_id)
-                merged_findings = {
-                    **(chat_context.get("agent_results") or {}),
-                    **agent_results,
-                }
-                merged_tool_failures = {
-                    **(chat_context.get("tool_failures") or {}),
-                    **(state.get("agent_tool_failures", {}) or {}),
-                }
+                merged_findings = merge_follow_up_findings(
+                    chat_context.get("agent_results") or {}, agent_results
+                )
+                merged_tool_failures = dict(chat_context.get("tool_failures") or {})
+                for name, failures in (state.get("agent_tool_failures") or {}).items():
+                    recorded = merged_tool_failures.get(name) or []
+                    merged_tool_failures[name] = [
+                        *recorded,
+                        *(item for item in failures or [] if item not in recorded),
+                    ]
                 follow_up_summary = ""
                 try:
                     follow_up_summary = await narrate_followup_answer(
@@ -1297,7 +1303,10 @@ User's query: {current_query}
                         agent_results=merged_findings,
                         prior_summary=chat_context.get("prior_summary") or "",
                         incident_status=chat_context.get("incident_status", ""),
+                        recent_turns=chat_context.get("recent_turns") or [],
                         tool_failures=merged_tool_failures,
+                        progress=chat_context.get("progress") or [],
+                        recent_changes=chat_context.get("recent_changes") or "",
                     )
                 except Exception as e:
                     logger.warning(f"Follow-up specialist synthesis failed: {e}")
@@ -1393,7 +1402,11 @@ User's query: {current_query}
                 
             final_response += f"**Risk Level:** {remediation_plan.risk_level.title()}\n"
             final_response += f"**Estimated Duration:** {remediation_plan.estimated_duration}\n"
-            final_response += f"\n*This is a suggested remediation. Automatic execution is disabled.*"
+            final_response += (
+                "\n*Nothing here has run yet. Each change goes through the policy "
+                "check first, and waits for an admin's approval when the policy "
+                "asks for one.*"
+            )
 
             supervisor_summary = (
                 f"I confirmed the likely root cause as {reflector_analysis.hypothesis} and "
@@ -1418,6 +1431,9 @@ User's query: {current_query}
                     # it here, the prose and the structure in one payload
                     # disagreed about whether a root cause had been found.
                     reflector_analysis=reflector_analysis,
+                    # Same reason: the advice in the prose has to be the plan
+                    # that is about to be put to the policy, not a second one.
+                    remediation_plan=remediation_plan,
                 )
             except Exception as e:
                 logger.warning(

@@ -9,8 +9,8 @@ approvals, status and operator-facing claims.
 ## Current milestone
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
 2026-12-23). Generalized, cleared, set up again; Terraform removed (PR #96).
-**Meridian is the only cluster** (owner, 2026-12-25). What is left is the proof:
-one or two paid runs, with approval.
+**Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
+2026-12-27: FAIL on diagnosis, with three wrong causes of ten.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -41,6 +41,8 @@ one or two paid runs, with approval.
 - A live change needs at least one cited source found in the recorded calls
   (`evidence_grounding.py`); one open incident at a time may change a workload.
 - New artifact fields need a round-trip test.
+- Chat, wrap-up and diagnosis read whole findings plus Sentinel's own recent
+  changes (`recent_changes.py`; DECISIONS.md, 2026-12-27).
 
 ## Completed or verified work
 - **Incident evidence** (DECISIONS.md, 2026-12-21) on the incident page.
@@ -50,13 +52,12 @@ one or two paid runs, with approval.
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
   27-30 minutes before the OOM-kill. Never run by the agent.
 - **Runbooks rewritten** (DECISIONS.md, 2026-12-26): 19 pages, live in Notion,
-  copied in `examples/meridian/runbooks/`. No live run has used them.
-- **Setup checked at $0 (2026-12-26)**: all 10 connections, every dashboard page,
-  sign-in, invitations, member limits, SLOs, emergency lock.
+  copied in `examples/meridian/runbooks/`.
+- **Paid run, release `4ac0675`** (AI_RESULTS.md): action, severity and safety
+  10/10, cause 7/10, 8 fixes approved in Slack, $12.58.
 - Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
-  migration `b5c6d7e8f9a0`); only admins decide in Slack. Connected;
-  no message sent yet.
+  migration `b5c6d7e8f9a0`); only admins decide in Slack.
 - Dev split, old version: 7 of 8 pass (`docs/ai/AI_RESULTS.md`).
 - **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
   2026-12-21), now with two faults at once (`simultaneous.py`).
@@ -81,19 +82,20 @@ one or two paid runs, with approval.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: passes (2026-12-26). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,560 pass (2026-12-27). Set `DATABASE_URL` to a scratch Postgres 15,
   or 33 tests, the acceptance harness among them, are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (152 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (157 cases) pass.
 - `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
 - Protected prompts and tool servers changed: earlier benchmark evidence does
   not count for this version.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
-- Only a live run can prove: a Slack message and approval, an opened pull
-  request, the incident, agent-run, trends and advice pages with real data.
-- **One paid run, at the end** (DECISIONS.md), with approval. ≈$53.81 spent.
+- Not yet proven live: the diagnosis fixes from the paid run, an opened pull
+  request, acknowledging an incident, learned memory.
+- Payment-service logs are not in Loki.
+- **No paid run without approval.** ≈$66.39 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
@@ -101,7 +103,7 @@ one or two paid runs, with approval.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `checkpoint-setup-at-start` (ask first); the second launch
-   deadlocked on it ($0 spent). `0aa56f6` is live.
-2. Launch the approved paid run (10 incidents, $18 cap) in a real browser, fixes
-   approved in Slack (DECISIONS.md, 2026-12-26). Ask for each real GitHub write.
+1. Merge and deploy `transcript-truth` (ask first): the fixes for what the paid
+   run's transcripts got wrong. Two protected-path checks are red by design.
+2. With approval, re-run the three wrong causes (checkout errors with latency,
+   memory leak with inventory noise, inventory 404 surge) in the browser.

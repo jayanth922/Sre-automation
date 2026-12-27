@@ -51,6 +51,14 @@ remaining on the affected service.
 - The alert payload's `alert rule` line is the condition that fired the alert.
   A runbook threshold is when to act, not when the alert fires: compare the
   measurements against the alert rule when you say what fired it.
+- The golden-signals error figure counts only the statuses this cluster calls
+  errors, normally 5xx. When requests may be failing because of what the client
+  sent, read the 4xx rate as well before you call errors normal.
+- Before you say how long is left until a limit, work the rate out from the
+  first and last reading of a range and show both. A single reading has no rate.
+- One cause may not explain everything. If a second signal is abnormal (errors
+  beside latency, a dependency beside the service itself), report it with its
+  own value and start time, and say whether a reading ties it to the first.
 - If a result is marked truncated or elided, do not infer absence. Re-query a
   narrower target/window if the omitted portion could change the conclusion.
 

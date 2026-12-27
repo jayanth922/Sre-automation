@@ -226,6 +226,15 @@ async def _traced_chat_reply(
     return assistant_reply
 
 
+# The statuses under which a run may be working on the incident right now.
+_WORKING_STATUSES = frozenset(
+    {
+        models.IncidentStatus.INVESTIGATING.value,
+        models.IncidentStatus.REMEDIATION_IN_PROGRESS.value,
+    }
+)
+
+
 async def _build_chat_reply(
     message: str,
     incident: models.Incident,
@@ -286,13 +295,16 @@ async def _build_chat_reply(
                 recent_turns=recent_turns,
             )
 
-        # incident.status/timeline events only move at checkpoint boundaries
-        # (a new summary, a status transition), so a "what's happening right
-        # now" question mid-step needs the redis-backed live execution state
-        # (current_node/status, written per-node by _run_graph_impl) rather
-        # than just the last persisted snapshot.
-        from sre_agent.redis_state_store import get_state_store
-        live_execution = get_state_store().get(str(incident.id))
+        # The timeline only moves at checkpoints, so "what's happening right
+        # now" also needs the live state in redis. That entry outlives the run
+        # that wrote it: on 2026-12-27 chat told people their finished
+        # incidents were still running. It counts only while the incident's
+        # own status says something is working on it.
+        live_execution = None
+        if incident_status in _WORKING_STATUSES:
+            from sre_agent.redis_state_store import get_state_store
+
+            live_execution = get_state_store().get(str(incident.id))
 
         return await narrate_followup_answer(
             llm,
@@ -303,7 +315,10 @@ async def _build_chat_reply(
             prior_summary=prior_summary,
             incident_status=incident_status,
             recent_turns=recent_turns,
+            tool_failures=chat_context.get("tool_failures") or {},
             live_execution=live_execution,
+            progress=chat_context.get("progress") or [],
+            recent_changes=chat_context.get("recent_changes") or "",
         )
     except Exception as exc:
         # Never let a chat reply hard-fail; produce a deterministic fallback.
@@ -853,8 +868,16 @@ async def get_incident_status(
         interrupt_payload = current_approval_interrupt(current_state)
         is_paused = interrupt_payload is not None
 
+        if is_paused:
+            run_status = "WAITING_APPROVAL"
+        elif next_ops:
+            run_status = "RUNNING"
+        else:
+            # No step left to take. This used to read "RUNNING" for good.
+            run_status = "FINISHED"
+
         return {
-            "status": "WAITING_APPROVAL" if is_paused else "RUNNING",
+            "status": run_status,
             "next": next_ops,
             "values": current_state.values,
             "approval": interrupt_payload,
@@ -1386,6 +1409,14 @@ async def approve_incident_action(
         await db.rollback()
         raise HTTPException(status_code=409, detail="Approval was already decided")
     await db.commit()
+    from sre_agent.approval_flow import announce_approval_decided
+
+    await announce_approval_decided(
+        incident_id=owned_incident.id,
+        approval_request_id=pending.id,
+        approver_user_id=user.id,
+        decided_by=approval.approved_by,
+    )
 
     try:
         async with tracing.trace_run(

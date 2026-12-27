@@ -404,6 +404,12 @@ async def _mark_remediation_in_progress(db: Any, incident: Any) -> None:
             .values(status=models.IncidentStatus.REMEDIATION_IN_PROGRESS)
         )
         await db.commit()
+        from .live_events import publish_incident_event
+
+        # An open incident page shows the status from its last read.
+        await publish_incident_event(
+            str(incident.id), "status", {"status": "remediation_in_progress"}
+        )
     except Exception:
         logger.exception(
             "incident %s: a write was applied but its status could not be "

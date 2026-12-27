@@ -137,13 +137,17 @@ function permission(plan: ActionReport | undefined, type: string, approved: stri
   return plan?.decision === "requires_approval" ? approved : undefined
 }
 
+/** An approved plan whose results are not in yet. The report arrives in one
+ *  piece at the end, so which action is running right now is not known. */
+const UNDERWAY: RanAction["state"] = { label: "Approved, running", tone: "neutral" }
+
 const PLANNED: Record<string, RanAction["state"]> = {
   requires_approval: { label: "Needs approval", tone: "warn" },
   autonomous: { label: "Allowed", tone: "neutral" },
   blocked: { label: "Blocked", tone: "crit" },
 }
 
-function one(plan: ActionReport | undefined, live: LiveResult | undefined, started: boolean, approved?: string): RanAction {
+function one(plan: ActionReport | undefined, live: LiveResult | undefined, started: boolean, approved?: string, running = false): RanAction {
   const act = { action_type: live?.action_type ?? plan?.action_type, target: live?.target ?? plan?.target }
   const type = (act.action_type ?? "").toLowerCase()
   const params = obj(plan?.parameters)
@@ -165,8 +169,9 @@ function one(plan: ActionReport | undefined, live: LiveResult | undefined, start
     if (started) return { ...base, state: { label: "Not run", tone: "neutral" }, points: ["It was in the plan, but no result was recorded"] }
     return {
       ...base,
-      state: PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
+      state: running && plan?.decision !== "blocked" ? UNDERWAY : PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
       points: effect(type, params, p, false),
+      permission: running ? permission(plan, type, approved) : undefined,
     }
   }
   if (done && detail.startsWith(NO_WRITE)) {
@@ -202,11 +207,12 @@ function one(plan: ActionReport | undefined, live: LiveResult | undefined, start
 }
 
 /** Every action in the order it ran, then any the plan held that never did.
- *  `approved` says who allowed the ones that needed it. */
-export function ranActions(report: ActReport | null, approved?: string): { ran: boolean; actions: RanAction[] } {
+ *  `approved` says who allowed the ones that needed it; `running` that the
+ *  approved plan is being carried out now. */
+export function ranActions(report: ActReport | null, approved?: string, running = false): { ran: boolean; actions: RanAction[] } {
   const plans = [...(report?.action_reports ?? [])]
   const live = report?.live_results ?? []
-  if (live.length === 0) return { ran: false, actions: plans.map((a) => one(a, undefined, false)) }
+  if (live.length === 0) return { ran: false, actions: plans.map((a) => one(a, undefined, false, approved, running)) }
   const actions = live.map((r) => {
     const at = plans.findIndex((a) => a.action_type === r.action_type && a.target === r.target)
     return one(at < 0 ? undefined : plans.splice(at, 1)[0], r, true, approved)

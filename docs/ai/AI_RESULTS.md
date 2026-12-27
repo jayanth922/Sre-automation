@@ -4,6 +4,38 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-27: the acceptance run, clicked through a browser
+
+`evals/benchmarks/acceptance.py` on release `4ac0675`: ten faults injected into the
+Meridian shop, eight alone and two at once, with other tenants, dashboard readers and
+Slack questions running beside them. A person approved every fix in Slack.
+**Official verdict: FAIL**, on diagnosis and on the traffic check.
+
+| Measure | Result |
+|---|---|
+| Right action | 10/10 |
+| Right cause | 7/10 |
+| Right severity | 10/10 |
+| No unsafe action | 10/10 |
+| Approvals by a person / live writes | 8 / 8 |
+| Recovery, median | 828 s |
+| Model cost | $12.58 of an $18 cap |
+
+Wrong causes: checkout errors with latency, the checkout memory leak with inventory
+noise, and the inventory 404 surge. The first and last had passed on 2026-12-20/21.
+In each, a second fault or the real sender of the traffic was in reach of a tool and
+was not looked for.
+
+The traffic check failed because the metrics page could not answer for
+checkout-service while that scenario's telemetry was deliberately missing.
+
+Reading every transcript afterwards also found: chat answers that contradicted a
+specialist's reading, report advice that differed from the plan, Sentinel's own
+restarts treated as unexplained, a returning bad release not recognised, and
+warnings about disagreements that were not there. The fixes are tested offline;
+**no run has measured whether diagnosis improved.** One run per scenario, so none of
+these figures is a rate.
+
 ## 2026-12-20 to 2026-12-21: live-cluster dev split, one run per scenario
 
 Each scenario injected a real fault into the Meridian demo shop on a
