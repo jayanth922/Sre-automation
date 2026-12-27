@@ -70,6 +70,7 @@ ORG = "11111111-1111-1111-1111-111111111111"
 CLUSTER = "22222222-2222-2222-2222-222222222222"
 INCIDENT = "33333333-3333-3333-3333-333333333333"
 FOLDED_ALERT = "CheckoutHighLatency"
+OWN_CHANGE = "restart of payments, made by Sentinel 40 minutes ago"
 JOB = "44444444-4444-4444-4444-444444444444"
 APPROVER = "55555555-5555-5555-5555-555555555555"
 ROOT_TRACE = uuid.uuid5(uuid.NAMESPACE_URL, f"dry-run/{INCIDENT}").hex
@@ -552,6 +553,7 @@ class MessagesAPI:
                 "stop_reason": stop_reason,
                 "usage": usage,
                 "names_folded_alert": FOLDED_ALERT in json.dumps(payload["messages"]),
+                "names_own_change": OWN_CHANGE in json.dumps(payload["messages"]),
             }
         )
         message = {
@@ -949,6 +951,11 @@ class Timeline:
         assert str(incident_id) == INCIDENT
         return [{"alertname": FOLDED_ALERT, "description": "p95 latency is 4.31s"}]
 
+    async def history_block(self, incident_id, **_kwargs):
+        """What Sentinel changed for the incident before this one."""
+        assert str(incident_id) == INCIDENT
+        return OWN_CHANGE
+
     async def pending_human_events(self, incident_id, limit=1):
         return []
 
@@ -1266,6 +1273,7 @@ def dry_run(request, monkeypatch, tmp_path, server):
     monkeypatch.setattr(incident_timeline, "emit_trace_step_event", h.timeline.trace_step)
     for module in (agent_nodes, graph_builder):
         monkeypatch.setattr(module, "read_folded_alerts", h.timeline.folded_alerts)
+    monkeypatch.setattr(graph_builder, "incident_history_block", h.timeline.history_block)
 
     # Qdrant and Notion: incident memory, and the auto-generated runbooks.
     monkeypatch.setattr(memory_store, "get_memory_store", lambda: h.memory)
@@ -1665,6 +1673,9 @@ def test_dry_run_alert_to_verified_rollback(dry_run):
     for site, call in zip(sites, calls):
         if call["asked_for"].startswith("lane:") or site == "ReflectorAnalysis":
             assert call["names_folded_alert"], call["asked_for"]
+        # Its own restart must not read as an unexplained rollout.
+        if site in ("ReflectorAnalysis", "RemediationPlan"):
+            assert call["names_own_change"], call["asked_for"]
 
     # A specialist's second turn reads its first turn's cached prefix.
     lanes: Dict[str, List[Dict[str, Any]]] = {}

@@ -3454,3 +3454,23 @@ tests cover it.
   only reads saved runs still calls `setup()`, which then has nothing to do.
 - **Rejected alternative:** A larger connection pool. It delays the same wait
   and does not end it.
+
+## Sentinel is told what it did itself, and what it met before (2026-12-27)
+
+**Decision.** Every specialist, the diagnosis, the plan and chat are given the live
+changes Sentinel made on the cluster in the last 24 hours, read from the audit trail.
+The diagnosis, the plan and chat also get up to three resolved incidents with the same
+title from the last seven days (`recent_changes.py`). Chat and the wrap-up read the
+specialists' whole reports, and the wrap-up's advice opens with the actual plan.
+
+**Reason.** In the paid run, five investigations chased one of Sentinel's own
+restarts, a bad release was rolled back twice without anyone saying it was the same
+one, and chat contradicted findings that had been cut before it saw them.
+
+**Consequences.** Own changes are facts; an earlier incident is a lead that has to be
+confirmed again, and is withheld when learned memory is switched off for a
+comparison. Specialists still never read each other: only the supervisor's steps
+and chat get the earlier incidents. A chat question costs more, about $0.05 at worst.
+
+**Rejected alternative.** Asking the specialists to work out who made a rollout. The
+cluster does not record it.

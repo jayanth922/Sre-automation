@@ -83,6 +83,15 @@ def build_resolution_report(
     ]
     failures = [a for a in live_results if str(a.get("status", "")).upper() == "ERROR"]
     nothing_landed = bool(mutations_attempted) and not mutations_landed
+    # Work the plan handed to a person, by what the page was about.
+    paged_about = ", ".join(
+        dict.fromkeys(
+            f"`{a.get('target') or service}`"
+            for a in live_results
+            if str(a.get("action_type", "")).lower() == "escalate"
+            and str(a.get("status", "")).upper() == "EXECUTED"
+        )
+    )
 
     v_status = (verification or {}).get("status")
     resolved = v_status == "RESOLVED"
@@ -212,13 +221,29 @@ def build_resolution_report(
             + "Re-run the remediation once the cause of the failure is "
             "cleared, or apply the commands above by hand."
         )
-    elif resolved and have_patch:
-        next_steps = (
-            "System state is back to normal. Review the suggested code fix above "
-            "and apply it to prevent recurrence."
-        )
     elif resolved:
-        next_steps = "System state is back to normal."
+        # What was checked is that the alert stopped, and that is all this may
+        # say. "System state is back to normal" was printed over a leak that a
+        # restart had only emptied, and over a second fault still running.
+        next_steps = f"`{alert_name}` is no longer firing."
+        if have_patch:
+            next_steps += (
+                " Review the suggested code fix above and apply it to prevent "
+                "recurrence."
+            )
+        elif mutations_landed and all(
+            str(a.get("action_type", "")).lower() == "restart" for a in mutations_landed
+        ):
+            next_steps += (
+                " The only change was a restart: it resets a service and leaves "
+                "its code and configuration as they were. If the alert returns, "
+                "the root cause above was not removed."
+            )
+        if paged_about:
+            next_steps += (
+                f" Still open for a person: the on-call was paged about "
+                f"{paged_about}, and nothing Sentinel ran settles that."
+            )
     elif code_fix and not have_patch:
         next_steps = (
             "Please review — the root cause is code-level and no patch was "
@@ -229,6 +254,12 @@ def build_resolution_report(
             "Please review — the plan's fix was withheld for the reason above, "
             "so nothing has been repaired. If the reason is wrong, apply the fix "
             "by hand."
+        )
+    elif paged_about and not mutations_attempted:
+        next_steps = (
+            f"Sentinel changed nothing on the cluster. The on-call was paged about "
+            f"{paged_about}, and the incident stays open until a person has dealt "
+            f"with the root cause above."
         )
     else:
         next_steps = "Please review — the incident may need manual attention."

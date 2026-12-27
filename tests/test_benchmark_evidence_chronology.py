@@ -120,15 +120,17 @@ _OUT_OF_ORDER = [
 ]
 
 
-def _emitted_benchmark_evaluation(monkeypatch, evidence):
+def _emitted_benchmark_evaluation(monkeypatch, evidence, narrated=None):
     """Drive the real aggregation path and return what it emitted."""
     payloads = []
+    narrated = {} if narrated is None else narrated
 
     async def fake_emit(*args, **kwargs):
         payloads.append(kwargs.get("payload") or {})
         return SimpleNamespace(id=uuid.uuid4())
 
     async def fake_narrate(*args, **kwargs):
+        narrated.update(kwargs)
         return "## TL;DR\nA slow query on inventory-service."
 
     monkeypatch.setattr(supervisor_module, "emit_timeline_event", fake_emit)
@@ -297,3 +299,10 @@ def test_one_unreadable_stamp_still_voids_the_criterion():
     )
 
     assert grade.state == "INSUFFICIENT_EVIDENCE"
+
+
+def test_the_prose_is_written_from_the_plan_it_ships_beside(monkeypatch):
+    """2026-12-27: four wrap-ups advised something other than their own plan."""
+    narrated = {}
+    _emitted_benchmark_evaluation(monkeypatch, _OUT_OF_ORDER, narrated)
+    assert narrated["remediation_plan"] == _plan()

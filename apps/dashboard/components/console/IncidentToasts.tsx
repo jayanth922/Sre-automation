@@ -51,6 +51,10 @@ export function IncidentToasts() {
     const fresh = events.filter((ev) => !ev.replay).slice(-arrived)
 
     for (const ev of fresh) {
+      // The question has been answered, or no longer matters.
+      if (ev.type === "approval_decided" || ev.type === "resolved") {
+        setToasts((prev) => prev.filter((t) => t.kind !== "awaiting_approval" || t.incidentId !== ev.incident_id))
+      }
       const kind = ev.type as Toast["kind"]
       if (kind !== "opened" && kind !== "awaiting_approval" && kind !== "resolved") continue
       const p = (ev.payload ?? {}) as Record<string, unknown>

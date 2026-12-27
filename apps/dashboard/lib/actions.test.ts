@@ -48,7 +48,7 @@ test("a write with an unknown outcome is not called failed or done", () => {
 test("a write already in place claims no change, here or at the top", () => {
   const r = report(rollback, { action_type: "rollback", target: "shop", status: "EXECUTED", detail: "no write: already on the approved target; {}" })
   assert.equal(only(r).state.label, "Nothing to change")
-  assert.doesNotMatch(accountSentence({ title: "[shop] X", status: "resolved", summary: null }, r, false), /rolled back/)
+  assert.doesNotMatch(accountSentence({ title: "[shop] X", status: "resolved", summary: null }, r, null), /rolled back/)
 })
 
 test("an inspection lists what it found", () => {
@@ -75,4 +75,16 @@ test("an escalation lists what a person must do", () => {
 test("a planned action with no result is shown as not run", () => {
   const r = { action_reports: [rollback, { action_type: "restart", target: "shop" }], live_results: [{ action_type: "rollback", target: "shop", status: "REFUSED" }] } as unknown as ActReport
   assert.equal(ranActions(r).actions[1].state.label, "Not run")
+})
+
+test("an approved plan reads as running, not as still needing approval", () => {
+  const plan = { action_reports: [
+    { action_type: "rollback", target: "checkout-service", decision: "requires_approval" },
+    { action_type: "scale", target: "db", decision: "blocked" },
+  ] } as unknown as ActReport
+  assert.equal(ranActions(plan).actions[0].state.label, "Needs approval")
+  const [fix, held] = ranActions(plan, "Approved by Ana.", true).actions
+  assert.equal(fix.state.label, "Approved, running")
+  assert.equal(fix.permission, "Approved by Ana.")
+  assert.equal(held.state.label, "Blocked")
 })

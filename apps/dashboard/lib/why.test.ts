@@ -95,7 +95,7 @@ test("graph state's copy says whether anything in it ran", () => {
     value(reportSource({ status, next, values: { metadata: { act_report: live } } }, null, NO_TIMELINE))
   const paused = at("WAITING_APPROVAL", ["approval_gate"])
   assert.equal(paused.stage, "proposal")
-  assert.match(paused.source, /awaiting approval; nothing in it has run/)
+  assert.match(paused.source, /put up for approval, before any result/)
   const acting = at("RUNNING", ["act_gate"])
   assert.equal(acting.stage, "proposal")
   assert.match(acting.source, /act step is running/)
@@ -111,7 +111,7 @@ test("with graph state gone, the approval request's plan is explained as a plan"
   const src = value(reportSource({ status: "NOT_STARTED", error: "no checkpoint" }, null, { act: null, approval: plan }))
   assert.equal(src.report, plan)
   assert.equal(src.stage, "proposal")
-  assert.match(src.source, /approval request.*nothing in it has run/)
+  assert.match(src.source, /approval request.*before any result/)
   assert.equal(src.metadata, null)
 })
 
@@ -173,7 +173,7 @@ test("a probability under its threshold is shown as below it, not hidden", () =>
     ],
   })
   assert.equal(value(a.probability).meets, false)
-  assert.deepEqual(value(a.decision), { raw: "requires_approval", label: "held for approval", tone: "warn" })
+  assert.deepEqual(value(a.decision), { raw: "requires_approval", label: "only with a person’s approval", tone: "warn" })
 })
 
 test("an uncalibrated run says why there is no probability and that self-reported confidence is not authorization", () => {

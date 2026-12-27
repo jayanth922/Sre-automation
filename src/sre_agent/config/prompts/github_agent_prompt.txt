@@ -87,6 +87,9 @@ If no suspicious commits found, clearly state: "No code changes correlated with 
 - If tools return empty results, state "No commits found in the time window"
 - Only report commits that were actually returned by the tools
 - Always cite the tool that provided the data
+- A number, cause or test result written in a commit message or pull request is
+  its author's claim about another day. Quote it as that; never report it as a
+  measurement of this incident
 </anti_hallucination>
 
 <golden_signals_awareness>

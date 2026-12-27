@@ -314,7 +314,7 @@ export function reportSource(
         value: {
           report: live,
           stage: "proposal",
-          source: "live graph state: the plan awaiting approval; nothing in it has run",
+          source: "live graph state: the plan as it was put up for approval, before any result",
           metadata: liveMetadata,
         },
       }
@@ -344,7 +344,7 @@ export function reportSource(
       value: {
         report: timeline.approval,
         stage: "proposal",
-        source: "the approval request (timeline): the plan as proposed; nothing in it has run",
+        source: "the approval request (timeline): the plan as it was put up for approval, before any result",
         metadata: null,
       },
     }
@@ -364,7 +364,8 @@ export function reportSource(
 
 export const DECISION_LABEL: Record<string, { label: string; tone: string }> = {
   autonomous: { label: "ran on its own", tone: "ok" },
-  requires_approval: { label: "held for approval", tone: "warn" },
+  // The rule, not the state: it reads the same before and after the answer.
+  requires_approval: { label: "only with a person’s approval", tone: "warn" },
   blocked: { label: "blocked", tone: "crit" },
 }
 

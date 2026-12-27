@@ -213,7 +213,8 @@ def test_next_steps_does_not_point_at_a_fix_that_is_not_there():
 
 def test_a_resolved_incident_with_no_patch_is_not_told_to_apply_one():
     md = _no_patch_report(resolved=True)
-    assert "System state is back to normal." in md
+    assert "is no longer firing." in md
+    assert "back to normal" not in md
     assert "apply it to prevent recurrence" not in md
 
 
@@ -251,3 +252,37 @@ def test_no_recorded_reason_says_so_rather_than_going_blank():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def _resolved(*executed):
+    return rr.build_resolution_report(
+        _state(),
+        {"severity": "SEV2", "aggregate_decision": "autonomous", "live_results": list(executed)},
+        verification={"status": "RESOLVED", "detail": ""},
+    )["markdown"]
+
+
+def _step(kind, target):
+    return {"action_type": kind, "target": target, "status": "EXECUTED", "command": f"{kind} {target}"}
+
+
+def test_a_restart_is_not_reported_as_a_repair():
+    """A restart empties a leak; the leak is still in the code."""
+    assert "the root cause above was not removed" in _resolved(_step("restart", "cart"))
+    assert "was not removed" not in _resolved(_step("rollback", "cart"))
+
+
+def test_the_closing_message_names_what_is_still_open():
+    md = _resolved(_step("rollback", "cart"), _step("escalate", "stock"))
+    assert "`CheckoutHighErrorRate` is no longer firing." in md
+    assert "Still open for a person" in md and "`stock`" in md
+    assert "Still open for a person" not in _resolved(_step("rollback", "cart"))
+
+
+def test_a_page_alone_is_not_reported_as_a_change():
+    md = rr.build_resolution_report(
+        _state(),
+        {"severity": "SEV2", "aggregate_decision": "autonomous", "live_results": [_step("escalate", "stock")]},
+        verification={"status": "NOT_RESOLVED", "detail": ""},
+    )["markdown"]
+    assert "Sentinel changed nothing on the cluster" in md and "`stock`" in md

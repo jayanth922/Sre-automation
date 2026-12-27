@@ -394,7 +394,7 @@ QUIET = {
         + ["lane:kubernetes", "lane:logs", "lane:metrics"] * 2
         + ["lane:runbooks"] * 3
     ),
-    "events": sorted(["act", "approval", "hypotheses", "plan", "summary"] + ["decision"] * 4 + ["finding"] * 4),
+    "events": sorted(["act", "approval", "approval_granted", "hypotheses", "plan", "summary"] + ["decision"] * 4 + ["finding"] * 4),
 }
 
 
@@ -451,7 +451,8 @@ def test_simultaneous_questions_cannot_pass_the_day_cap(served, monkeypatch):
     async def main():
         await p.next_incident()
         spent = spend_guard.status()["day_spent_usd"]
-        cap = spent + 0.05
+        # Room for one or two questions: each reserves $0.05-0.06 at worst.
+        cap = spent + 0.15
         monkeypatch.setenv("SPEND_CAP_DAILY_USD", f"{cap:.6f}")
         async with p.listening():
             answers = await asyncio.gather(

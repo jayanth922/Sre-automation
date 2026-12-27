@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -192,6 +193,27 @@ def test_without_a_model_a_recorded_pause_is_still_not_readable(monkeypatch):
     assert status(models.IncidentStatus.INVESTIGATING)["status"] == "NOT_STARTED"
     with pytest.raises(HTTPException):
         status(models.IncidentStatus.AWAITING_APPROVAL)
+
+
+@pytest.mark.parametrize(("steps_left", "expected"), [((), "FINISHED"), (("planner",), "RUNNING")])
+def test_a_run_with_no_step_left_is_not_still_running(monkeypatch, steps_left, expected):
+    from sre_agent.api.v1 import mission_control
+
+    state = _State(interrupted=False)
+    state.values, state.next, state.created_at = {"incident_id": "x"}, steps_left, None
+
+    async def _build(cluster_id):
+        return SimpleNamespace(aget_state=AsyncMock(return_value=state))
+
+    monkeypatch.setattr(mission_control, "get_agent_graph", _build)
+    incident = _Incident()
+    incident.cluster_id = uuid.uuid4()
+    answer = asyncio.run(
+        mission_control.get_incident_status(
+            str(incident.id), user=object(), db=AsyncMock(), owned_incident=incident
+        )
+    )
+    assert answer["status"] == expected
 
 
 def test_a_status_poll_gives_its_connection_back_before_waiting_for_the_agent(monkeypatch):

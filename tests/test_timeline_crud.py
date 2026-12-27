@@ -478,3 +478,27 @@ def test_two_readings_far_apart_on_one_service_are_still_flagged():
 
     flagged = payload["conflicting_numeric_facts"]["latency"]
     assert "1.723s" in flagged and "9.4s" in flagged
+
+
+def _latency_conflict(**reports):
+    _content, payload = build_supervisor_summary_content(
+        "", reports, query="Investigate CartSlow"
+    )
+    return payload["conflicting_numeric_facts"].get("latency")
+
+
+def test_the_line_an_alert_is_drawn_at_is_not_a_reading():
+    """2026-12-27: the 1.0s alert line against a 2.1s reading was reported to
+    the on-call as two specialists disagreeing."""
+    assert not _latency_conflict(
+        metrics_agent="cart-service p90 latency is 2.1s, above the 1.0s threshold",
+        logs_agent="cart-service p90 latency is 2.258s; the alert fires when latency is above 1.0s",
+    )
+
+
+def test_two_readings_that_disagree_are_flagged_with_the_alert_line_beside_them():
+    flagged = _latency_conflict(
+        metrics_agent="cart-service p90 latency is 2.1s, above the 1.0s threshold",
+        logs_agent="cart-service p90 latency is 9.4s, above the 1.0s threshold",
+    )
+    assert flagged and "2.1s" in flagged and "9.4s" in flagged

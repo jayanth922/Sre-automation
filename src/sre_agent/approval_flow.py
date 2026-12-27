@@ -1435,6 +1435,13 @@ async def decline_action_approval(
         except Exception:
             # The decision is committed; a missing timeline line must not undo it.
             logger.warning("Decline of %s not written to its timeline", incident_id, exc_info=True)
+    await announce_approval_decided(
+        incident_id=incident_id,
+        approval_request_id=None,
+        approver_user_id=approver_user_id,
+        decided_by=decided_by,
+        approved=False,
+    )
     return True
 
 
@@ -1589,6 +1596,68 @@ async def record_resumed_run(
         logger.exception("Recording the resumed run on job %s failed", job_id)
 
 
+async def announce_approval_decided(
+    *,
+    incident_id: Any,
+    approval_request_id: Any,
+    approver_user_id: Any,
+    decided_by: str = "human",
+    approved: bool = True,
+) -> None:
+    """Tell the dashboard an approval was answered. Never raises.
+
+    The fix and its recovery check run for minutes before the next timeline
+    event, and until this existed nothing told an open page that the answer
+    had landed: it went on asking for an approval it already had. Called
+    straight after the commit, so like `notify_authorized` it must not turn a
+    display failure into a failed approval.
+    """
+    try:
+        from backend import database, models
+
+        async with database.AsyncSessionLocal() as db:
+            incident = await db.get(models.Incident, uuid.UUID(str(incident_id)))
+            cluster = await db.get(models.Cluster, incident.cluster_id) if incident else None
+            user = await db.get(models.User, uuid.UUID(str(approver_user_id)))
+        if incident is None:
+            return
+        if approved:
+            from .incident_timeline import emit_timeline_event
+
+            by = (
+                "the benchmark harness"
+                if decided_by == "harness"
+                else (getattr(user, "full_name", None) or getattr(user, "email", None) or "a person")
+            )
+            await emit_timeline_event(
+                str(incident_id),
+                "approval_granted",
+                "system",
+                "Fix approved",
+                f"Approved by {by}. The fix is running, and the recovery check comes after it.",
+                payload={
+                    "approval_request_id": str(approval_request_id),
+                    "decided_by": decided_by,
+                },
+            )
+        from .live_events import publish_lifecycle_event
+
+        await publish_lifecycle_event(
+            "approval_decided",
+            incident_id=str(incident_id),
+            alert_name=incident.title,
+            summary="The fix was approved" if approved else "The fix was declined",
+            org_id=str(cluster.org_id) if cluster else None,
+            cluster_id=str(incident.cluster_id),
+        )
+    except Exception:
+        logger.warning(
+            "approval %s: the dashboard was not told of the decision (it stands)",
+            approval_request_id,
+            exc_info=True,
+        )
+
+
 async def decide_action_approval(
     *,
     approval_request_id: str,
@@ -1741,6 +1810,12 @@ async def decide_action_approval(
         await db.commit()
 
     await notify_authorized(on_authorized, approval_request_id)
+    await announce_approval_decided(
+        incident_id=incident_id,
+        approval_request_id=approval_request_id,
+        approver_user_id=approver_user_id,
+        decided_by=decided_by,
+    )
 
     from langgraph.types import Command
 

@@ -1657,6 +1657,18 @@ async def _run_graph_impl(
             except Exception as rule_err:
                 logger.warning(f"Alert rule enrichment skipped: {rule_err}")
 
+        # Who made a recent rollout is something no specialist can read off the
+        # cluster, and the likeliest author is an earlier incident's fix.
+        from .recent_changes import (
+            OWN_CHANGES_ANNOTATION,
+            describe_own_changes,
+            read_own_changes,
+        )
+
+        own_changes = describe_own_changes(await read_own_changes(incident_id))
+        if own_changes:
+            effective_annotations[OWN_CHANGES_ANNOTATION] = own_changes
+
         try:
             built_alert_context = AlertContext(
                 alert_name=alert_name,
@@ -2407,6 +2419,24 @@ async def _run_graph_impl(
                     slack_error,
                 )
     finally:
+        # Terminal live state, as the approval resume already writes. Without
+        # it the "RUNNING" written at the start outlives the run, and chat
+        # reports a finished investigation as still going.
+        try:
+            state_store.set(
+                session_id,
+                {
+                    "status": "COMPLETED",
+                    "current_node": None,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+                ttl=3600,
+            )
+        except Exception as live_state_error:  # pragma: no cover - defensive
+            logger.warning(
+                "Could not close the live state of %s: %s", session_id, live_state_error
+            )
+
         from .audit_context import clear_audit_context as _clear_audit_context
 
         _clear_audit_context()

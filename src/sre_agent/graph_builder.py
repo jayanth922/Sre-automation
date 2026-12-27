@@ -40,6 +40,7 @@ from .agent_state import (
 )
 from .constants import SREConstants
 from .folded_alerts import read_folded_alerts, render_folded_alerts
+from .recent_changes import incident_history_block, without_own_changes
 from .runbook_authority import (
     applicable_runbooks,
     authorize_plan,
@@ -2256,12 +2257,14 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     # Wrap attacker-influenceable telemetry so it's treated as data, not instructions.
     from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
 
-    alert_block = wrap_untrusted("alert", alert_context.model_dump_json()) if alert_context else "No alert context"
-    folded_alerts_block = render_folded_alerts(
-        await read_folded_alerts(
-            state.get("incident_id") or (state.get("metadata") or {}).get("incident_id")
-        )
+    alert_block = (
+        wrap_untrusted("alert", without_own_changes(alert_context).model_dump_json())
+        if alert_context
+        else "No alert context"
     )
+    incident_ref = state.get("incident_id") or (state.get("metadata") or {}).get("incident_id")
+    folded_alerts_block = render_folded_alerts(await read_folded_alerts(incident_ref))
+    history_block = await incident_history_block(incident_ref)
 
     # One block per lane, each at the size its report is already bounded to.
     # Kubernetes and Prometheus used to share one block under the wrapper's
@@ -2311,6 +2314,8 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     {alert_block}
 
     {folded_alerts_block}
+
+    {history_block}
 
     Infrastructure Findings:
     {infra_block}
@@ -2374,7 +2379,18 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
     - Errors: Are error rates elevated?
     - Saturation: Are resources (CPU, memory, disk) saturated?
 
-    Four claims these diagnoses kept getting wrong. Each needs its reading:
+    Six claims these diagnoses kept getting wrong. Each needs its reading:
+    - One fault. Go through every alert, every service with an abnormal
+      reading and every error a specialist reported, and find the link of the
+      causal chain that explains it. Starting at the same time is not a link:
+      two symptoms share a fault only when a reading connects them (one
+      service calls the other, or both use the resource that failed). Whatever
+      is left over is a second, separate fault. Say in the hypothesis that
+      there are two, give the second its own evidence, and if its cause was
+      not read, it is a decisive unknown.
+    - Settings. A redacted value, or one the pod spec only points to, was not
+      read: it is an unknown, never "on". A pod spec shows what a process
+      started with, so a setting changed while it runs needs its own reading.
     - Onset. A log result marked partial_result holds only the newest lines,
       so its oldest line is not when anything began. Take an onset from
       first_match_in_window (and its note) of a call whose query or pattern
@@ -2393,7 +2409,9 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
       the cause is the sender, and "a client" does not say whom to hand it to.
       The client address on an access-log line names the last hop: match it to
       a pod_ip (kubernetes_agent). If that pod is a gateway or proxy it only
-      forwards; read its own access log (logs_agent) for the hop before it.
+      forwards; read its own access log (logs_agent, selecting that service by
+      name) for the hop before it, and repeat until the hop is not one. A
+      service that usually makes this call is a guess, not a reading.
       Until a reading names the sender, it is a decisive unknown.
 
     Return your analysis in JSON format matching ReflectorAnalysis schema.
@@ -2949,6 +2967,13 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
         except Exception as skill_err:
             logger.warning(f"⚠️ Skill proposal failed: {skill_err}")
 
+    # What Sentinel already did here is a fact in every mode. What earlier runs
+    # concluded is learned, so it follows the same switch as the recalls above.
+    history_block = await incident_history_block(
+        state.get("incident_id") or (state.get("metadata") or {}).get("incident_id"),
+        earlier_incidents=learned_memory,
+    )
+
     if past_solutions:
         past_solutions = wrap_untrusted(
             "retrieved_incident_memory", past_solutions
@@ -2967,7 +2992,7 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
     alert_evidence = (
         wrap_untrusted_json(
             "alert_payload",
-            alert_context.model_dump()
+            without_own_changes(alert_context).model_dump()
             if hasattr(alert_context, "model_dump")
             else alert_context,
         )
@@ -3039,6 +3064,8 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
     {alert_evidence}
 
     {runbook_content}
+
+    {history_block}
 
     {past_solutions}
 

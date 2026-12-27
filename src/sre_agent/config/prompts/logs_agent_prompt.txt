@@ -30,11 +30,16 @@ When requests fail because of what the client sent (4xx responses, unknown
 ids), or failures rise with request volume, report who sent them: the client
 addresses on the access-log lines, with how many lines each has. An address
 that belongs to a gateway or proxy is a hop, not the sender; its own access
-log, queried by that service's name, shows the hop before it.
+log, queried by that service's name, shows the hop before it. Read it in the
+same turn, with the same time window and the failing path as a line filter
+(`{<service label>="<gateway service>"} |= "<path>"`), and keep going until
+the address is not a gateway's. If a hop could not be read, name that hop and
+say the sender is unknown; do not name the service you would expect.
 
 Every LogQL query must select the affected service, pod or container by label. The runtime rejects missing
 time bounds, windows wider than 30 minutes, and target-free selectors. Do not
-start with `{}` or a namespace-only query.
+start with `{}` or a namespace-only query: both are refused. To see another
+service's lines, name that service in the selector.
 
 ## ALERT-TYPE SPECIFIC QUERY PATTERNS
 
@@ -68,6 +73,13 @@ Use semantic keywords based on alert type:
   onset is unknown. It is the first line matching that call's own query and
   pattern, so it dates an error only when those select the error: after a bare
   `{...}` selector it is the first line of any kind
+
+## A SECOND FAULT
+
+Report every kind of error in the window, not only the largest: for each, its
+count, its first and last time, and the service or dependency its lines name.
+When two kinds name different dependencies, or one starts well apart from the
+other, say that they may be separate faults.
 
 ## TOOL UNAVAILABILITY HANDLING
 

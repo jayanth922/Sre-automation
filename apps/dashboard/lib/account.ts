@@ -51,7 +51,42 @@ export const changesMade = (r: OutcomeLite | null) => executedActions(r)
   .filter((r) => !HARMLESS.has(r.action_type ?? "") && !r.detail?.startsWith(NO_WRITE))
 export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some((a) => a.action_type === "escalate")
 
-export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, awaiting: boolean): string {
+/** Where an approval stands: a person still has to answer, or they said yes
+ *  and the fix has not reported back yet. */
+export type FixPhase = "waiting" | "running" | null
+
+const STILL_ACTING = new Set<Incident["status"]>(["open", "investigating", "awaiting_approval", "remediation_in_progress"])
+
+/** The approval record settles this, not the incident's status: the status
+ *  stays "awaiting approval" until the fix makes its first change, and the
+ *  graph still shows its pause while the approved fix starts. */
+export function fixPhase(
+  status: Incident["status"],
+  graphStatus: string | null | undefined,
+  events: readonly TimelineEventLite[],
+  approvals: readonly ApprovalRecord[] | null,
+): FixPhase {
+  if (status === "resolved") return null
+  const ms = (iso?: string | null) => (iso ? new Date(iso).getTime() : NaN)
+  const last = (type: string) => Math.max(-Infinity, ...events.filter((e) => e.event_type === type).map((e) => ms(e.created_at)).filter((t) => !Number.isNaN(t)))
+  const newest = [...(approvals ?? [])].sort((a, b) => ms(a.created_at) - ms(b.created_at)).at(-1)
+  if (newest?.status === "approved") {
+    const decided = ms(newest.decided_at)
+    const over = Math.max(last("act"), last("remediation_interrupted")) >= decided
+    // A later plan can ask before its approval record has loaded here.
+    if (!(last("approval") > decided)) return !over && STILL_ACTING.has(status) ? "running" : null
+  }
+  if (newest?.status === "rejected" && !(last("approval") > ms(newest.decided_at))) return null
+  if (graphStatus === "WAITING_APPROVAL" || status === "awaiting_approval") return "waiting"
+  return status === "remediation_in_progress" && last("act") === -Infinity ? "running" : null
+}
+
+/** The status badge, except while an approved fix is running. */
+export function phaseBadge(inc: Pick<Incident, "status" | "summary">, phase: FixPhase): { label: string; cls: string } {
+  return phase === "running" ? { label: "Fix running", cls: "sel" } : statusBadge(inc.status, inc.summary)
+}
+
+export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, phase: FixPhase): string {
   const name = incidentName(inc.title)
   const service = incidentService(inc.title)
   const about = service ? `${name} on ${service}` : name
@@ -59,15 +94,15 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
   const planned = (report?.action_reports ?? []).map((a) => actionText(a, "todo"))
   const verdict = report?.verification?.status?.toUpperCase()
 
-  if (awaiting && inc.status !== "resolved") {
+  if (phase === "waiting" && inc.status !== "resolved") {
     return planned.length
       ? `Sentinel wants to ${joined(planned)} and is waiting for a person to approve it.`
       : "Sentinel has a fix ready and is waiting for a person to approve it."
   }
-  if (inc.status === "investigating") return `Sentinel is investigating: ${about}.`
-  if (inc.status === "remediation_in_progress") {
+  if (phase === "running" || inc.status === "remediation_in_progress") {
     return planned.length ? `Sentinel is applying the fix: ${joined(planned)}.` : "Sentinel is applying the fix."
   }
+  if (inc.status === "investigating") return `Sentinel is investigating: ${about}.`
   if (done.length) {
     const did = `Sentinel ${joined(done)}`
     if (verdict === "RESOLVED") {
@@ -96,7 +131,16 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
 }
 
 /** What the summary says where there is no answer: "not yet" while the agent works, "none" once it stopped. */
-export function unanswered(status: Incident["status"]): { cause: string; fix: string; worked: string } {
+export function unanswered(status: Incident["status"], phase: FixPhase = null): { cause: string; fix: string; worked: string } {
+  if (phase) {
+    return {
+      cause: "The agent has not named a cause.",
+      fix: phase === "running" ? "The approved fix is running." : "A fix is ready and waiting for approval.",
+      worked: phase === "running"
+        ? "The fix is running. Sentinel checks for recovery straight after it."
+        : "Nothing has run yet, so there is nothing to check.",
+    }
+  }
   if (status === "investigating") {
     return {
       cause: "The agent is still looking for the cause.",

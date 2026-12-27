@@ -31,6 +31,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .agent_state import CALL_NOT_RUN
 from .prompt_guard import UNTRUSTED_EVIDENCE_POLICY, wrap_untrusted
+from .recent_changes import OWN_CHANGES_ANNOTATION, render_own_changes
 from .runbook_probe import probe_window
 from .runbook_queries import extract_metric_names, extract_promql
 
@@ -182,6 +183,17 @@ def _format_alert_block(alert_context: Any) -> str:
 DEFAULT_PRIOR_FINDING_MAX_CHARS = 2400
 DEFAULT_PRIOR_FINDINGS_TOTAL_MAX_CHARS = 6000
 
+# What the supervisor reads when it writes to a person. A report runs to about
+# 7,500 characters, and 1,200 of them used to arrive: chat then told people a
+# reading had not been taken when the report held it (2026-12-27, five
+# incidents of the acceptance run). The cap is for a report that has
+# gone wrong, not for a normal one.
+FINDING_MAX_CHARS = 16000
+# A request to the next specialist needs the gist of what is known, not all of it.
+HANDOFF_FINDING_MAX_CHARS = 2400
+CHAT_TURN_MAX_CHARS = 1500
+PRIOR_SUMMARY_MAX_CHARS = 6000
+
 _FINDING_CUT = " …[cut for length, not a gap in the evidence]… "
 _HEADING = re.compile(r"(?m)^(?=#{1,6} )")
 _FENCED_JSON = re.compile(r"```json\s.*?```", re.DOTALL)
@@ -235,6 +247,12 @@ def _condensed_finding(finding: Any, limit: int) -> str:
         return text[:head].rstrip() + _FINDING_CUT + text[-(kept - head) :].lstrip()
 
     return " ".join(map(shorten, sections))
+
+
+def _fit(text: Any, limit: int) -> str:
+    """The text as written when it fits, else shortened section by section."""
+    raw = _safe_text(text)
+    return raw if len(raw) <= limit else _condensed_finding(raw, limit)
 
 
 def _format_prior_findings(prior_findings: Optional[Dict[str, Any]]) -> str:
@@ -538,6 +556,11 @@ def build_specialist_task_brief(
             f"- runtime-enforced namespace scope: {enforced_namespace}"
         )
     lines.append(wrap_untrusted("alert_payload", "\n".join(payload_lines)))
+
+    own_changes_block = render_own_changes(annotations.get(OWN_CHANGES_ANNOTATION) or "")
+    if own_changes_block:
+        lines.append("")
+        lines.append(own_changes_block)
 
     if folded_alerts_block:
         lines.append("")
@@ -896,6 +919,8 @@ def _evidence_source(agent_name: str) -> tuple:
 def _format_findings_block(
     agent_results: Dict[str, Any],
     tool_failures: Optional[Dict[str, List[Dict[str, str]]]] = None,
+    *,
+    per_finding: int = FINDING_MAX_CHARS,
 ) -> str:
     if not agent_results:
         return "No findings were captured yet."
@@ -904,8 +929,7 @@ def _format_findings_block(
     blocks: List[str] = []
     for agent_name, response in agent_results.items():
         label, source_tag = _evidence_source(agent_name)
-        body_raw = _safe_text(response)
-        body = _truncate(body_raw, 1200)
+        body = _fit(response, per_finding)
         # Tool-failure detection is structural (ToolMessage.status == "error",
         # captured in agent_nodes.py), NOT text-sniffed from the narrative —
         # a specialist's findings legitimately quote the *investigated*
@@ -928,7 +952,7 @@ def _format_findings_block(
                 f"\n[TOOL FAILURE DETECTED — {failure_desc}; "
                 "treat this as a tooling bug to flag in 'Next steps', not as the root cause]"
             )
-        blocks.append(f"{header}\n{wrap_untrusted(source_tag, body)}")
+        blocks.append(f"{header}\n{wrap_untrusted(source_tag, body, max_len=None)}")
     return "\n\n".join(blocks)
 
 
@@ -940,9 +964,11 @@ def _format_recent_turns_block(recent_turns: Optional[List[Dict[str, Any]]]) -> 
     for turn in recent_turns:
         role = turn.get("role") or "user"
         speaker = "User" if role == "user" else "You"
-        content = _truncate(_safe_text(turn.get("content", "")), 600)
+        content = _fit(turn.get("content", ""), CHAT_TURN_MAX_CHARS)
         lines.append(f"{speaker}: {content}")
-    return wrap_untrusted("recent_conversation_turns", "\n".join(lines))
+    return wrap_untrusted(
+        "recent_conversation_turns", "\n".join(lines), max_len=None
+    )
 
 
 async def _invoke_llm(llm: Any, system: str, user: str) -> str:
@@ -988,7 +1014,9 @@ _BASE_SUPERVISOR_TONE = (
     "first-person, no key/value bullet templates, no emojis unless they're already "
     "in the alert. Refer to the specialists by their full role name (e.g. "
     "'Prometheus Specialist'). Never invent data or tool output that wasn't given "
-    "to you. If something is unknown, say so plainly."
+    "to you. If something is unknown, say so plainly. Never name the internal "
+    "steps behind your inputs (reflector, planner, graph, node): to a reader "
+    "they are the diagnosis and the plan."
     f"\n\n{UNTRUSTED_EVIDENCE_POLICY}"
 )
 
@@ -1094,7 +1122,9 @@ async def narrate_supervisor_handoff(
         return fallback
 
     alert_block = _format_alert_block(alert_context)
-    findings_block = _format_findings_block(prior_findings, tool_failures)
+    findings_block = _format_findings_block(
+        prior_findings, tool_failures, per_finding=HANDOFF_FINDING_MAX_CHARS
+    )
     reasoning_block = wrap_untrusted(
         "planner_reasoning", reasoning or "next planned step"
     )
@@ -1158,7 +1188,8 @@ async def narrate_specialist_finding(
     )
     response_block = wrap_untrusted(
         f"specialist:{agent_name}",
-        _truncate(_safe_text(raw_response), 4000),
+        _fit(raw_response, FINDING_MAX_CHARS),
+        max_len=None,
     )
 
     system = (
@@ -1245,7 +1276,7 @@ def _format_reflector_conclusion(analysis: Any) -> str:
         lines.append(f"Fault mode: {fault_mode}")
     confidence = getattr(analysis, "confidence", None)
     if isinstance(confidence, (int, float)):
-        lines.append(f"Reflector confidence: {confidence:.2f} (self-reported)")
+        lines.append(f"Confidence: {confidence:.2f} (self-reported)")
 
     for idx, link in enumerate(chain[:10], 1):
         cause = _field(link, "cause")
@@ -1269,8 +1300,8 @@ def _reflector_root_cause_rule(settled: bool) -> str:
     if settled:
         return (
             "\n- THE ROOT CAUSE IS ALREADY SETTLED — DO NOT WRITE 'UNKNOWN'. "
-            "The reflector reviewed the specialists' evidence and reached a "
-            "supported conclusion, reproduced below as REFLECTOR CONCLUSION. It "
+            "The specialists' evidence has been reviewed and led to a "
+            "supported conclusion, reproduced below as SETTLED DIAGNOSIS. It "
             "ships to the benchmark and the dashboard in the SAME payload as "
             "the words you are writing now. Past versions of you wrote 'Root "
             "cause: Unknown' directly alongside a structured diagnosis naming a "
@@ -1280,16 +1311,64 @@ def _reflector_root_cause_rule(settled: bool) -> str:
             "hypothesis and name its affected service and fault mode. You are "
             "free to qualify it, note what is still unresolved, or disagree "
             "with it outright — say which and give your reason. What you may "
-            "NOT do is report that no root cause was found when one was."
+            "NOT do is report that no root cause was found when one was.\n"
+            "- An abnormal reading that the settled diagnosis does not explain "
+            "is a separate open problem. Name it as one, with its reading, "
+            "under '## What we saw'; do not fold it into the root cause to "
+            "make the story complete."
         )
     return (
-        "\n- The reflector did NOT reach a supported conclusion here: either no "
+        "\n- The review did NOT reach a supported conclusion here: either no "
         "hypothesis, or one with no evidence behind it. 'Unknown' is then the "
         "correct and required answer. Say plainly under '## Most likely root "
         "cause' that the investigation did not establish one, and put the "
         "checks that would establish it under '## Next steps to resolve'. Do "
         "not manufacture a cause out of the alert's own prose to fill the "
         "section."
+    )
+
+
+def _format_planned_actions(plan: Any) -> str:
+    """The plan's actions, in order, as the wrap-up has to repeat them."""
+    lines: List[str] = []
+    for index, action in enumerate(getattr(plan, "actions", None) or [], 1):
+        kind = _safe_text(getattr(action, "action_type", "")) or "action"
+        target = _safe_text(getattr(action, "target", ""))
+        line = f"{index}. {kind}: {target}"
+        if kind == "escalate":
+            line += " (a person has to do this one)"
+        parameters = getattr(action, "parameters", None)
+        if parameters:
+            line += f"\n   values: {_safe_text(parameters)}"
+        check = _clean(_safe_text(getattr(action, "safety_check", "")))
+        if check:
+            line += f"\n   safety check: {check}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _planned_actions_rule(planned: bool) -> str:
+    """The wrap-up's advice and the plan are read side by side.
+
+    Four wrap-ups of the 2026-12-27 run advised another fix, version or value
+    than the plan the approver was asked about in the next message.
+    """
+    if planned:
+        return (
+            "\n- THE PLAN IS ALREADY WRITTEN and is listed below as PLANNED "
+            "ACTIONS. '## Next steps to resolve' MUST open with exactly those "
+            "actions: same order, same targets, same values. Do not offer a "
+            "different fix, version or value in their place; if the evidence "
+            "makes you doubt one, say so in one sentence and name the reading "
+            "that would settle it. None of them has run yet, so write them as "
+            "planned, never as done. Do not say whether an approval is needed: "
+            "that is decided after your message. Checks and follow-ups for a "
+            "person come after the planned actions."
+        )
+    return (
+        "\n- No remediation action is planned. Do not say that Sentinel will "
+        "apply, restart, roll back or change anything: '## Next steps to "
+        "resolve' lists what a person should check or do."
     )
 
 
@@ -1301,6 +1380,7 @@ async def narrate_supervisor_summary(
     agent_results: Dict[str, Any],
     tool_failures: Optional[Dict[str, List[Dict[str, str]]]] = None,
     reflector_analysis: Any = None,
+    remediation_plan: Any = None,
 ) -> str:
     fallback = _fallback_summary(objective, agent_results)
     if not llm:
@@ -1389,6 +1469,8 @@ async def narrate_supervisor_summary(
 
     reflector_block = _format_reflector_conclusion(reflector_analysis)
     system += _reflector_root_cause_rule(bool(reflector_block))
+    planned_block = _format_planned_actions(remediation_plan)
+    system += _planned_actions_rule(bool(planned_block))
 
     user = (
         f"Incident objective: {objective}\n\n"
@@ -1410,11 +1492,18 @@ async def narrate_supervisor_summary(
         f"Evidence gathered (raw; attribute each item to the source named in its "
         f"heading):\n{findings_block}\n\n"
         + (
-            f"REFLECTOR CONCLUSION — the settled diagnosis that ships in the same "
-            f"payload as your wrap-up. Your '## Most likely root cause' must "
-            f"state it, or explain why you disagree:\n"
-            f"{wrap_untrusted('reflector_conclusion', reflector_block, max_len=None)}\n\n"
+            f"SETTLED DIAGNOSIS — it ships in the same payload as your wrap-up. "
+            f"Your '## Most likely root cause' must state it, or explain why "
+            f"you disagree:\n"
+            f"{wrap_untrusted('settled_diagnosis', reflector_block, max_len=None)}\n\n"
             if reflector_block
+            else ""
+        )
+        + (
+            f"PLANNED ACTIONS — what is put forward next, in this order. Your "
+            f"'## Next steps to resolve' must open with these:\n"
+            f"{wrap_untrusted('planned_actions', planned_block, max_len=None)}\n\n"
+            if planned_block
             else ""
         )
         + "Now write the wrap-up message."
@@ -1455,18 +1544,75 @@ def _format_live_execution_line(live_execution: Optional[Dict[str, Any]]) -> str
     """
     if not live_execution:
         return ""
-    status = live_execution.get("status")
-    node = live_execution.get("current_node")
-    if not status and not node:
+    status = str(live_execution.get("status") or "")
+    if not status and not live_execution.get("current_node"):
         return ""
-    parts = []
-    if status:
-        parts.append(f"status={status}")
-    if node:
-        parts.append(f"current step={node}")
+    # Said without the step's internal name: the narrator repeats what it is
+    # given, and "current step=start" reached people as an answer.
+    meaning = {
+        "ERROR": "the last run stopped on an error",
+        "COMPLETED": "no run is working on this incident",
+    }.get(status, "a run is working on this incident")
     timestamp = live_execution.get("timestamp")
     when = f" (as of {timestamp})" if timestamp else ""
-    return f"\nLive execution state right now: {', '.join(parts)}{when}\n"
+    return f"\nLive execution state right now: {meaning}{when}\n"
+
+
+def _unreported_specialists(agent_results: Dict[str, Any]) -> List[str]:
+    """Specialists with no report on the record, by the name a reader knows."""
+    if "single_agent" in agent_results:
+        return []
+    return [
+        label
+        for name, label in SPECIALIST_LABELS.items()
+        if name != "single_agent" and not agent_results.get(name)
+    ]
+
+
+_UNFINISHED_STATUSES = frozenset({"open", "investigating"})
+
+
+def _chat_stage(incident_status: str, still_running: bool) -> str:
+    if still_running:
+        return (
+            "A run is working on this incident right now — treat the 'Live "
+            "execution state' line below as the authoritative answer to any "
+            "'what's happening right now' / 'current status' question, since the "
+            "prior wrap-up summary and specialist findings below may predate it."
+        )
+    if str(incident_status or "").strip().lower() in _UNFINISHED_STATUSES:
+        return (
+            "The investigation of this incident has NOT finished, and it may "
+            "still be waiting for its turn. What is below is what is known so "
+            "far. Say that the investigation is still to come or under way "
+            "instead of presenting a conclusion or a list of checks for the "
+            "person to run in its place."
+        )
+    return (
+        "The investigation has already wrapped up and you're now in a "
+        "follow-up Q&A with the on-call engineer in the same incident chat."
+    )
+
+
+_CHAT_RULES = (
+    "\n\nHARD RULES:\n"
+    "- Each specialist's full report is below. Read all of them before you say "
+    "that something was not checked, not measured or not found, and say it only "
+    "when no report covers it. Never contradict a reading in a report: quote it "
+    "and name whose it is.\n"
+    "- A specialist listed under 'No report yet from' has not come back. That "
+    "is not a finding that nothing is wrong.\n"
+    "- WHAT HAS HAPPENED is the incident's own record of what was proposed, "
+    "approved, run and verified. A change was made only if it is there. When "
+    "it disagrees with an earlier message, the record is right.\n"
+    "- Sentinel carries out its own fixes. Each change to the cluster passes a "
+    "policy check first and, when the policy asks for it, an admin's approval. "
+    "Never say that you cannot make a planned change, and never say that a "
+    "change needs no approval unless the record says so.\n"
+    "- Asked for next steps, start with what Sentinel has planned or is doing, "
+    "then what only a person can do. Hand over commands to run by hand when "
+    "the person asks for them or the record says that a person has to act."
+)
 
 
 async def narrate_followup_answer(
@@ -1481,6 +1627,8 @@ async def narrate_followup_answer(
     recent_turns: Optional[List[Dict[str, Any]]] = None,
     tool_failures: Optional[Dict[str, List[Dict[str, str]]]] = None,
     live_execution: Optional[Dict[str, Any]] = None,
+    progress: Optional[Sequence[str]] = None,
+    recent_changes: str = "",
 ) -> str:
     fallback = _fallback_followup(question, prior_summary, live_execution)
     if not llm:
@@ -1492,20 +1640,21 @@ async def narrate_followup_answer(
     live_line = _format_live_execution_line(live_execution)
     summary_block = wrap_untrusted(
         "prior_supervisor_summary",
-        _truncate(prior_summary or "(no prior summary captured)", 2400),
+        _fit(
+            prior_summary or "(no prior summary captured)", PRIOR_SUMMARY_MAX_CHARS
+        ),
+        max_len=None,
     )
+    progress_block = wrap_untrusted(
+        "incident_record",
+        "\n".join(progress) if progress else "(nothing proposed or changed yet)",
+        max_len=None,
+    )
+    unreported = _unreported_specialists(agent_results)
     turns_block = _format_recent_turns_block(recent_turns)
 
     still_running = bool(live_execution and live_execution.get("status") == "RUNNING")
-    stage_framing = (
-        "The graph is still actively executing right now — treat the 'Live "
-        "execution state' line below as the authoritative answer to any "
-        "'what's happening right now' / 'current status' question, since the "
-        "prior wrap-up summary and specialist findings below may predate it."
-        if still_running
-        else "The investigation has already wrapped up and you're now in a "
-        "follow-up Q&A with the on-call engineer in the same incident chat."
-    )
+    stage_framing = _chat_stage(incident_status, still_running)
     system = (
         f"{_BASE_SUPERVISOR_TONE}\n\n"
         f"{stage_framing} "
@@ -1514,18 +1663,22 @@ async def narrate_followup_answer(
         "and the recent conversation turns below. Use the recent turns to "
         "resolve pronouns and references like 'it' or 'that' to what was "
         "actually discussed. If they ask 'what are the next steps' or 'give "
-        "me instructions', give a concrete, ordered list of actions a human "
-        "SRE can run right now, and call out anything risky. Never invent "
+        "me instructions', give a concrete, ordered list, and call out "
+        "anything risky. Never invent "
         "commands, services, or metric values that aren't in the inputs. If "
         "the inputs genuinely don't contain what they need, say so honestly "
         "and suggest the smallest next probe."
+        f"{_CHAT_RULES}"
     )
     user = (
         f"User's follow-up question: {question}\n\n"
         f"Incident objective: {objective}{status_line}{live_line}\n"
         f"Alert payload:\n{alert_block}\n\n"
         f"Evidence gathered in the original investigation:\n{findings_block}\n\n"
-        f"My prior wrap-up summary:\n---\n{summary_block}\n---\n\n"
+        + (f"No report yet from: {', '.join(unreported)}\n\n" if unreported else "")
+        + f"WHAT HAS HAPPENED (oldest first):\n{progress_block}\n\n"
+        + (f"{recent_changes}\n\n" if recent_changes else "")
+        + f"My prior wrap-up summary:\n---\n{summary_block}\n---\n\n"
         f"Recent conversation turns (oldest first):\n---\n{turns_block}\n---\n"
     )
     out = await _invoke_llm(llm, system, user)
@@ -1536,9 +1689,7 @@ def _fallback_followup(
     question: str, prior_summary: str, live_execution: Optional[Dict[str, Any]] = None
 ) -> str:
     if live_execution and live_execution.get("status") == "RUNNING":
-        node = live_execution.get("current_node")
-        if node:
-            return f"Still running — currently on step '{node}'. I'll have more once that finishes."
+        return "I'm still working on this one. I'll have more once this run finishes."
     if prior_summary:
         compact = _truncate(_clean(prior_summary), 600)
         return (

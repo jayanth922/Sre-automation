@@ -1,20 +1,22 @@
 import { Points } from "@/components/console/Report"
+import type { FixPhase } from "@/lib/account"
 import { ranActions } from "@/lib/actions"
 import type { ActReport } from "@/lib/why"
 
 const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 
 /** The actions the agent took, in order, ending with whether they worked. */
-export function Ran({ report, approved, awaiting }: { report: ActReport | null; approved?: string; awaiting: boolean }) {
-  const { ran, actions } = ranActions(report, approved)
-  if (actions.length === 0 && !awaiting) return null
+export function Ran({ report, approved, phase }: { report: ActReport | null; approved?: string; phase: FixPhase }) {
+  const { ran, actions } = ranActions(report, approved, phase === "running")
+  if (actions.length === 0 && !phase) return null
   const check = ran ? report?.verification : undefined
   const halted = report?.remediation_halted?.reason || report?.live_error
   const worked = check?.status === "RESOLVED"
+  const heading = ran ? "What it ran" : phase === "running" ? "Running now" : phase === "waiting" ? "Proposed fix" : "What it planned"
   return (
-    <section className="sx-remedy sx-ran" aria-label={ran ? "What it ran" : "Proposed fix"}>
-      <div className="h">{ran ? "What it ran" : awaiting ? "Proposed fix" : "What it planned"}</div>
-      {actions.length === 0 && <div className="sx-action"><div className="at">Sentinel has a fix ready</div></div>}
+    <section className="sx-remedy sx-ran" aria-label={heading}>
+      <div className="h">{heading}</div>
+      {actions.length === 0 && <div className="sx-action"><div className="at">{phase === "running" ? "Sentinel is running the approved fix" : "Sentinel has a fix ready"}</div></div>}
       {actions.map((a, i) => (
         <div className="sx-action" key={i}>
           <div className="top">
@@ -57,7 +59,8 @@ export function Ran({ report, approved, awaiting }: { report: ActReport | null; 
         </div>
       )}
       {halted && <div className="sx-dry">Stopped early: {halted}</div>}
-      {awaiting && <div className="sx-dry">{`Nothing has run yet. Reply "approve fix" in the incident's Slack thread to run it.`}</div>}
+      {!ran && phase === "running" && <div className="sx-dry">The result of each step, and whether the service recovered, will show here when the fix finishes.</div>}
+      {phase === "waiting" && <div className="sx-dry">{`Nothing has run yet. Reply "approve fix" in the incident's Slack thread to run it.`}</div>}
     </section>
   )
 }

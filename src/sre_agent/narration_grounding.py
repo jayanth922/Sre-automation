@@ -151,11 +151,31 @@ _PHASE_LABEL = {
 }
 
 
+# Said of a time that has not come, or of another incident: "once the incident
+# is resolved", "the previous incident is resolved". On 2026-12-27 the first of
+# those drew a correction telling the reader the incident was not closed.
+_NOT_ABOUT_NOW_RE = re.compile(
+    r"\b(?:(?:once|until|till|when|whenever|after|before|if|unless|as\s+soon\s+as)"
+    r"\s+(?:the\s+|this\s+|an?\s+)?|"
+    r"(?:previous|earlier|prior|last|other|another|that)\s+)$",
+    re.I,
+)
+_NOT_ABOUT_NOW_LOOKBEHIND = 24
+
+
+def _is_about_now(text: str, start: int) -> bool:
+    before = text[max(0, start - _NOT_ABOUT_NOW_LOOKBEHIND):start]
+    return _NOT_ABOUT_NOW_RE.search(before) is None
+
+
 def claimed_phases(text: str) -> List[str]:
     """Phases the text asserts as current, in the order they first appear."""
+    text = text or ""
     hits: List[str] = []
     for phase, pattern in _PHASE_CLAIMS:
-        if phase not in hits and pattern.search(text or ""):
+        if phase not in hits and any(
+            _is_about_now(text, match.start()) for match in pattern.finditer(text)
+        ):
             hits.append(phase)
     return hits
 

@@ -151,6 +151,23 @@ def test_a_forward_looking_sentence_is_not_a_claim_about_now():
     assert "The message above says" not in grounded
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The page stays up until the incident is resolved.",
+        "Once the incident is resolved, lower the threshold.",
+        "The previous incident is resolved.",
+    ],
+)
+def test_a_sentence_about_later_or_another_incident_is_not_corrected(text):
+    assert "The message above says" not in ground_narration(text, "awaiting_approval")
+
+
+def test_a_claim_about_now_is_still_corrected_next_to_one_about_later():
+    text = "Once the incident is resolved, rest. Good news: the incident is resolved."
+    assert "The message above says" in ground_narration(text, "awaiting_approval")
+
+
 def test_an_unknown_status_produces_no_claim_at_all():
     """A status this module does not recognise is not licence to assert
     anything about the incident."""
