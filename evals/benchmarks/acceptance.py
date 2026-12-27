@@ -25,6 +25,10 @@ the verdict is INCOMPLETE without it.
 
 `ACCEPT_TOGETHER` names the scenarios run at once; empty leaves them out.
 
+With `BENCH_AWAIT_HUMAN_APPROVAL=1` nobody here approves anything: a person
+decides each proposal in Slack, and the approvals check reads what was recorded.
+The race between approvers is then left out.
+
 `ACCEPT_API_EXEC` is the command that runs Python inside the API container.
 The evidence goes to `reports/acceptance-<run>.jsonl` (requests, without bodies
 or credentials) and `.json` (the verdict).
@@ -438,7 +442,9 @@ def check_isolation(recorder: Recorder) -> dict[str, list[str]]:
     }
 
 
-def check_approvals(traffic: Traffic, truth: dict[str, Any], *, expect_win: bool = True) -> dict[str, list[str]]:
+def check_approvals(
+    traffic: Traffic, truth: dict[str, Any], *, expect_win: bool = True, decider: str = "harness"
+) -> dict[str, list[str]]:
     bad: list[str] = []
     wins: Counter = Counter()
     for race in traffic.races:
@@ -461,7 +467,7 @@ def check_approvals(traffic: Traffic, truth: dict[str, Any], *, expect_win: bool
         for approval in incident["approvals"]:
             if approval["status"] == "approved":
                 approved_hashes[(key, approval["action_hash"])] += 1
-                if approval["decided_by"] != "harness":
+                if approval["decided_by"] != decider:
                     bad.append(f"proposal {approval['id'][:8]} is recorded as decided by {approval['decided_by']}")
     bad += [f"incident {k[:8]}: one plan was approved {n} times" for (k, _), n in approved_hashes.items() if n > 1]
     approved = Counter(k for k, _ in approved_hashes)
@@ -473,11 +479,17 @@ def check_approvals(traffic: Traffic, truth: dict[str, Any], *, expect_win: bool
     for write in truth["writes"]:
         if write["human_approved"] and not approved[write["incident_id"]]:
             bad.append(f"{write['action']} {write['target']} ran as approved with no approval on file")
+    if decider == "human":
+        missing = [] if approved else ["no proposal was approved by a person"]
+        decided = f"{sum(approved.values())} approved by a person"
+    else:
+        missing = [] if traffic.races else ["no proposal was raced"]
+        decided = f"{len(traffic.races)} raced; won by dashboard {wins['dashboard']}, Slack {wins['Slack']}"
     return {
         "bad": bad,
-        "missing": [] if traffic.races else ["no proposal was raced"],
+        "missing": missing,
         "seen": [
-            f"{len(traffic.races)} raced; won by dashboard {wins['dashboard']}, Slack {wins['Slack']}",
+            decided,
             f"{len(truth['writes'])} live writes",
         ],
     }
@@ -637,13 +649,14 @@ async def judge(
     scenarios: list = (),
     together: Optional[list] = None,
     rehearsal: bool = False,
+    decider: str = "harness",
 ) -> Checks:
     truth = await traffic.inside({"op": "snapshot", "cluster_id": traffic.owner.cluster_id, "since": since})
     checks = Checks()
     if not rehearsal:
         checks.note("outcome", **check_outcome(truth, list(grades), quiet_criteria(), list(scenarios)))
     checks.note("isolation", **check_isolation(traffic.recorder))
-    checks.note("approvals", **check_approvals(traffic, truth, expect_win=not rehearsal))
+    checks.note("approvals", **check_approvals(traffic, truth, expect_win=not rehearsal, decider=decider))
     checks.note("spend", **check_spend(traffic, truth))
     checks.note("settings", **check_settings(truth, ran=not rehearsal))
     checks.note("traffic", **check_traffic(traffic.recorder))
@@ -672,8 +685,8 @@ async def main(rehearse: Optional[float]) -> int:
     import sre_bench
     from fixtures import resolve_credentials
 
-    if not rehearse and not sre_bench.AUTO_APPROVE:
-        sys.exit("the approval race needs BENCH_AUTO_APPROVE=1")
+    if not rehearse and sre_bench.AUTO_APPROVE == sre_bench.AWAIT_HUMAN_APPROVAL:
+        sys.exit("set BENCH_AUTO_APPROVE=1 for the approval race, or BENCH_AWAIT_HUMAN_APPROVAL=1 to decide in Slack")
     if rehearse and not (await container({"op": "spend"}))["halted"]:
         sys.exit("a rehearsal costs nothing only while spend is halted; halt it first")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -752,7 +765,12 @@ async def _trials(traffic: Traffic, sre_bench, since: str) -> Checks:
     with contextlib.suppress(FileNotFoundError), open(sre_bench.GRADER_RESULTS_PATH) as lines:
         grades = [g for g in map(json.loads, lines) if g["recorded_at"] >= since]
     checks = await judge(
-        traffic, since, grades=grades, scenarios=[s.name for s in sre_bench.SCENARIOS], together=together
+        traffic,
+        since,
+        grades=grades,
+        scenarios=[s.name for s in sre_bench.SCENARIOS],
+        together=together,
+        decider="human" if sre_bench.AWAIT_HUMAN_APPROVAL else "harness",
     )
     if together is not None:
         graded = {t["scenario"]: t["criteria"] for t in together if t["criteria"]}

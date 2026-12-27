@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import socket
@@ -543,6 +544,33 @@ def test_the_approval_check_catches_each_way_to_approve_twice():
     human = _truth()
     human["incidents"]["i"]["approvals"][0]["decided_by"] = "human"
     assert _state(check(_traffic(), human)) == "FAIL"
+
+
+def test_a_run_a_person_approves_wants_a_person_on_every_approval():
+    def check(truth):
+        return _state(acceptance.check_approvals(_traffic(races=[]), truth, decider="human"))
+
+    assert check(_truth()) == "FAIL"  # the harness decided it
+    human = _truth()
+    human["incidents"]["i"]["approvals"][0]["decided_by"] = "human"
+    assert check(human) == "PASS"
+    twice = copy.deepcopy(human)
+    twice["writes"] *= 2
+    assert check(twice) == "FAIL"
+    nobody = _truth()
+    nobody["incidents"]["i"]["approvals"] = []
+    nobody["writes"] = []
+    assert check(nobody) == "INCOMPLETE"
+
+
+@pytest.mark.parametrize("both", (True, False))
+def test_a_paid_run_needs_exactly_one_way_to_approve(monkeypatch, both):
+    import sre_bench
+
+    monkeypatch.setattr(sre_bench, "AUTO_APPROVE", both)
+    monkeypatch.setattr(sre_bench, "AWAIT_HUMAN_APPROVAL", both)
+    with pytest.raises(SystemExit, match="BENCH_AWAIT_HUMAN_APPROVAL"):
+        asyncio.run(acceptance.main(None))
 
 
 def test_the_spend_check_reads_the_peak_and_not_only_the_end():

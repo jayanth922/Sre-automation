@@ -101,7 +101,7 @@ one or two paid runs, with approval.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `a2a-card-address` (ask first): the agent card's address behind
-   the dashboard. `1ee265d` is live; tool servers and A2A reads pass there.
-2. Ask approval for the paid run (now 10 incidents), and for each real GitHub
-   write. The owner has turned on **Running fixes** and model routing.
+1. Merge and deploy `browser-final-run` (ask first). `9fc9ebb` is live.
+2. Ask approval for the paid run (10 incidents), and each real GitHub write. It is
+   driven through a real browser and approved in Slack, `APPROVAL=human`
+   (DECISIONS.md, 2026-12-26).
