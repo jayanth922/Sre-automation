@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { accountSentence, accountSpans, actionText, totalText } from "./account.ts"
+import { accountSentence, accountSpans, actionText, totalText, unanswered } from "./account.ts"
 import type { ActReport, ApprovalRecord, TimelineEventLite } from "./why.ts"
 
 const T0 = Date.UTC(2026, 11, 20, 10, 0, 0)
@@ -65,4 +65,9 @@ test("an open incident runs to now", () => {
 test("calling a person is not reported as a fix", () => {
   const paged = { live_results: [{ action_type: "escalate", target: "payment-service", status: "EXECUTED" }] } as unknown as ActReport
   assert.equal(accountSentence(inc(), paged, false), "Sentinel changed nothing and asked a person to step in. The incident is now closed.")
+})
+
+test("a missing answer reads as not yet while the agent works, and as none afterwards", () => {
+  assert.equal(unanswered("investigating").fix, "Nothing has been changed so far.")
+  assert.equal(unanswered("resolved").fix, "No change was made.")
 })

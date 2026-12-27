@@ -101,7 +101,7 @@ one or two paid runs, with approval.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `runbook-read-retry` (ask first); the first launch stopped in
-   its free checks on a Notion 429 this fixes ($0 spent). `15475e7` is live.
+1. Merge and deploy `checkpoint-setup-at-start` (ask first); the second launch
+   deadlocked on it ($0 spent). `0aa56f6` is live.
 2. Launch the approved paid run (10 incidents, $18 cap) in a real browser, fixes
    approved in Slack (DECISIONS.md, 2026-12-26). Ask for each real GitHub write.

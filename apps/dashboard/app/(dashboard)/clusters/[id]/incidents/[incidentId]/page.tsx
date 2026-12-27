@@ -26,7 +26,7 @@ import {
   statusBadge,
   timeAgo,
 } from "@/lib/console"
-import { accountSentence, accountSpans, actionText, executedActions, totalText } from "@/lib/account"
+import { accountSentence, accountSpans, actionText, executedActions, totalText, unanswered } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
 import { reportParts, sentences, symptom } from "@/lib/plain"
 import {
@@ -509,7 +509,7 @@ export default function IncidentConsolePage() {
         answers={[
           {
             q: "Cause",
-            a: cause ? <Points points={sentences(cause)} /> : "The agent has not named a cause.",
+            a: cause ? <Points points={sentences(cause)} /> : unanswered(inc.status).cause,
             note: short || topCause ? "This is the agent’s diagnosis, not a confirmed fact." : undefined,
           },
           {
@@ -518,7 +518,7 @@ export default function IncidentConsolePage() {
               ? executed.map((x) => upper(actionText(x, "done"))).join(". ")
               : planned.length > 0
                 ? planned.map((x) => upper(actionText(x, "todo"))).join(". ")
-                : "No change was made.",
+                : unanswered(inc.status).fix,
             note: closedBy
               ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}`
               : undefined,
@@ -527,7 +527,7 @@ export default function IncidentConsolePage() {
             q: "Did it work?",
             a: verification
               ? <><span className={`sx-badge ${liveStatusTone(verification.status === "RESOLVED" ? "OK" : verification.status)}`}>{verification.status === "RESOLVED" ? "Recovered" : upper((verification.status || "unknown").toLowerCase())}</span></>
-              : executed.length > 0 ? "No recovery check was recorded." : "Nothing ran, so there is nothing to check.",
+              : executed.length > 0 ? "No recovery check was recorded." : unanswered(inc.status).worked,
             note: verification?.detail ? upper(verification.detail) : undefined,
           },
         ]}

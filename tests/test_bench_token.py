@@ -241,3 +241,80 @@ def test_no_request_site_still_interpolates_the_token_object():
     source = (BENCHMARKS / "sre_bench.py").read_text()
 
     assert 'f"Bearer {jwt}"' not in source
+
+
+# --- Many requests, one token -------------------------------------------------
+
+
+def _refusal(runner):
+    request = runner.httpx.Request("POST", "http://api/auth/token")
+    return runner.httpx.HTTPStatusError(
+        "429", request=request, response=runner.httpx.Response(429, request=request)
+    )
+
+
+def test_requests_that_find_the_token_due_together_log_in_once(runner, monkeypatch):
+    """Each one logging in for itself is what met the five-a-minute limit."""
+    clock = _Clock(datetime(2026, 12, 27, 3, 15, tzinfo=timezone.utc))
+    logins = []
+
+    async def _slow_login(client, creds):
+        logins.append(clock.now)
+        await asyncio.sleep(0)
+        return _jwt(clock.now + timedelta(minutes=15))
+
+    monkeypatch.setattr(runner, "_login", _slow_login)
+    monkeypatch.setattr(runner, "datetime", _PatchedDatetime(clock))
+    token = runner._Token(client=None, creds=None)
+
+    async def together():
+        return await asyncio.gather(*(token.value() for _ in range(25)))
+
+    assert len(set(asyncio.run(together()))) == 1
+    assert len(logins) == 1
+
+
+def test_a_refused_renewal_keeps_the_working_token_and_does_not_hammer(runner, monkeypatch):
+    clock = _Clock(datetime(2026, 12, 27, 3, 15, tzinfo=timezone.utc))
+    logins = []
+
+    async def _login(client, creds):
+        logins.append(clock.now)
+        if len(logins) > 1:
+            raise _refusal(runner)
+        return _jwt(clock.now + timedelta(minutes=15))
+
+    monkeypatch.setattr(runner, "_login", _login)
+    monkeypatch.setattr(runner, "datetime", _PatchedDatetime(clock))
+    token = runner._Token(client=None, creds=None)
+
+    first = asyncio.run(token.value())
+    clock.advance(timedelta(minutes=10))
+    assert {asyncio.run(token.value()) for _ in range(50)} == {first}
+    assert len(logins) == 2
+
+    # Once the old token is dead there is nothing to fall back on: say so.
+    clock.advance(timedelta(minutes=6))
+    for _ in range(50):
+        with pytest.raises(runner.httpx.HTTPStatusError):
+            asyncio.run(token.value())
+    assert len(logins) == 3
+
+
+def test_a_login_works_again_after_the_pause(runner, monkeypatch):
+    clock = _Clock(datetime(2026, 12, 27, 3, 15, tzinfo=timezone.utc))
+    answers = [_refusal(runner), None]
+
+    async def _login(client, creds):
+        if refusal := answers.pop(0):
+            raise refusal
+        return _jwt(clock.now + timedelta(minutes=15))
+
+    monkeypatch.setattr(runner, "_login", _login)
+    monkeypatch.setattr(runner, "datetime", _PatchedDatetime(clock))
+    token = runner._Token(client=None, creds=None)
+
+    with pytest.raises(runner.httpx.HTTPStatusError):
+        asyncio.run(token.value())
+    clock.advance(runner._LOGIN_PAUSE)
+    assert asyncio.run(token.value())

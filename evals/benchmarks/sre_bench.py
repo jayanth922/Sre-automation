@@ -441,6 +441,9 @@ _TOKEN_RENEW_FRACTION = 0.6
 # cost of renewing too often is one cheap request, the cost of renewing too
 # late is a dead campaign.
 _TOKEN_FALLBACK_LIFETIME = timedelta(minutes=5)
+# How long to leave the login route alone after it refused. It allows five
+# logins a minute from one address, so an immediate retry is refused as well.
+_LOGIN_PAUSE = timedelta(seconds=20)
 
 
 def _token_lifetime(token: str, issued_at: datetime) -> Optional[timedelta]:
@@ -480,12 +483,30 @@ class _Token:
         self._creds = creds
         self._value: Optional[str] = None
         self._renew_at = datetime.min.replace(tzinfo=timezone.utc)
+        self._expires_at = self._renew_at
+        self._refused: Optional[Exception] = None
+        # Many requests share one token. Unlocked, each one that found it due
+        # logged in for itself, and together they met the login rate limit.
+        self._lock = asyncio.Lock()
 
     async def value(self) -> str:
-        if self._value is None or datetime.now(timezone.utc) >= self._renew_at:
-            await self._renew()
+        if datetime.now(timezone.utc) >= self._renew_at:
+            async with self._lock:
+                if datetime.now(timezone.utc) >= self._renew_at:
+                    await self._renew_or_keep()
+        if datetime.now(timezone.utc) >= self._expires_at and self._refused is not None:
+            raise self._refused
         assert self._value is not None
         return self._value
+
+    async def _renew_or_keep(self) -> None:
+        """Renew; when the login fails, keep a token that still works and wait."""
+        try:
+            await self._renew()
+            self._refused = None
+        except httpx.HTTPError as exc:
+            self._refused = exc
+            self._renew_at = datetime.now(timezone.utc) + _LOGIN_PAUSE
 
     async def headers(self) -> dict:
         return {"Authorization": f"Bearer {await self.value()}"}
@@ -503,6 +524,7 @@ class _Token:
                 "this host and the API before running a campaign"
             )
         self._value = value
+        self._expires_at = issued_at + lifetime
         self._renew_at = issued_at + lifetime * _TOKEN_RENEW_FRACTION
 
 

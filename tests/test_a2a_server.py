@@ -212,7 +212,6 @@ async def _sentinel(monkeypatch):
         async def enqueue(*, db, **job):
             if world.queue_broken:
                 raise RuntimeError("queue is down")
-            queued.append(job)
             db.add(
                 models.Job(
                     cluster_id=job["cluster_id"], incident_id=job["incident_id"],
@@ -220,6 +219,7 @@ async def _sentinel(monkeypatch):
                 )
             )
             await db.commit()
+            queued.append(job)  # after the commit: a test that sees it may finish it
 
         monkeypatch.setattr("sre_agent.job_worker.enqueue_and_kick", enqueue)
 

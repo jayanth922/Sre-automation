@@ -826,6 +826,9 @@ async def get_incident_status(
     """
     Get the current status of the LangGraph execution for this incident.
     """
+    # The page polls this, and building the agent can take a while. Give the
+    # connection back first, or the polls waiting here empty the pool.
+    await db.commit()
     try:
         graph = await get_agent_graph(owned_incident.cluster_id)
     except HTTPException as exc:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -184,10 +185,34 @@ def test_without_a_model_a_recorded_pause_is_still_not_readable(monkeypatch):
         incident.cluster_id = uuid.uuid4()
         return asyncio.run(
             mission_control.get_incident_status(
-                str(incident.id), user=object(), db=object(), owned_incident=incident
+                str(incident.id), user=object(), db=AsyncMock(), owned_incident=incident
             )
         )
 
     assert status(models.IncidentStatus.INVESTIGATING)["status"] == "NOT_STARTED"
     with pytest.raises(HTTPException):
         status(models.IncidentStatus.AWAITING_APPROVAL)
+
+
+def test_a_status_poll_gives_its_connection_back_before_waiting_for_the_agent(monkeypatch):
+    """Polls that kept a transaction open while the agent was built emptied the pool."""
+    from sre_agent.api.v1 import mission_control
+
+    order = []
+    db = AsyncMock()
+    db.commit.side_effect = lambda: order.append("connection returned")
+
+    async def _build(cluster_id):
+        order.append("agent built")
+        raise _no_model()
+
+    monkeypatch.setattr(mission_control, "get_agent_graph", _build)
+    incident = _Incident()
+    incident.cluster_id = uuid.uuid4()
+    asyncio.run(
+        mission_control.get_incident_status(
+            str(incident.id), user=object(), db=db, owned_incident=incident
+        )
+    )
+
+    assert order == ["connection returned", "agent built"]
