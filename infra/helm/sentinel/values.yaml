@@ -60,27 +60,23 @@ llm:
 
 # ── MCP tool servers ──────────────────────────────────────────────────────────
 mcp:
-  # Bring your own: a JSON object of client-run MCP servers, merged with the
-  # built-in edge servers. Example:
-  #   extraServersJson: '{"my-tool":{"url":"http://my-tool.ns:9000/sse","transport":"sse"}}'
-  extraServersJson: ""
   # The built-in edge tool servers shipped with the chart. Disable any you don't
-  # want, or set edge.enabled=false to run none and rely entirely on your own.
+  # want, or set edge.enabled=false to run none.
   edge:
     enabled: true
     resources:
       requests: { cpu: "25m", memory: "96Mi" }
       limits: { cpu: "500m", memory: "512Mi" }
     servers:
-      - { name: mcp-k8s, image: mcp-k8s, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-executor, image: mcp-executor,
+      - { name: mcp-k8s, image: mcp-k8s, token: K8S, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-executor, image: mcp-executor, token: EXECUTOR,
           configEnv: [ EXECUTOR_MIN_REPLICAS, SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-prometheus, image: mcp-prometheus, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-loki, image: mcp-loki, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
-      - { name: mcp-github, image: mcp-github }
-      - { name: mcp-github-exec, image: mcp-github-exec }
-      - { name: mcp-runbooks, image: mcp-runbooks }
-      - { name: mcp-sandbox, image: mcp-sandbox, serviceAccount: sandbox,
+      - { name: mcp-prometheus, image: mcp-prometheus, token: METRICS, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-loki, image: mcp-loki, token: LOGS, configEnv: [ SENTINEL_TENANT_URL_DENY_PRIVATE, SENTINEL_TENANT_URL_ALLOWED_HOSTS ] }
+      - { name: mcp-github, image: mcp-github, token: GITHUB }
+      - { name: mcp-github-exec, image: mcp-github-exec, token: GITHUB_EXEC }
+      - { name: mcp-runbooks, image: mcp-runbooks, token: RUNBOOKS }
+      - { name: mcp-sandbox, image: mcp-sandbox, token: SANDBOX, serviceAccount: sandbox,
           configEnv: [ SANDBOX_NAMESPACE, SANDBOX_ALLOWED_IMAGES, SANDBOX_MAX_ACTIVE_DEADLINE_SECONDS ] }
 
 # ── URLs saved by cluster admins ─────────────────────────────────────────────

@@ -6,6 +6,7 @@ import { useParams } from "next/navigation"
 import { api, useAuth } from "@/lib/auth-context"
 import { useCluster } from "@/components/console/ClusterContext"
 import { ConsolePage } from "@/components/console/ConsolePage"
+import { AgentAccess } from "@/components/console/AgentAccess"
 import { BreakGlassControl } from "@/components/console/BreakGlass"
 import { LiveFixesControl } from "@/components/console/LiveFixes"
 import { RemoveClusterControl } from "@/components/console/RemoveCluster"
@@ -444,6 +445,8 @@ export default function SettingsPage() {
                   <Link className="sx-link" href={`/clusters/${id}/team#connections`}>Team page</Link>.
                 </p>
               </div>
+
+              <AgentAccess clusterId={id} isAdmin={isAdmin} />
             </div>
           )}
 

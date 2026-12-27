@@ -904,7 +904,7 @@ async def build_mcp_tool_caller(
     *,
     uri: Optional[str] = None,
 ):
-    """Build a generic async tool_caller bound to any MCP (SSE) server.
+    """Build a generic async tool_caller bound to one MCP server.
 
     Lazily imports the MCP adapter so importing this module stays dependency-light.
     Returns an async ``(tool_name, args) -> result`` callable.
@@ -915,18 +915,14 @@ async def build_mcp_tool_caller(
 
     from langchain_mcp_adapters.client import MultiServerMCPClient  # lazy
 
-    from .multitenant.relay_auth import relay_headers
+    from langchain_core.tools import ToolException
 
+    from .mcp_transport import http_connection
+
+    # The cluster's own credentials: a write lands on the system the
+    # investigation read, and so does the proof of recovery.
     client = MultiServerMCPClient(
-        {
-            server_name: {
-                "url": endpoint,
-                "transport": "sse",
-                # The cluster's own credentials: a write lands on the system
-                # the investigation read, and so does the proof of recovery.
-                "headers": relay_headers(server_name, execution_context),
-            }
-        }
+        {server_name: http_connection(server_name, endpoint, execution_context)}
     )
     tools = await client.get_tools()
     by_name = {getattr(t, "name", ""): t for t in tools}
@@ -935,9 +931,14 @@ async def build_mcp_tool_caller(
         tool = by_name.get(tool_name)
         if tool is None:
             raise RuntimeError(f"tool '{tool_name}' not found (available: {sorted(by_name)})")
-        if hasattr(tool, "ainvoke"):
-            return await tool.ainvoke(args)
-        return tool.invoke(args)
+        try:
+            if hasattr(tool, "ainvoke"):
+                return await tool.ainvoke(args)
+            return tool.invoke(args)
+        except ToolException as failure:
+            # The server ran and marked its own answer as a failure (`isError`).
+            # Its words hold the status every caller here reads.
+            return str(failure)
 
     _caller.mcp_client = client
     return _caller

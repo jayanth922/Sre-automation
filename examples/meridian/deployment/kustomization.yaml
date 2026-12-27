@@ -3,12 +3,8 @@ kind: Kustomization
 # Do not set `namespace:` here — the base manifests already pin Sentinel to
 # `sentinel`, and the Meridian actuator Role/RoleBinding must live in `meridian`.
 resources:
-  - ../../k8s
+  - ../../../infra/k8s
 patches:
-  - path: patch-config.yaml
-    target:
-      kind: ConfigMap
-      name: sentinel-config
   - path: patch-ns.yaml
     target:
       group: rbac.authorization.k8s.io

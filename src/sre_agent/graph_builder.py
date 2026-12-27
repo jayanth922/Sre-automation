@@ -6,6 +6,8 @@ import logging
 import os
 import secrets
 from datetime import datetime, timezone
+from itertools import zip_longest
+from time import perf_counter
 from typing import Any, Dict, List, Literal, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -26,6 +28,7 @@ from .agent_nodes import (
     create_single_agent,
     retain_earlier_round,
 )
+from .evidence_grounding import ground_analysis
 from .agent_state import (
     AFFECTED_SERVICE_RULE,
     FAULT_MODE_CHOICE_RULE,
@@ -2079,6 +2082,7 @@ async def _emit_hypotheses(
     truncated: bool = False,
     deeper_agents: Any = (),
     error_type: Optional[str] = None,
+    grounding: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Keep one reflection's ranking on the timeline.
 
@@ -2119,7 +2123,13 @@ async def _emit_hypotheses(
             ]
             payload.update(
                 alternatives_reported=alternatives is not None,
-                evidence=[item.model_dump() for item in analysis.evidence],
+                evidence=[
+                    {**item.model_dump(), **({"check": verdict} if verdict else {})}
+                    for item, verdict in zip_longest(
+                        analysis.evidence, (grounding or {}).get("citations") or ()
+                    )
+                ],
+                evidence_check=(grounding or {}).get("status"),
                 unknowns=list(analysis.unknowns),
                 decisive_unknowns=list(analysis.decisive_unknowns),
                 output_cut_off=truncated,
@@ -2511,12 +2521,14 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
                 "ReflectorNode: not re-asking %s; every tool call they made failed",
                 ", ".join(sorted(without_tools)),
             )
+        grounding = await ground_analysis(state, analysis)
         await _emit_hypotheses(
             state,
             status="ranked",
             analysis=analysis,
             truncated=truncated,
             deeper_agents=deeper_agents,
+            grounding=grounding,
         )
         if next_node == "investigation_swarm":
             logger.info(
@@ -2530,6 +2542,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
                 "metadata": {
                     **state.get("metadata", {}),
                     "deeper_investigation_agents": deeper_agents,
+                    "evidence_grounding": grounding,
                     "llm_provider": llm_provider,
                 },
                 "thought_traces": traces,
@@ -2542,6 +2555,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
                 "ooda_phase": "DECIDE",
                 "metadata": {
                     **state.get("metadata", {}),
+                    "evidence_grounding": grounding,
                     "llm_provider": llm_provider,
                 },
                 "thought_traces": traces,
@@ -2562,6 +2576,7 @@ async def _reflector_node(state: AgentState) -> Dict[str, Any]:
             "ooda_phase": "DECIDE",
             "metadata": {
                 **state.get("metadata", {}),
+                "evidence_grounding": None,
                 "llm_provider": llm_provider,
             },
             "thought_traces": traces,
@@ -3244,6 +3259,39 @@ def _observed(node_name: str, fn):
     return wrapped
 
 
+def _agent_span(agent_name: str, agent: Any):
+    """Record each run of a specialist as an OpenTelemetry ``invoke_agent`` span.
+
+    Wrapped once where the specialist is built, so a lane asked alone, in the
+    team, in the pre-scan or for a second look is recorded the same way.
+    """
+
+    async def invoke(state: AgentState) -> Dict[str, Any]:
+        from .trace_evidence import record_span_from_state
+
+        started, status = perf_counter(), "error"
+        try:
+            result = await agent(state)
+            failures = (result or {}).get("agent_tool_failures") or {}
+            broke = any(
+                item.get("tool") == "agent_execution"
+                for item in failures.get(agent_name) or ()
+            )
+            status = "error" if broke else "success"
+            return result
+        finally:
+            record_span_from_state(
+                state,
+                span_kind="agent",
+                name=f"invoke_agent {agent_name}",
+                status=status,
+                duration_ms=(perf_counter() - started) * 1000,
+                attributes={"gen_ai.agent.name": agent_name},
+            )
+
+    return invoke
+
+
 def build_multi_agent_graph(
     tools: List[BaseTool],
     llm_provider: str = "anthropic",
@@ -3340,6 +3388,14 @@ def build_multi_agent_graph(
             llm_router_enabled=llm_router_enabled,
             **llm_kwargs,
         )
+
+    logs_agent = _agent_span("logs_agent", logs_agent)
+    metrics_agent = _agent_span("metrics_agent", metrics_agent)
+    runbooks_agent = _agent_span("runbooks_agent", runbooks_agent)
+    github_agent = _agent_span("github_agent", github_agent)
+    kubernetes_agent = _agent_span("kubernetes_agent", kubernetes_agent)
+    if single_agent is not None:
+        single_agent = _agent_span("single_agent", single_agent)
 
     # Store agents and tools in a way that nodes can access them
     # Add nodes to the graph

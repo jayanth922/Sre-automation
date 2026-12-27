@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import ADDITIVE_WRITE, EdgeMCP, IDEMPOTENT_WRITE, READ_ONLY
 
 from guardrails import guardrail_check, resource_envelope, sandbox_namespace
 
@@ -143,10 +143,10 @@ def _job_manifest(
 
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
-mcp = FastMCP("sandbox-real-mcp-server", host=host, port=port)
+mcp = EdgeMCP("sandbox-real-mcp-server", host=host, port=port, status_field=True)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def sandbox_health() -> str:
     """Report sandbox connectivity and the operator-configured safety envelope."""
     api = _batch_api()
@@ -164,7 +164,7 @@ async def sandbox_health() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE_WRITE)
 async def sandbox_provision(
     image: str,
     command: List[str],
@@ -204,7 +204,7 @@ async def sandbox_provision(
         )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def sandbox_status(job_name: str, namespace: str = "sentinel-sandbox") -> str:
     """Report a sandbox Job's lifecycle status: PENDING/RUNNING/SUCCEEDED/FAILED/NOT_FOUND."""
     api = _batch_api()
@@ -242,7 +242,7 @@ async def sandbox_status(job_name: str, namespace: str = "sentinel-sandbox") -> 
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def sandbox_logs(job_name: str, namespace: str = "sentinel-sandbox", tail_lines: int = 500) -> str:
     """Fetch the logs of a sandbox Job's pod (the log evidence being diffed)."""
     core = _core_api()
@@ -280,7 +280,7 @@ async def sandbox_logs(job_name: str, namespace: str = "sentinel-sandbox", tail_
         )
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def sandbox_teardown(job_name: str, namespace: str = "sentinel-sandbox") -> str:
     """Delete a sandbox Job and its pods. Idempotent — a missing Job is OK."""
     api = _batch_api()
@@ -310,5 +310,5 @@ if __name__ == "__main__":
         _initialize_client()
     except Exception as e:
         logger.warning(f"Deferred client init (will retry lazily): {e}")
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

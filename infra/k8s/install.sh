@@ -43,10 +43,16 @@ if [[ ! -f infra/k8s/secret.yaml ]]; then
   echo "▶ Generating infra/k8s/secret.yaml..."
   (
     umask 077
-    sed -e "s|change-me-secret-key|$(openssl rand -hex 32)|" \
+    service_token="$(openssl rand -hex 32)"
+    server_tokens=()
+    for server in k8s executor metrics logs github github_exec runbooks; do
+      token="$(printf 'sentinel-mcp:%s:%s' "$server" "$service_token" | openssl dgst -sha256 | sed 's/.* //')"
+      server_tokens+=(-e "s|change-me-$server-token|$token|")
+    done
+    sed "${server_tokens[@]}" -e "s|change-me-secret-key|$(openssl rand -hex 32)|" \
       -e "s|change-me-postgres-password|$(openssl rand -hex 16)|" \
       -e "s|change-me-encryption-key|$(openssl rand -base64 32 | tr '+/' '-_')|" \
-      -e "s|change-me-service-token|$(openssl rand -hex 32)|" \
+      -e "s|change-me-service-token|$service_token|" \
       infra/k8s/secret.example.yaml >infra/k8s/secret.yaml.tmp
     mv infra/k8s/secret.yaml.tmp infra/k8s/secret.yaml
   )

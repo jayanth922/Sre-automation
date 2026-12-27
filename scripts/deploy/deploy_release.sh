@@ -82,6 +82,9 @@ edge_services=(
 docker network inspect sre-shared-network > /dev/null 2>&1 ||
   docker network create sre-shared-network > /dev/null
 "${platform[@]}" pull "${platform_services[@]}"
+# Each tool server's own token; compose will not start one without it.
+python3 "$ROOT/src/sre_agent/mcp_server_tokens.py" write \
+  "$ROOT/.env" "$ROOT/services/edge_mcp_servers/.env"
 "${edge[@]}" pull "${edge_services[@]}"
 # Fresh containers, so nothing patched into an old one survives the deploy.
 "${edge[@]}" up -d --no-build --force-recreate "${edge_services[@]}"

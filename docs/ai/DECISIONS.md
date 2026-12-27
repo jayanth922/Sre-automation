@@ -588,7 +588,7 @@
   (`sre-shared-network`, service alias `shared-edge-network`, created once
   via `docker network create sre-shared-network`). `sre-agent-api` and
   `temporal-worker` reach each MCP server by container name
-  (`http://mcp-k8s:3000/sse`, etc. — see `.env.example`). Each MCP server's
+  (`http://mcp-k8s:3000/mcp`, etc. — see `.env.example`). Each MCP server's
   host-published port stays `127.0.0.1:<port>:3000`.
 - **Reason:** the two compose files are independent Compose projects/
   networks. On Docker-in-Docker (this project's Codespace), a container in
@@ -3350,3 +3350,73 @@ pages; only the cited runbook title changed, and those pins were accepted.
 `audit_runbook_controls.py` was removed, because every control deleted a sentence
 from an old file; `test_runbook_scenario_coverage.py` holds that each v3 scenario
 that needs a fix has one. A page must say what an empty query result means.
+
+## Tool servers speak stateless Streamable HTTP, each with its own token (2026-12-26)
+
+**Decision.** All eight MCP servers serve `/mcp` over Streamable HTTP with no
+session, on the `mcp` 1.x SDK. `mcp_runtime.EdgeMCP` is the one server class: a
+tool without a read-only or write label stops the server from starting, and a
+failed call is an MCP error (`isError`) with its original text. Each server has
+its own token, derived from `MCP_SERVICE_TOKEN` (`mcp_server_tokens.py`; the Helm
+chart computes the same value). Containers run as uid 1000 with no capabilities.
+
+**Reason.** HTTP+SSE has been deprecated since the 2025-03-26 spec. One shared
+token meant that a leak from the log server also opened the executor.
+
+**Consequences.** Labels only tighten: a tool labelled as a write is refused during
+an investigation even if nobody listed it, and a "read-only" label proves nothing.
+Saved `/sse` addresses are rewritten to `/mcp`. The trace id reaches the server
+logs; baggage never does. Redirects are not followed, so credentials stay put.
+
+**Rejected.** The 2.x SDK: `langchain-mcp-adapters` requires `mcp<2`. Move when it
+allows 2.x; the servers already keep no session, as the 2026-07-28 spec asks.
+
+## Other agents may ask, never approve (2026-12-26)
+
+**Decision.** Sentinel serves A2A 1.0 (`a2a_server.py`). Each cluster has one peer
+token, shown to its admin. A peer can start an investigation, follow it and cancel
+its own; it cannot approve, steer or read anyone else's. Ten new requests an hour.
+
+**Reason.** The owner asked for agent-to-agent communication to the industry
+standard, and for the supervisor alone to do the reasoning.
+
+**Consequences.** Peer text is untrusted and never becomes a label or an
+instruction. A blocking call waits 150 s, under the dashboard proxy's 180 s, then
+returns the task to follow.
+
+**Rejected.** Calling out to other agents, push notifications, the extended card and
+signed cards: each adds a way in or out that nothing here needs yet.
+
+## A cited source must match a call that ran (2026-12-26)
+
+**Decision.** `evidence_grounding.py` looks up each source a diagnosis cites in the
+recorded tool calls and marks the ones not found. If none is found, a live change
+needs a person. If a record cannot be read the result is "unchecked" and accuses nobody.
+
+**Reason.** Studies of agent runs find conclusions their own record does not support.
+The check is plain matching: a second model could be wrong in the same way.
+
+**Consequences.** It proves the source was read, not that it supports the claim.
+Tests build stored records with the real encoder: a hand-written one hid that no
+stored answer was being read. Traces also gained one `gen_ai` span per agent.
+
+## One incident at a time per workload (2026-12-26)
+
+**Decision.** A live change is refused (`target_in_use`) and handed to a person when
+another open incident changed the same workload in the last 15 minutes. A Postgres
+lock settles ties.
+
+**Reason.** Two right fixes to one deployment can undo each other, and neither
+recovery check could then say which one worked.
+
+## Two faults at once are part of the acceptance run (2026-12-26)
+
+**Decision.** `evals/benchmarks/simultaneous.py` runs two solo trials in step: all
+baselines, then all faults, then all alerts, and no cleanup until both are graded.
+It fails on a diagnosis, a source or a change that belongs to the other fault, and
+on a grade that passed when quiet. `ACCEPT_TOGETHER` picks the scenarios.
+
+**Reason.** The platform promises separate incidents; solo trials never test it.
+
+**Consequences.** Two, not three: the other scenarios share checkout or are felt
+there. If the investigations do not overlap, the check is incomplete, not passed.

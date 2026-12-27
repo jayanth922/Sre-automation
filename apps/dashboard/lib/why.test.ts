@@ -902,6 +902,19 @@ test("every reflection keeps its own ranking, in order", () => {
   assert.deepEqual(got[1].notes, [])
 })
 
+test("each source says whether the agent really read it", () => {
+  const evidence = [
+    { claim: "a", source: "prometheus", reference: "up", check: "matched" },
+    { claim: "b", source: "loki", reference: "x", check: "unmatched" },
+    { claim: "from an older run", source: "loki", reference: "y" },
+  ]
+  const [r] = value(hypothesesWhy([ranked({ evidence, evidence_check: "checked" })]))
+  assert.deepEqual(r.evidence.map((e) => e.check?.ok), [true, false, undefined])
+  assert.deepEqual(r.notes, [])
+  const [u] = value(hypothesesWhy([ranked({ evidence: [], evidence_check: "unchecked" })]))
+  assert.match(u.notes[0].text, /could not be checked/)
+})
+
 test("no alternatives weighed differs from no list returned", () => {
   const one = { ranking: [{ rank: 1, hypothesis: "bad deploy" }] }
   const note = (extra: Record<string, unknown>) => value(hypothesesWhy([ranked({ ...one, ...extra })]))[0].notes

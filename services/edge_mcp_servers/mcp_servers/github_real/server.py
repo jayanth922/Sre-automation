@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from github import Github
 from github.GithubException import GithubException
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, READ_ONLY
 from pydantic import BaseModel, Field
 
 from payload import (
@@ -59,7 +59,7 @@ def _active_repo():
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
 
-mcp = FastMCP("github-real-mcp-server", host=host, port=port)
+mcp = EdgeMCP("github-real-mcp-server", host=host, port=port)
 
 
 # Tool parameter models
@@ -471,7 +471,7 @@ async def handle_get_repository_file(params: GetRepositoryFileParams) -> str:
 
 # Tool wrappers
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_commits(since: str = None, until: str = None, author: str = None, path: str = None, limit: int = 50) -> str:
     """List commits, newest first. `since`/`until` (ISO 8601) and `path` are
     applied by GitHub, so narrowing them costs nothing and widening them is
@@ -482,7 +482,7 @@ async def list_commits(since: str = None, until: str = None, author: str = None,
         ListCommitsParams(since=since, until=until, author=author, path=path, limit=limit)
     )
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_commit(sha: str) -> str:
     """Get one commit with bounded changed-file evidence. Up to 50 files keep
     a row (filename, status, additions, deletions, changes); patch text is
@@ -492,27 +492,27 @@ async def get_commit(sha: str) -> str:
     omitted text is missing from this response, not from the commit."""
     return await handle_get_commit(GetCommitParams(sha=sha))
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_pull_requests(state: str = "all", author: str = None, limit: int = 50) -> str:
     """List pull requests with optional filtering."""
     return await handle_list_pull_requests(
         ListPullRequestsParams(state=state, author=author, limit=limit)
     )
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_pull_request(pr_number: int) -> str:
     """Get one pull request: number, title, state, author, branches, merge
     status and body (capped at 4000 chars, flagged with `body_truncated`)."""
     return await handle_get_pull_request(GetPullRequestParams(pr_number=pr_number))
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_repository_files(path: str = "", recursive: bool = True, limit: int = 200) -> str:
     """List files and directories in the configured repository."""
     return await handle_list_repository_files(
         ListRepositoryFilesParams(path=path, recursive=recursive, limit=limit)
     )
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_repository_file(path: str, max_chars: int = 20000) -> str:
     """Read the contents of a repository file."""
     return await handle_get_repository_file(GetRepositoryFileParams(path=path, max_chars=max_chars))
@@ -520,5 +520,5 @@ async def get_repository_file(path: str, max_chars: int = 20000) -> str:
 
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

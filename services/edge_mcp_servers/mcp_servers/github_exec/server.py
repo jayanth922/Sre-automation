@@ -34,7 +34,7 @@ import subprocess
 import tempfile
 from typing import Optional
 
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import ADDITIVE_WRITE, EdgeMCP, READ_ONLY
 
 from guardrails import guardrail_check
 from relay_credentials import get_relay_credential
@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
-mcp = FastMCP("github-exec-mcp-server", host=host, port=port)
+mcp = EdgeMCP("github-exec-mcp-server", host=host, port=port, status_field=True)
 
 _PR_URL_RE = re.compile(r"https://github\.com/[^\s]+/pull/\d+")
 
@@ -102,7 +102,7 @@ def _extract_pr_url(text: str) -> Optional[str]:
     return match.group(0) if match else None
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def github_exec_health() -> str:
     """Report connectivity and the operator-configured safety envelope."""
     gh_ok = False
@@ -121,7 +121,7 @@ async def github_exec_health() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE_WRITE)
 async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
     """Open a PR that reverts a bad commit/PR. ``identifier`` = commit SHA or PR number.
 
@@ -274,7 +274,7 @@ async def create_revert_pr(identifier: str, dry_run: bool = True) -> str:
         )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE_WRITE)
 async def create_fix_pr(
     branch_name: str,
     patch: str,
@@ -486,7 +486,7 @@ async def create_fix_pr(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE_WRITE)
 async def comment_on_pr(pr_number: int, body: str, dry_run: bool = True) -> str:
     """Post a comment on a PR (e.g. the agent's revert rationale)."""
     allowed, reason = _guard("comment_on_pr", {"pr_number": pr_number})
@@ -534,6 +534,6 @@ async def comment_on_pr(pr_number: int, body: str, dry_run: bool = True) -> str:
 
 if __name__ == "__main__":
     logger.info("Starting GitHub-exec MCP server...")
-    from mcp_auth import run_authenticated_sse
+    from mcp_auth import run_authenticated
 
-    run_authenticated_sse(mcp, host=host, port=port)
+    run_authenticated(mcp, host=host, port=port)

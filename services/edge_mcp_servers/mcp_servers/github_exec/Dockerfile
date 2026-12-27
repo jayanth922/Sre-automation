@@ -18,7 +18,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY mcp_servers/github_exec/guardrails.py .
 COPY mcp_servers/github_exec/server.py .
 COPY mcp_auth.py .
+COPY mcp_runtime.py .
 COPY relay_credentials.py .
+
+# Not root. The home folder is /tmp because this user can write nowhere else.
+RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin sentinel
+ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+USER 1000:1000
 
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

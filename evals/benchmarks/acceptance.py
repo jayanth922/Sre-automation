@@ -5,13 +5,15 @@
 trials, unchanged, with other requests arriving at the same time: dashboard
 reads, natural-language metric queries, live streams, questions in the war
 room, several approvers deciding one proposal at once, and a second tenant
-trying every one of the first tenant's addresses. Then it asks five questions:
+trying every one of the first tenant's addresses. After them it breaks two
+services at the same moment (`simultaneous.py`). Then it asks six questions:
 
   outcome    did the concurrent traffic change what any incident did?
   isolation  did the second tenant see or change anything?
   approvals  did each proposal have exactly one winner, and run once?
   spend      did any incident or the day pass its limit?
   settings   did the settings saved before the run govern it?
+  together   did two problems at once stay two problems?
 
 A check that saw nothing does not pass: each names the evidence it needs, and
 the verdict is INCOMPLETE without it.
@@ -20,6 +22,8 @@ the verdict is INCOMPLETE without it.
     BENCH_CMD=evals/benchmarks/acceptance.py cs_launch.sh dev a,b,c
     # $0: traffic only, against the newest incident on file; needs spend halted:
     python evals/benchmarks/acceptance.py --rehearse 90
+
+`ACCEPT_TOGETHER` names the scenarios run at once; empty leaves them out.
 
 `ACCEPT_API_EXEC` is the command that runs Python inside the API container.
 The evidence goes to `reports/acceptance-<run>.jsonl` (requests, without bodies
@@ -50,6 +54,8 @@ import httpx
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [p for p in (str(HERE.parents[1] / "src"), str(HERE.parent), str(HERE)) if p not in sys.path]
+
+import simultaneous  # noqa: E402
 
 API_EXEC = os.getenv("ACCEPT_API_EXEC", "docker exec -i sre-agent-api uv run python -")
 # Saved for the run and restored after it: no default, so a proposal that
@@ -571,20 +577,31 @@ def check_outcome(
         runs = [j for j in incident["jobs"] if j["type"] == "investigation"]
         if len(runs) > 1:
             bad.append(f"incident {key[:8]}: investigated {len(runs)} times")
-    graded = {}
-    for grade in grades:
-        criteria = grade["score"]["structured_grade"]["criteria"]
-        graded[grade["scenario"]] = {k: v["state"] for k, v in criteria.items()}
-    for scenario, criteria in graded.items():
-        for name, state in quiet.get(scenario, {}).items():
-            if state == "PASS" and criteria.get(name) != "PASS":
-                bad.append(f"{scenario}: {name} passed when quiet, {criteria.get(name)} now")
+    graded = graded_criteria(grades)
     return {
-        "bad": bad,
+        "bad": bad + lost_criteria(graded, quiet),
         "missing": [f"{s} was not graded" for s in scenarios if s not in graded]
         + [f"{s} has no quiet run to compare with" for s in graded if s not in quiet],
         "seen": [f"{len(truth['incidents'])} incidents, {len(graded)} graded"],
     }
+
+
+def graded_criteria(grades: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    return {
+        g["scenario"]: {
+            k: v["state"] for k, v in g["score"]["structured_grade"]["criteria"].items()
+        }
+        for g in grades
+    }
+
+
+def lost_criteria(graded: dict[str, dict[str, str]], quiet: dict[str, dict[str, Any]]) -> list[str]:
+    return [
+        f"{scenario}: {name} passed when quiet, {criteria.get(name)} now"
+        for scenario, criteria in graded.items()
+        for name, state in quiet.get(scenario, {}).items()
+        if state == "PASS" and criteria.get(name) != "PASS"
+    ]
 
 
 def quiet_criteria() -> dict[str, dict[str, Any]]:
@@ -613,7 +630,13 @@ def print_report(checks: Checks) -> None:
 
 
 async def judge(
-    traffic: Traffic, since: str, *, grades: list = (), scenarios: list = (), rehearsal: bool = False
+    traffic: Traffic,
+    since: str,
+    *,
+    grades: list = (),
+    scenarios: list = (),
+    together: Optional[list] = None,
+    rehearsal: bool = False,
 ) -> Checks:
     truth = await traffic.inside({"op": "snapshot", "cluster_id": traffic.owner.cluster_id, "since": since})
     checks = Checks()
@@ -624,6 +647,8 @@ async def judge(
     checks.note("spend", **check_spend(traffic, truth))
     checks.note("settings", **check_settings(truth, ran=not rehearsal))
     checks.note("traffic", **check_traffic(traffic.recorder))
+    if together is not None:
+        checks.note("together", **simultaneous.check(together, truth["writes"]))
     return checks
 
 
@@ -717,12 +742,22 @@ async def _trials(traffic: Traffic, sre_bench, since: str) -> Checks:
         return won
 
     sre_bench._grant_pending_approval = grant
+    pair = simultaneous.chosen(sre_bench)  # a wrong name must stop the run before it spends
+    together = None
     async with traffic.running():
         await sre_bench.run()
+        if pair:
+            together = await simultaneous.run(sre_bench, pair)
     grades = []
     with contextlib.suppress(FileNotFoundError), open(sre_bench.GRADER_RESULTS_PATH) as lines:
         grades = [g for g in map(json.loads, lines) if g["recorded_at"] >= since]
-    return await judge(traffic, since, grades=grades, scenarios=[s.name for s in sre_bench.SCENARIOS])
+    checks = await judge(
+        traffic, since, grades=grades, scenarios=[s.name for s in sre_bench.SCENARIOS], together=together
+    )
+    if together is not None:
+        graded = {t["scenario"]: t["criteria"] for t in together if t["criteria"]}
+        checks.results["together"]["bad"] += lost_criteria(graded, quiet_criteria())
+    return checks
 
 
 async def _rehearse(traffic: Traffic, known: list, since: str, seconds: float) -> Checks:

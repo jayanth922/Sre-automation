@@ -79,7 +79,7 @@ async def build_mcp_server_config(
     service_token: Optional[str] = None,
 ) -> dict[str, dict[str, Any]]:
     """Build a tenant-bound MCP config with mandatory bearer auth."""
-    from .multitenant.relay_auth import relay_headers
+    from .mcp_transport import http_connection
 
     server_config: dict[str, dict[str, Any]] = {}
     for name, uri in context.mcp_endpoints.items():
@@ -96,11 +96,9 @@ async def build_mcp_server_config(
             }
             continue
         uri = require_operator_mcp_endpoint(name, uri)
-        server_config[name] = {
-            "url": uri,
-            "transport": "sse",
-            "headers": relay_headers(name, context, service_token=service_token),
-        }
+        server_config[name] = http_connection(
+            name, uri, context, service_token=service_token
+        )
     if not server_config:
         raise ValueError(
             f"Cluster {context.cluster_id} has no tenant-bound MCP endpoints"
@@ -117,7 +115,7 @@ async def create_mcp_client(
     Create and return MultiServerMCPClient with appropriate transport for each domain.
 
     Supports:
-    - HTTP/SSE transport: For native FastMCP servers running in Docker/K8s
+    - Streamable HTTP: For native FastMCP servers running in Docker/K8s
     - STDIO transport: For local development (if URI starts with "stdio://")
     """
     execution_context = require_execution_context(context)

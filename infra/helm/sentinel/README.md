@@ -49,9 +49,9 @@ Then follow the notes printed on install (port-forward or ingress URL).
 | Area | Keys |
 |---|---|
 | Model | `llm.anthropicModel` is the default model. Each cluster saves its own model key, and optionally its own model and address, in the dashboard. `llm.provider` accepts only `anthropic` |
-| Bring-your-own MCP | `mcp.extraServersJson`, `mcp.edge.enabled`, `mcp.edge.servers` |
+| Tool servers | `mcp.edge.enabled`, `mcp.edge.servers` |
 | Bring-your-own datastores | `postgres.deploy=false` + `postgres.external.*`; `redis.deploy=false` + `redis.external.url`; `qdrant.deploy=false` + `qdrant.external.url` |
-| Existing secret | `secrets.create=false`, `secrets.existingSecret=<name>` (keys: `SECRET_KEY`, `POSTGRES_PASSWORD`, `CREDENTIAL_ENCRYPTION_KEY`, `MCP_SERVICE_TOKEN`) |
+| Existing secret | `secrets.create=false`, `secrets.existingSecret=<name>` (keys: `SECRET_KEY`, `POSTGRES_PASSWORD`, `CREDENTIAL_ENCRYPTION_KEY`, `MCP_SERVICE_TOKEN`, and one `MCP_SERVER_TOKEN_<SERVER>` per tool server, printed by `MCP_SERVICE_TOKEN=... python3 src/sre_agent/mcp_server_tokens.py write /dev/null tokens.env`) |
 | Private registry | `image.registry`, `imagePullSecrets` |
 | Ingress | `ingress.enabled=true`, `ingress.className`, `ingress.host`, `ingress.tls`; the ingress sends `/ws` to the API and the rest to the console; without one, the console forwards `/api`, `/auth` and `/ws` itself |
 | HA / disruption | `api.replicas`, `api.pdb`, `api.autoscaling`, `api.topologySpreadConstraints` (same under `web`) |

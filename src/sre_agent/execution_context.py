@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional, Tuple, cast
@@ -22,9 +23,13 @@ _MCP_ENDPOINT_ENV = {
 
 
 def operator_mcp_endpoints() -> dict[str, str]:
-    """Return only deployment-operator-configured MCP transport endpoints."""
+    """Return only deployment-operator-configured MCP transport endpoints.
+
+    An install from before 2026-12-26 saved the old ``/sse`` addresses in its
+    .env. The same servers now answer at ``/mcp``, so nobody has to edit it.
+    """
     return {
-        name: value.strip()
+        name: re.sub(r"/sse/?$", "/mcp", value)
         for name, env_name in _MCP_ENDPOINT_ENV.items()
         if (value := os.getenv(env_name, "").strip())
     }

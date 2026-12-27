@@ -16,10 +16,16 @@ COPY mcp_servers/executor_real/rollout.py .
 COPY mcp_servers/executor_real/preconditions.py .
 COPY mcp_servers/executor_real/server.py .
 COPY mcp_auth.py .
+COPY mcp_runtime.py .
 COPY relay_credentials.py .
 COPY tenant_url.py .
 COPY telemetry_target.py .
 COPY k8s_target.py .
+
+# Not root. The home folder is /tmp because this user can write nowhere else.
+RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin sentinel
+ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+USER 1000:1000
 
 EXPOSE 3000
 

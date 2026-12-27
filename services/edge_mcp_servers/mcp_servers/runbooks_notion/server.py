@@ -28,7 +28,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, READ_ONLY
 from relay_credentials import get_relay_credential
 
 logging.basicConfig(
@@ -408,10 +408,10 @@ def _pack_response(tool_name: str, query: str, results: List[Dict[str, Any]]) ->
 
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
-mcp = FastMCP("Notion Runbooks", host=host, port=port)
+mcp = EdgeMCP("Notion Runbooks", host=host, port=port)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def search_runbooks(
     query: str = "",
     incident_type: str = "",
@@ -447,7 +447,7 @@ async def search_runbooks(
     return _pack_response("search_runbooks", composed_query, results)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_runbook_content(page_id: str) -> str:
     """Get the full Markdown content of a runbook by Notion page id, title, or slug."""
     logger.info("Getting Notion runbook content: %s", page_id)
@@ -469,7 +469,7 @@ async def get_runbook_content(page_id: str) -> str:
     return json.dumps(rb, separators=(",", ":"))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_incident_playbook(incident_type: str) -> str:
     """Return the most relevant runbook for a given incident type."""
     logger.info("Getting incident playbook: %s", incident_type)
@@ -502,7 +502,7 @@ async def _top_result_content(
     return _page_to_runbook(page), content
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_troubleshooting_guide(
     query: str = "",
     incident_type: str = "",
@@ -533,7 +533,7 @@ async def get_troubleshooting_guide(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_escalation_procedures(
     query: str = "",
     incident_type: str = "",
@@ -565,7 +565,7 @@ async def get_escalation_procedures(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_common_resolutions(
     query: str = "",
     incident_type: str = "",
@@ -598,5 +598,5 @@ async def get_common_resolutions(
 
 if __name__ == "__main__":
     logger.info("Starting Notion Runbooks MCP Server on %s:%s", host, port)
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

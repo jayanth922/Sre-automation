@@ -156,6 +156,8 @@ else
     # shellcheck disable=SC1090  # plain assignments, checked by release.py
     . "$RELEASE"
     set +a
+    python3 "$ROOT/src/sre_agent/mcp_server_tokens.py" write \
+      "$ROOT/.env" "$ROOT/services/edge_mcp_servers/.env" &&
     { docker network inspect sre-shared-network > /dev/null 2>&1 ||
       docker network create sre-shared-network > /dev/null; } &&
       docker compose -f "$ROOT/services/edge_mcp_servers/docker-compose.yaml" up -d --no-build &&

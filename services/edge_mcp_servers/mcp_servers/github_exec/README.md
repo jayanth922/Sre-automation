@@ -35,4 +35,4 @@ Optional `GITHUB_EXEC_REVERT_LABEL` triggers an external CI workflow and returns
 | `MANUAL_REQUIRED` | No PR created; `plan` has operator steps |
 | `REFUSED` / `ERROR` | Guardrail or tooling failure |
 
-The agent discovers it via `MCP_GITHUB_EXEC_URI` (e.g. `http://localhost:4006/sse`).
+The agent discovers it via `MCP_GITHUB_EXEC_URI` (e.g. `http://localhost:4006/mcp`).

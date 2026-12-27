@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import requests
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, READ_ONLY
 from telemetry_target import saved_target
 
 # Configure logging
@@ -44,7 +44,7 @@ def _loki_get(endpoint: str, *, params: dict, timeout: int) -> requests.Response
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
 
-mcp = FastMCP("Loki Logs", host=host, port=port)
+mcp = EdgeMCP("Loki Logs", host=host, port=port)
 
 MAX_MESSAGE_CHARS = 2000
 MAX_RESPONSE_CHARS = 200_000
@@ -621,7 +621,7 @@ def _service_label(name: str, start_time: Optional[str], end_time: Optional[str]
     return usual[0] if usual else "service"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def query_logs(
     logql: str,
     limit: int = 100,
@@ -672,7 +672,7 @@ def query_logs(
         return json.dumps({"error": f"Loki query failed: {str(e)}"})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_error_logs(
     app: Optional[str] = None,
     namespace: Optional[str] = None,
@@ -728,7 +728,7 @@ def get_error_logs(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def analyze_log_patterns(
     logql: str,
     pattern: Optional[str] = None,
@@ -811,5 +811,5 @@ def analyze_log_patterns(
 
 if __name__ == "__main__":
     logger.info(f"Starting Loki MCP Server on {host}:{port}")
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

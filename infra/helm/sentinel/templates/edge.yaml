@@ -26,16 +26,18 @@ spec:
       # Only the credentials saved for a cluster reach that cluster.
       automountServiceAccountToken: false
       {{- end }}
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: {{ .name }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
           image: {{ include "sentinel.image" (dict "root" $root "name" .image) }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           ports: [{ containerPort: 3000 }]
           env:
             - { name: HOST, value: "0.0.0.0" }
             - { name: HTTP_PORT, value: "3000" }
-            - name: MCP_SERVICE_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ include "sentinel.secretName" $root }}, key: MCP_SERVICE_TOKEN } }
+            - name: MCP_SERVER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "sentinel.secretName" $root }}, key: MCP_SERVER_TOKEN_{{ .token }} } }
             {{- range .env }}
             - { name: {{ .name }}, value: {{ .value | quote }} }
             {{- end }}

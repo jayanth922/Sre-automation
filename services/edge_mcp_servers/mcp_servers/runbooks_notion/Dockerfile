@@ -17,9 +17,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy server code
 COPY mcp_servers/runbooks_notion/server.py .
 COPY mcp_auth.py .
+COPY mcp_runtime.py .
 COPY relay_credentials.py .
 
 # Expose port
+# Not root. The home folder is /tmp because this user can write nowhere else.
+RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin sentinel
+ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+USER 1000:1000
+
 EXPOSE 3000
 
 # Health check

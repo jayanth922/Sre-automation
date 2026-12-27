@@ -6,9 +6,16 @@
 # the platform and these servers run in Docker; in-cluster uses infra/k8s.
 #
 # Usage:
-#   1. cp .env.example .env and set MCP_SERVICE_TOKEN
+#   1. cp .env.example .env, then add each server its own token:
+#      python3 src/sre_agent/mcp_server_tokens.py write .env services/edge_mcp_servers/.env
+#      (scripts/dev/start.sh does both)
 #   2. docker compose up -d --build
 # =============================================================================
+
+# Every tool server: no Linux capabilities, and no way to gain any.
+x-locked-down: &locked-down
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   # ============================================
@@ -16,7 +23,7 @@ services:
   # ============================================
   #
   # Host ports stay 127.0.0.1-only (tests/test_mcp_auth.py enforces this —
-  # defense-in-depth alongside the MCP_SERVICE_TOKEN bearer auth). The
+  # defense-in-depth alongside the per-server bearer auth). The
   # platform stack (infra/local/docker-compose.yaml) is a separate Docker
   # Compose project/network and previously reached these over
   # host.docker.internal, which arrives as a non-loopback connection that a
@@ -24,7 +31,7 @@ services:
   # sre-agent-api was silently running with 0 MCP tools loaded on the
   # Codespace because of this). Fixed properly by joining both stacks to the
   # `shared-edge-network` external network below, so the platform reaches
-  # these servers by container name (e.g. http://mcp-k8s:3000/sse) instead of
+  # these servers by container name (e.g. http://mcp-k8s:3000/mcp) instead of
   # via a published host port at all — see .env MCP_*_URI.
 
   mcp-k8s:
@@ -33,9 +40,10 @@ services:
       dockerfile: mcp_servers/k8s_real/Dockerfile
     image: ${SENTINEL_EDGE_K8S_REAL_IMAGE:-sentinel/edge-k8s_real:local}
     container_name: mcp-k8s
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_K8S:?required}
       - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
       - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
     extra_hosts:
@@ -53,11 +61,12 @@ services:
       dockerfile: mcp_servers/prometheus_real/Dockerfile
     image: ${SENTINEL_EDGE_PROMETHEUS_REAL_IMAGE:-sentinel/edge-prometheus_real:local}
     container_name: mcp-prometheus
-    env_file:
-      - .env
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_METRICS:?required}
+      - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
+      - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -73,11 +82,12 @@ services:
       dockerfile: mcp_servers/loki_real/Dockerfile
     image: ${SENTINEL_EDGE_LOKI_REAL_IMAGE:-sentinel/edge-loki_real:local}
     container_name: mcp-loki
-    env_file:
-      - .env
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_LOGS:?required}
+      - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
+      - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -93,9 +103,10 @@ services:
       dockerfile: mcp_servers/github_real/Dockerfile
     image: ${SENTINEL_EDGE_GITHUB_REAL_IMAGE:-sentinel/edge-github_real:local}
     container_name: mcp-github
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_GITHUB:?required}
     ports:
       - "127.0.0.1:4003:3000"
     networks:
@@ -109,9 +120,10 @@ services:
       dockerfile: mcp_servers/runbooks_notion/Dockerfile
     image: ${SENTINEL_EDGE_RUNBOOKS_NOTION_IMAGE:-sentinel/edge-runbooks_notion:local}
     container_name: mcp-runbooks
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_RUNBOOKS:?required}
     ports:
       - "127.0.0.1:4004:3000"
     networks:
@@ -127,9 +139,10 @@ services:
       dockerfile: mcp_servers/github_exec/Dockerfile
     image: ${SENTINEL_EDGE_GITHUB_EXEC_IMAGE:-sentinel/edge-github_exec:local}
     container_name: mcp-github-exec
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_GITHUB_EXEC:?required}
     ports:
       - "127.0.0.1:4006:3000"
     networks:
@@ -145,9 +158,10 @@ services:
       dockerfile: mcp_servers/executor_real/Dockerfile
     image: ${SENTINEL_EDGE_EXECUTOR_REAL_IMAGE:-sentinel/edge-executor_real:local}
     container_name: mcp-executor
+    <<: *locked-down
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_EXECUTOR:?required}
       - SENTINEL_TENANT_URL_DENY_PRIVATE=${SENTINEL_TENANT_URL_DENY_PRIVATE:-false}
       - SENTINEL_TENANT_URL_ALLOWED_HOSTS=${SENTINEL_TENANT_URL_ALLOWED_HOSTS:-}
       - EXECUTOR_MIN_REPLICAS=${EXECUTOR_MIN_REPLICAS:-1}
@@ -169,11 +183,12 @@ services:
       dockerfile: mcp_servers/sandbox_real/Dockerfile
     image: ${SENTINEL_EDGE_SANDBOX_REAL_IMAGE:-sentinel/edge-sandbox_real:local}
     container_name: mcp-sandbox
+    <<: *locked-down
     volumes:
-      - ${HOME}/.kube:/root/.kube:ro
+      - ${HOME}/.kube:/tmp/.kube:ro
     environment:
       - HOST=0.0.0.0
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?required}
+      - MCP_SERVER_TOKEN=${MCP_SERVER_TOKEN_SANDBOX:?required}
       - KUBERNETES_API_SERVER_HOST=host.docker.internal
       - SANDBOX_NAMESPACE=${SANDBOX_NAMESPACE:-sentinel-sandbox}
       # Empty = refuse all Jobs. Set in services/edge_mcp_servers/.env to allow the

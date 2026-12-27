@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from k8s_target import KubernetesTargetError, saved_api_client, unavailable_reason
 from kubernetes import client
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, READ_ONLY
 from pydantic import BaseModel, Field, field_validator
 
 from spec_view import (
@@ -305,7 +305,7 @@ def _format_endpoints_entry(endpoints) -> Dict[str, Any]:
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
 
-mcp = FastMCP("k8s-real-mcp-server", host=host, port=port)
+mcp = EdgeMCP("k8s-real-mcp-server", host=host, port=port)
 
 
 # Tool parameter models
@@ -976,7 +976,7 @@ async def handle_get_pod_logs(params: GetPodLogsParams) -> str:
 
 # fastmcp Tools
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def check_k8s_health() -> str:
     """
     Check the health of the Kubernetes connection.
@@ -1006,20 +1006,20 @@ async def check_k8s_health() -> str:
         }, separators=(",", ":"))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_pod_status(pod_name: str, namespace: str = "default") -> str:
     """Get the status of a Kubernetes pod. Returns pod phase, conditions, and container statuses,
     including when each container last started and how its previous run ended."""
     return await handle_get_pod_status(GetPodStatusParams(pod_name=pod_name, namespace=namespace))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_namespaces(limit: int = 100) -> str:
     """List namespaces in the cluster."""
     return await handle_list_namespaces(ListNamespacesParams(limit=limit))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_pods(namespace: str = None, label_selector: str = None, pod_ip: str = None, limit: int = 200) -> str:
     """List pods in the cluster. Pass pod_ip to find the pod behind a client address."""
     return await handle_list_pods(
@@ -1027,19 +1027,19 @@ async def list_pods(namespace: str = None, label_selector: str = None, pod_ip: s
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_services(namespace: str = None, label_selector: str = None, limit: int = 200) -> str:
     """List services in the cluster."""
     return await handle_list_services(ListServicesParams(namespace=namespace, label_selector=label_selector, limit=limit))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_deployments(namespace: str = None, limit: int = 200) -> str:
     """List deployments in the cluster."""
     return await handle_list_deployments(ListDeploymentsParams(namespace=namespace, limit=limit))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_network_policies(namespace: str = None, label_selector: str = None, limit: int = 200) -> str:
     """List Kubernetes NetworkPolicies in the cluster."""
     return await handle_list_network_policies(
@@ -1047,7 +1047,7 @@ async def list_network_policies(namespace: str = None, label_selector: str = Non
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_events(namespace: str = None, involved_object_name: str = None, limit: int = 200) -> str:
     """List Kubernetes events, newest first.
 
@@ -1062,7 +1062,7 @@ async def list_events(namespace: str = None, involved_object_name: str = None, l
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_service_endpoints(service_name: str, namespace: str = "default") -> str:
     """Read the endpoints behind a Kubernetes service."""
     return await handle_get_service_endpoints(
@@ -1070,7 +1070,7 @@ async def get_service_endpoints(service_name: str, namespace: str = "default") -
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_pod_logs(
     pod_name: str,
     namespace: str = "default",
@@ -1090,7 +1090,7 @@ async def get_pod_logs(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_deployment_status(deployment_name: str, namespace: str = "default") -> str:
     """Get the status of a Kubernetes deployment."""
     return await handle_get_deployment_status(
@@ -1098,7 +1098,7 @@ async def get_deployment_status(deployment_name: str, namespace: str = "default"
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_deployment_spec(
     deployment_name: str, namespace: str = "default", container: str = None
 ) -> str:
@@ -1122,7 +1122,7 @@ async def get_deployment_spec(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_rollout_history(
     deployment_name: str, namespace: str = "default", limit: int = 5
 ) -> str:
@@ -1143,7 +1143,7 @@ async def get_rollout_history(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_node_status(node_name: str = None) -> str:
     """Get the status of Kubernetes nodes."""
     return await handle_get_node_status(GetNodeStatusParams(node_name=node_name))
@@ -1152,5 +1152,5 @@ async def get_node_status(node_name: str = None) -> str:
 if __name__ == "__main__":
     logger.info("Starting FastMCP server execution...")
     
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

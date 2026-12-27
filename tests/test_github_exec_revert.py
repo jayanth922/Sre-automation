@@ -18,28 +18,6 @@ def github_exec(monkeypatch, saved):
     saved(github_repo="acme/demo", github_token="cluster-token")
     monkeypatch.delenv("GITHUB_EXEC_REVERT_LABEL", raising=False)
 
-    # Stub FastMCP so importing server.py does not need the mcp package.
-    class _FakeMCP:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def tool(self):
-            def decorator(fn):
-                return fn
-
-            return decorator
-
-    fake_mcp = SimpleNamespace(FastMCP=_FakeMCP)
-    # `setitem`, not assignment: `mcp` is a real installed package, and leaving
-    # these stubs behind breaks every later test in the session that imports
-    # something built on it — `langchain_mcp_adapters` does `from mcp import
-    # ClientSession`, so `sre_agent.agent_runtime` stops importing at all.
-    monkeypatch.setitem(
-        sys.modules, "mcp", SimpleNamespace(server=SimpleNamespace(fastmcp=fake_mcp))
-    )
-    monkeypatch.setitem(sys.modules, "mcp.server", SimpleNamespace(fastmcp=fake_mcp))
-    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fake_mcp)
-
     monkeypatch.syspath_prepend(str(_SERVER))
     for name in ("guardrails", "server"):
         monkeypatch.delitem(sys.modules, name, raising=False)

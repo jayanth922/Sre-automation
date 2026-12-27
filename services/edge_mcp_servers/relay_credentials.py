@@ -8,10 +8,10 @@ duplicated string constants rather than a shared import for that reason.
 
 One Sentinel control plane can manage many ``Cluster`` rows, so a single
 edge deployment may be asked to act on behalf of different tenants across
-different MCP connections. The bearer-auth ASGI middleware in
-``mcp_auth.py`` captures each connection's relayed credential headers into a
-``contextvar`` here before handing off to the FastMCP app; tool handlers
-running within that same connection's async call chain can then read them
+different MCP requests. The bearer-auth ASGI middleware in
+``mcp_auth.py`` captures each request's relayed credential headers into a
+``contextvar`` here before handing off to the FastMCP app. The transport is
+stateless, so the tool runs inside that same request and reads them
 back via ``get_relay_credential``. They are the only credentials used: a
 cluster that saved none gets a clear refusal, never this server's own.
 """
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from contextvars import ContextVar
 from typing import Dict, Iterable, Optional, Tuple
 
@@ -55,10 +56,25 @@ _relay_credentials: "ContextVar[Dict[str, str]]" = ContextVar(
 )
 
 
+# W3C Trace Context: version, trace id, parent span id, flags.
+_TRACEPARENT = re.compile(rb"[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
+_trace_id: "ContextVar[Optional[str]]" = ContextVar("sentinel_trace_id", default=None)
+
+
+def get_trace_id() -> Optional[str]:
+    """The run this request belongs to, for this server's own log lines."""
+    return _trace_id.get()
+
+
 def capture_relay_credentials(headers: Iterable[Tuple[bytes, bytes]]) -> None:
-    """Parse one ASGI connection's headers into the relay-credential contextvar."""
+    """Parse one ASGI request's headers into this module's contextvars."""
     parsed: Dict[str, str] = {}
+    _trace_id.set(None)
     for name, value in headers:
+        if name.lower() == b"traceparent":
+            match = _TRACEPARENT.fullmatch(value)
+            _trace_id.set(match.group(1).decode() if match else None)
+            continue
         key = _RELAY_HEADER_NAMES.get(name.lower())
         if key is not None:
             parsed[key] = value.decode("utf-8", errors="strict")
@@ -66,7 +82,7 @@ def capture_relay_credentials(headers: Iterable[Tuple[bytes, bytes]]) -> None:
 
 
 def get_relay_credential(name: str) -> Optional[str]:
-    """A credential relayed for the in-flight connection, if any."""
+    """A credential relayed for the in-flight request, if any."""
     return _relay_credentials.get().get(name)
 
 

@@ -42,7 +42,7 @@ from typing import Optional
 
 from kubernetes import client
 from kubernetes.client.rest import ApiException
-from mcp.server.fastmcp import FastMCP
+from mcp_runtime import EdgeMCP, IDEMPOTENT_WRITE, READ_ONLY, WRITE
 
 import preconditions
 import rollout
@@ -158,7 +158,7 @@ async def _bound_write(api, name: str, namespace: str, dry_run: bool, base: dict
 
 port = int(os.getenv("HTTP_PORT", "3000"))
 host = os.getenv("HOST", "0.0.0.0")
-mcp = FastMCP("executor-real-mcp-server", host=host, port=port)
+mcp = EdgeMCP("executor-real-mcp-server", host=host, port=port, status_field=True)
 
 
 # What the write tools send to the API server, by (verb, API group, resource).
@@ -210,7 +210,7 @@ async def _namespace_access(api, namespace: str) -> dict:
     return access
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def executor_health(namespace: str = "") -> str:
     """Report executor connectivity and the operator-configured safety envelope.
 
@@ -247,7 +247,7 @@ async def executor_health(namespace: str = "") -> str:
     return _dump({**payload, "status": "healthy" if ok else "unhealthy", "detail": detail})
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def restart_deployment(
     name: str, expected_template_hash: Optional[str] = None,
     namespace: str = "", dry_run: bool = True,
@@ -286,7 +286,7 @@ async def restart_deployment(
     return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def scale_deployment(
     name: str, replicas: int, expected_replicas: Optional[int] = None,
     namespace: str = "", dry_run: bool = True,
@@ -326,7 +326,7 @@ async def scale_deployment(
     return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def patch_resource_limits(
     name: str, container: str, memory: Optional[str] = None, cpu: Optional[str] = None,
     expected_template_hash: Optional[str] = None,
@@ -387,7 +387,7 @@ async def patch_resource_limits(
     return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_deployment_config(
     name: str, container: Optional[str] = None, namespace: str = "",
 ) -> str:
@@ -437,7 +437,7 @@ async def get_deployment_config(
     }, separators=(",", ":"))
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def patch_deployment_env(
     name: str, container: str, env: dict, expected_template_hash: Optional[str] = None,
     namespace: str = "", dry_run: bool = True,
@@ -531,7 +531,7 @@ async def _read_rollout(api: client.AppsV1Api, name: str, namespace: str):
     return deployment, json.loads(rs_resp.data).get("items") or []
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_rollout_state(name: str, namespace: str = "") -> str:
     """Read a deployment's revision history: each ReplicaSet's template hash,
     revision, images, and which one the deployment currently runs.
@@ -564,7 +564,7 @@ async def get_rollout_state(name: str, namespace: str = "") -> str:
     }, separators=(",", ":"))
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def rollback_deployment(
     name: str,
     to_template_hash: str,
@@ -616,7 +616,7 @@ async def rollback_deployment(
     return await _bound_write(api, name, namespace, dry_run, base, decide)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_pod_state(name: str, namespace: str = "") -> str:
     """Read one pod's identity: UID, phase, node, owning controller, readiness.
 
@@ -647,7 +647,7 @@ async def get_pod_state(name: str, namespace: str = "") -> str:
     })
 
 
-@mcp.tool()
+@mcp.tool(annotations=IDEMPOTENT_WRITE)
 async def recreate_pod(
     name: str, expected_uid: Optional[str] = None,
     namespace: str = "", dry_run: bool = True,
@@ -696,5 +696,5 @@ async def recreate_pod(
 
 if __name__ == "__main__":
     logger.info("Starting Executor MCP server...")
-    from mcp_auth import run_authenticated_sse
-    run_authenticated_sse(mcp, host=host, port=port)
+    from mcp_auth import run_authenticated
+    run_authenticated(mcp, host=host, port=port)

@@ -8,7 +8,8 @@ ones saved for its cluster, as headers next to the tenant identity set by
 refusal, never another system's answer.
 
 Each server is sent only what it needs (``_CREDENTIALS_BY_SERVER``): the metrics
-server has no use for a GitHub token.
+server has no use for a GitHub token. Each also has its own access token
+(``mcp_server_tokens.py``).
 
 See ``services/edge_mcp_servers/relay_credentials.py`` for the receiving side.
 It is a separately deployed container that must not import ``sre_agent``, so the
@@ -18,7 +19,10 @@ header names are repeated there; a test compares the two lists.
 from __future__ import annotations
 
 import base64
+import os
 from typing import TYPE_CHECKING, Dict, Optional
+
+from ..mcp_server_tokens import server_token
 
 if TYPE_CHECKING:
     from ..execution_context import ExecutionContext
@@ -75,7 +79,9 @@ def relay_headers(
     service_token: Optional[str] = None,
 ) -> Dict[str, str]:
     """Every header for this cluster's connection to one MCP server."""
-    headers = dict(context.transport_headers(service_token))
+    secret = service_token or os.getenv("MCP_SERVICE_TOKEN", "").strip()
+    # This server's own token; the secret it comes from is never sent.
+    headers = dict(context.transport_headers(server_token(secret, server_name)))
     for name in _CREDENTIALS_BY_SERVER.get(server_name, ()):
         value = context.credentials.get(name)
         if not value:
