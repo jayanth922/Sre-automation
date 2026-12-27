@@ -13,7 +13,8 @@ approvals, status and operator-facing claims.
 2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
 three ran again: two right. The leak ran a third time on `a38f92d` (#103,
 #104): cause right, label wrong, inventory's slowdown missed. The fix (all
-services compared, DECISIONS.md) is in a PR, not live or proven.
+services compared, #105, DECISIONS.md) is live as `63151a7`, not proven by
+a paid run.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -105,4 +106,4 @@ services compared, DECISIONS.md) is in a PR, not live or proven.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy the fix. Then, with approval, repeat the leak run.
+1. With approval for a paid run, repeat the leak run.
