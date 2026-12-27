@@ -51,9 +51,9 @@ export const changesMade = (r: OutcomeLite | null) => executedActions(r)
   .filter((r) => !HARMLESS.has(r.action_type ?? "") && !r.detail?.startsWith(NO_WRITE))
 export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some((a) => a.action_type === "escalate")
 
-/** Where an approval stands: a person still has to answer, or they said yes
- *  and the fix has not reported back yet. */
-export type FixPhase = "waiting" | "running" | null
+/** Where an approval stands: a person still has to answer, they said yes and
+ *  the fix has not reported back yet, or the incident was closed before it did. */
+export type FixPhase = "waiting" | "running" | "unreported" | null
 
 const STILL_ACTING = new Set<Incident["status"]>(["open", "investigating", "awaiting_approval", "remediation_in_progress"])
 
@@ -66,7 +66,6 @@ export function fixPhase(
   events: readonly TimelineEventLite[],
   approvals: readonly ApprovalRecord[] | null,
 ): FixPhase {
-  if (status === "resolved") return null
   const ms = (iso?: string | null) => (iso ? new Date(iso).getTime() : NaN)
   const last = (type: string) => Math.max(-Infinity, ...events.filter((e) => e.event_type === type).map((e) => ms(e.created_at)).filter((t) => !Number.isNaN(t)))
   const newest = [...(approvals ?? [])].sort((a, b) => ms(a.created_at) - ms(b.created_at)).at(-1)
@@ -74,8 +73,12 @@ export function fixPhase(
     const decided = ms(newest.decided_at)
     const over = Math.max(last("act"), last("remediation_interrupted")) >= decided
     // A later plan can ask before its approval record has loaded here.
-    if (!(last("approval") > decided)) return !over && STILL_ACTING.has(status) ? "running" : null
+    if (!(last("approval") > decided)) {
+      if (over) return null
+      return STILL_ACTING.has(status) ? "running" : status === "resolved" ? "unreported" : null
+    }
   }
+  if (status === "resolved") return null
   if (newest?.status === "rejected" && !(last("approval") > ms(newest.decided_at))) return null
   if (graphStatus === "WAITING_APPROVAL" || status === "awaiting_approval") return "waiting"
   return status === "remediation_in_progress" && last("act") === -Infinity ? "running" : null
@@ -122,6 +125,10 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
   if (inc.status === "verification_unknown") return "A fix ran, but recovery was not confirmed."
   if (inc.status === "pending_acknowledgment") return "The fix was verified. A person still has to acknowledge it."
   if (inc.status === "investigated") return "Sentinel investigated and changed nothing."
+  // The approved fix may well have run, so "no change" would be a guess.
+  if (phase === "unreported") {
+    return `Closed before Sentinel recorded the result of the approved fix${planned.length ? `: ${joined(planned)}` : ""}.`
+  }
   if (inc.status === "resolved") {
     return report ? "Resolved, with no change made by Sentinel." : "Resolved. There is no record here of what fixed it."
   }
@@ -132,6 +139,13 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
 
 /** What the summary says where there is no answer: "not yet" while the agent works, "none" once it stopped. */
 export function unanswered(status: Incident["status"], phase: FixPhase = null): { cause: string; fix: string; worked: string } {
+  if (phase === "unreported") {
+    return {
+      cause: "The agent has not named a cause.",
+      fix: "A fix was approved, but its result is not recorded.",
+      worked: "The incident was closed before Sentinel recorded its recovery check.",
+    }
+  }
   if (phase) {
     return {
       cause: "The agent has not named a cause.",

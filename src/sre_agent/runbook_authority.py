@@ -259,16 +259,43 @@ def source_unavailable_verdict(alert_name: str, error: Any) -> RunbookVerdict:
     )
 
 
+def _followed(branches: Sequence[RunbookBranch], said: Sequence[str]) -> Optional[str]:
+    """Which of the branches that prescribe the plan it follows.
+
+    Two branches can prescribe the same restart for different reasons, and the
+    first in the page is not the one the plan reasoned its way to. The plan's
+    own words settle it when they name one of them, the first text that does
+    winning; otherwise no branch is cited, because a wrong citation reads as a
+    fact.
+    """
+    if len(branches) == 1:
+        return branches[0].heading
+    labels = {
+        b.heading: re.split(r"\s+[—–-]\s+|:", b.heading, maxsplit=1)[0].strip() for b in branches
+    }
+    for text in said:
+        named = [
+            heading
+            for heading, label in labels.items()
+            if label and re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text, re.IGNORECASE)
+        ]
+        if len(named) == 1:
+            return named[0]
+    return None
+
+
 def authorize_plan(
     actions: Sequence[Any],
     runbooks: Sequence[Runbook],
     alert_name: str,
     service: str = "",
+    said: Sequence[str] = (),
 ) -> RunbookVerdict:
     """Is every mutating action prescribed by one branch of one runbook for this alert?
 
     Each action is judged on the deployment it would run on (`write_target`),
-    not on the planner's wording.
+    not on the planner's wording. ``said`` is that wording, most telling text
+    first, and only chooses which branch to cite when several prescribe the plan.
     """
     from .executor import write_target
 
@@ -297,12 +324,22 @@ def authorize_plan(
             reason="The plan changes nothing, so no prescription is needed.",
         )
     for rb in applicable:
-        for branch in rb.branches:
-            if all(tool and branch.covers(tool, target, service) for tool, target, _ in mutating):
-                return RunbookVerdict(
-                    authorized=True, runbook=rb.title, url=rb.url, branch=branch.heading,
-                    reason=f"Every action is prescribed by '{rb.title}' → '{branch.heading}'.",
-                )
+        covering = [
+            branch
+            for branch in rb.branches
+            if all(tool and branch.covers(tool, target, service) for tool, target, _ in mutating)
+        ]
+        if covering:
+            followed = _followed(covering, said)
+            where = (
+                f"'{rb.title}' → '{followed}'"
+                if followed
+                else f"'{rb.title}', in {len(covering)} of its branches"
+            )
+            return RunbookVerdict(
+                authorized=True, runbook=rb.title, url=rb.url, branch=followed,
+                reason=f"Every action is prescribed by {where}.",
+            )
     unprescribed = tuple(
         label
         for tool, target, label in mutating

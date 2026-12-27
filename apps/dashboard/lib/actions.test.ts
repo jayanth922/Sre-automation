@@ -32,6 +32,13 @@ test("before anything runs, a plan is never worded as done", () => {
   assert.equal(actions[0].permission, undefined)
 })
 
+test("an approved plan whose incident closed first does not ask for approval again", () => {
+  const { ran, actions } = ranActions(report(rollback), "Approved by Ana.", "unreported")
+  assert.equal(ran, false)
+  assert.equal(actions[0].state.label, "Approved, no result recorded")
+  assert.equal(actions[0].permission, "Approved by Ana.")
+})
+
 test("a refusal gives its reason, without the code", () => {
   const a = only(report(rollback, { action_type: "rollback", target: "shop", status: "REFUSED", detail: "state_drift: deployment/shop moved on; nothing was written" }))
   assert.equal(a.title, "Roll back shop")
@@ -83,7 +90,7 @@ test("an approved plan reads as running, not as still needing approval", () => {
     { action_type: "scale", target: "db", decision: "blocked" },
   ] } as unknown as ActReport
   assert.equal(ranActions(plan).actions[0].state.label, "Needs approval")
-  const [fix, held] = ranActions(plan, "Approved by Ana.", true).actions
+  const [fix, held] = ranActions(plan, "Approved by Ana.", "running").actions
   assert.equal(fix.state.label, "Approved, running")
   assert.equal(fix.permission, "Approved by Ana.")
   assert.equal(held.state.label, "Blocked")

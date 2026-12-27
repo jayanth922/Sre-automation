@@ -66,7 +66,7 @@
         "policy_severity": "SEV1",
         "resolved": true,
         "runbook_gap": null,
-        "runbook_reference": "Checkout is failing orders → Branch E — Action: restart checkout (database connections)",
+        "runbook_reference": "Checkout is failing orders",
         "severity": "SEV2"
       },
       "recording": "checkout_db_connection_errors.json",

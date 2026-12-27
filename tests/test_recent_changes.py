@@ -235,4 +235,8 @@ def test_the_diagnosis_is_given_a_fresh_list_once(monkeypatch):
     assert "READ AT THE START" not in prompts[0]
     # The rules the acceptance run's three wrong causes came from.
     assert "is a second, separate fault" in prompts[0]
+    # The rerun counted errors that had cleared nine minutes earlier as a
+    # second fault, and called a live setting change "no config change".
+    assert "belong to an earlier incident" in prompts[0]
+    assert "Never write that no setting changed" in prompts[0]
     assert "is a guess, not a reading" in prompts[0]

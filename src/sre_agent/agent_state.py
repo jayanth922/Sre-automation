@@ -187,12 +187,18 @@ FAULT_MODES: tuple[str, ...] = (
 # (2026-12-20, incidents 77219d10 and 0e784c94), the second while saying in so
 # many words that the first one's shape fitted. The rule picks between labels
 # in general; it says nothing about which one any incident should get.
+#
+# "At once" alone was read as "in the window looked at": errors that had cleared
+# nine minutes before a memory alert were counted as a second fault, while the
+# slowdown running beside it went unmentioned (2026-12-27, incident d23c6034).
 FAULT_MODE_CHOICE_RULE = (
     "When more than one label fits, use the one that covers every condition "
     "the evidence shows at once (two faults together, a fault that spread to "
     "another service, a fault beside missing metrics or beside a harmless "
-    "signal) over one that names only the main fault. The hypothesis still "
-    "names the main fault in words"
+    "signal) over one that names only the main fault. A condition counts only "
+    "while it overlaps this alert's own symptom: one that had cleared before "
+    "the symptom began does not. The hypothesis still names the main fault in "
+    "words"
 )
 
 # "Implicated by the evidence" let a diagnosis that blamed the caller in words

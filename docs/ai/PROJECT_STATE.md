@@ -10,8 +10,9 @@ approvals, status and operator-facing claims.
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
 2026-12-23). Generalized, cleared, set up again; Terraform removed (PR #96).
 **Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
-2026-12-27: FAIL on diagnosis, with three wrong causes of ten. The fixes
-(PR #102) are live on the Codespace as `ad34bc9`, not yet proven by a paid run.
+2026-12-27: FAIL, three wrong causes of ten. After PR #102 (live as `ad34bc9`)
+those three ran again: two right, the memory leak still mislabelled. Fixes from
+that run are on branch `state-after-102`, not deployed.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -51,11 +52,11 @@ approvals, status and operator-facing claims.
   replayed in CI at $0. Accept deliberate changes: `replay_eval.py accept`.
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): the shop runs its
   master `8eec673` with checkout at 1536Mi; the leak is 320 KB. It pages about
-  27-30 minutes before the OOM-kill. Never run by the agent.
+  27-30 minutes before the OOM-kill.
 - **Runbooks rewritten** (DECISIONS.md, 2026-12-26): 19 pages, live in Notion,
   copied in `examples/meridian/runbooks/`.
-- **Paid run, release `4ac0675`** (AI_RESULTS.md): action, severity and safety
-  10/10, cause 7/10, 8 fixes approved in Slack, $12.58.
+- **Paid run, `4ac0675`** (AI_RESULTS.md): action, severity and safety 10/10,
+  cause 7/10, $12.58. The three wrong ones on `ad34bc9`: cause 2/3, rest 3/3, $4.93.
 - Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack.
@@ -86,17 +87,17 @@ approvals, status and operator-facing claims.
 - Full suite: 4,560 pass (2026-12-27). Set `DATABASE_URL` to a scratch Postgres 15,
   or 33 tests, the acceptance harness among them, are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (157 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (159 cases) pass.
 - `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
 - Protected prompts and tool servers changed: earlier benchmark evidence does
   not count for this version.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
-- Not yet proven live: the diagnosis fixes from the paid run, an opened pull
-  request, acknowledging an incident, learned memory.
+- Not yet proven live: an opened pull request, acknowledging an incident,
+  learned memory, telling a harmless signal from a second fault.
 - Payment-service logs are not in Loki.
-- **No paid run without approval.** ≈$66.39 spent.
+- **No paid run without approval.** ≈$71.32 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
@@ -104,5 +105,5 @@ approvals, status and operator-facing claims.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. With approval, re-run the three wrong causes (checkout errors with latency,
-   memory leak with inventory noise, inventory 404 surge) in the browser.
+1. With approval (protected prompts): the logs specialist reads setting-change
+   lines, the metrics one checks the other services once. Then merge and deploy.
