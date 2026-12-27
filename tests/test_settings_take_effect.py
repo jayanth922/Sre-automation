@@ -602,6 +602,10 @@ def test_llm_settings_reach_the_console(platform):
     run(body())
 
 
+# Part of a line the offline checkout service logs.
+LOGGED_ERROR = "nil pointer dereference in cart.Total"
+
+
 def _code_fix_params():
     return _workflow.IncidentRemediationInput(
         incident_id=dry.INCIDENT,
@@ -698,8 +702,11 @@ def test_approval_ttl_sets_when_a_proposal_expires(platform):
 def test_approval_ttl_sets_how_long_the_code_fix_gates_wait(platform, monkeypatch, tmp_path):
     from sre_agent import temporal_client
 
-    _plan(monkeypatch, tmp_path, "code_fix", "create_fix_pr", {"description": "fix"})
-    monkeypatch.setenv("SANDBOX_RUNNER_IMAGE", "runner:1")
+    _plan(
+        monkeypatch, tmp_path, "code_fix", "create_fix_pr",
+        {"description": "fix", "sandbox_failure_signature": LOGGED_ERROR},
+    )
+    monkeypatch.setenv("TEMPORAL_ENABLED", "true")
     started = []
 
     async def start_workflow(_workflow, args, *, workflow_id, **_options):
@@ -709,10 +716,43 @@ def test_approval_ttl_sets_how_long_the_code_fix_gates_wait(platform, monkeypatc
     monkeypatch.setattr(temporal_client, "start_workflow", start_workflow)
 
     async def body():
-        await platform.after(approval_ttl_minutes=5)
+        await platform.after(approval_ttl_minutes=5, sandbox_runner_image=" shop-tests:1 ")
         if not started:
             await platform.approve()
-        assert {params.approval_timeout_seconds for params in started} == {300}
+        [params] = started
+        assert params.approval_timeout_seconds == 300
+        assert params.runner_image == "shop-tests:1"
+        assert params.failure_signature == LOGGED_ERROR
+
+    run(body())
+
+
+@pytest.mark.parametrize(
+    "image, quoted, reason",
+    [("", LOGGED_ERROR, "Test image"), ("shop-tests:1", "a line no service logged", "not in anything the tools")],
+)
+def test_a_code_fix_that_could_not_be_tested_is_never_written(
+    platform, monkeypatch, tmp_path, image, quoted, reason
+):
+    from sre_agent import temporal_client
+
+    _plan(
+        monkeypatch, tmp_path, "code_fix", "create_fix_pr",
+        {"description": "fix", "sandbox_failure_signature": quoted},
+    )
+    monkeypatch.setenv("TEMPORAL_ENABLED", "true")
+
+    async def start_workflow(*_args, **_options):
+        raise AssertionError("no fix may start")
+
+    monkeypatch.setattr(temporal_client, "start_workflow", start_workflow)
+
+    async def body():
+        await platform.after(sandbox_runner_image=image)
+        await platform.approve()
+        fix = (await platform.act_report())["code_fix"]
+        assert fix["status"] == "INCONCLUSIVE"
+        assert reason in fix["detail"]
 
     run(body())
 

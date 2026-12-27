@@ -244,7 +244,7 @@ def test_approval_request_message_states_what_would_run_and_how_to_authorize():
     text = approval_flow.format_approval_request(APPROVAL_REPORT, expires)
 
     # Severity, gate, and the honest confidence label.
-    assert "UNKNOWN" in text
+    assert "unknown severity" in text
     assert "requires_approval" in text
     assert "uncalibrated" in text
     assert "0.48" in text
@@ -285,7 +285,7 @@ def test_approval_request_survives_a_naive_expiry_and_missing_confidence():
     text = approval_flow.format_approval_request(
         {"action_reports": []}, datetime(2026, 9, 13, 19, 14, 42)
     )
-    assert "UNKNOWN" in text
+    assert "unknown severity" in text
     assert "uncalibrated" in text
     assert "2026-09-13 19:14:42Z" in text
 
@@ -470,8 +470,8 @@ def test_approval_request_explains_a_policy_severity_above_the_measured_one():
     }
     text = approval_flow.format_approval_request(report, datetime.now(timezone.utc))
 
-    assert "severity *SEV3*" in text
-    assert "Gated as *SEV2*" in text
+    assert "*medium severity*" in text
+    assert "Gated as *high severity*" in text
 
 
 def test_approval_request_says_nothing_extra_when_the_severities_agree():

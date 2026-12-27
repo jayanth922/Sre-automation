@@ -262,6 +262,7 @@ async def create_cluster(
         llm_router_enabled=bool(cluster.llm_router_enabled),
         # Operational policy, as update_cluster stores it.
         approval_ttl_minutes=cluster.approval_ttl_minutes or None,
+        sandbox_runner_image=(cluster.sandbox_runner_image or "").strip() or None,
         live_fixes_enabled=bool(cluster.live_fixes_enabled),
     )
     if db_cluster.llm_provider:
@@ -344,9 +345,11 @@ async def update_cluster(
         "llm_base_url",
         "llm_api_key",
         "approval_ttl_minutes",
+        "sandbox_runner_image",
     ):
         if field in data:
-            setattr(cluster, field, data[field] or None)
+            value = data[field]
+            setattr(cluster, field, (value.strip() if isinstance(value, str) else value) or None)
     # Dynamic routing owns model choice, so a cluster with the router on keeps
     # no static model, whatever the request sent. Switching the router back
     # off leaves the model empty until one is picked again.

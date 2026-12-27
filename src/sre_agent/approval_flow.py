@@ -306,6 +306,8 @@ def format_approval_request(
     against what, why a human is needed, the exact words that authorize it, and
     when the offer lapses.
     """
+    from sre_agent.severity_engine import severity_words
+
     severity = str(report_payload.get("severity") or "UNKNOWN")
     policy_severity = str(report_payload.get("policy_severity") or severity)
     decision = str(report_payload.get("aggregate_decision") or "requires_approval")
@@ -324,7 +326,7 @@ def format_approval_request(
 
     plural = "" if len(reports) == 1 else "s"
     lines = [
-        f"🔒 Approval required — severity *{severity}*, plan gated `{decision}`.",
+        f"🔒 Approval required — *{severity_words(severity)}*, plan gated `{decision}`.",
         confidence_line,
     ]
     if policy_severity != severity:
@@ -332,8 +334,8 @@ def format_approval_request(
         # human reads "SEV3" in the header and "SEV2 (high severity)" below it.
         lines.insert(
             1,
-            f"Gated as *{policy_severity}*: the diagnosis is not trusted enough "
-            f"to act on the measured {severity} alone.",
+            f"Gated as *{severity_words(policy_severity)}*: the diagnosis is not trusted "
+            f"enough to act on the measured {severity_words(severity)} alone.",
         )
 
     # When the planner itself died, what follows is a placeholder — one
@@ -398,9 +400,27 @@ def format_approval_request(
         # human, and an action in no dispatch map (`code_fix`) cannot run at
         # all. Both were being counted as cluster writes in the one message
         # that gates the entire system. Classify by capability instead.
-        from sre_agent.executor import describe_approval_effects
+        from sre_agent.executor import GITHUB_EXEC_TOOL_MAP, describe_approval_effects
 
-        lines.append(describe_approval_effects(reports))
+        # The first code change goes to its own pipeline, which asks again at
+        # each step. The executor never runs it, so its count would say
+        # "cannot execute".
+        code_fix = next(
+            (
+                rep for rep in reports
+                if rep.get("action_type") in {*GITHUB_EXEC_TOOL_MAP, "code_fix"}
+            ),
+            None,
+        )
+        rest = [rep for rep in reports if rep is not code_fix]
+        if any(rep in held for rep in rest):
+            lines.append(describe_approval_effects(rest))
+        if code_fix is not None and code_fix in held:
+            lines.append(
+                "Approving lets Sentinel write the code fix in a copy of the repository. "
+                "It asks you again before it tests the fix, and again before it opens a "
+                "pull request."
+            )
     lines.append(
         f"Reply `{APPROVAL_COMMAND}` in this thread to authorize, or "
         f"`{DECLINE_COMMAND}` to turn it down. No reply means nothing runs."

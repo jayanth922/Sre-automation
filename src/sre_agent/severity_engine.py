@@ -39,6 +39,19 @@ class Severity(IntEnum):
     SEV4 = 4
 
 
+_SEVERITY_WORDS = {
+    "SEV1": "critical severity",
+    "SEV2": "high severity",
+    "SEV3": "medium severity",
+    "SEV4": "low severity",
+}
+
+
+def severity_words(name: str) -> str:
+    """A severity code in words, for anything a person reads."""
+    return _SEVERITY_WORDS.get(name, "unknown severity")
+
+
 Bucket = Literal["high", "medium", "low", "unknown"]
 
 

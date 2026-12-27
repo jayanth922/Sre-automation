@@ -79,9 +79,16 @@ from .severity_engine import (
     SeverityAssessment,
     classify_severity,
     evidence,
+    severity_words,
 )
 
 logger = logging.getLogger(__name__)
+
+_PLAN_DECISION_WORDS = {
+    AutonomyDecision.AUTONOMOUS: "The plan may run without asking.",
+    AutonomyDecision.REQUIRES_APPROVAL: "The plan needs a person's approval.",
+    AutonomyDecision.BLOCKED: "Policy blocks the plan.",
+}
 
 _RISK_BY_LEVEL = {"low": 2.0, "medium": 5.0, "high": 8.0}
 
@@ -702,7 +709,10 @@ def build_act_report(
             severity_rationale=assessment.rationale,
             plan_present=False,
             aggregate_decision=None,
-            summary=f"{assessment.measured_severity.name}: no remediation plan in state; ACT skipped.",
+            summary=(
+                f"{severity_words(assessment.measured_severity.name).capitalize()}. "
+                "There is no remediation plan, so nothing was done."
+            ),
             unknown_telemetry=assessment.unknown_telemetry,
             severity_evidence=[item.to_dict() for item in assessment.evidence],
         )
@@ -889,9 +899,10 @@ def build_act_report(
         )
 
     summary = (
-        f"{assessment.measured_severity.name}: plan {aggregate.value}; "
-        f"{len(executed)}/{len(actions)} action(s) dry-run-executed, "
-        f"{len(actions) - len(executed)} held for approval/blocked"
+        f"{severity_words(assessment.measured_severity.name).capitalize()}. "
+        f"{_PLAN_DECISION_WORDS[aggregate]} "
+        f"Actions rehearsed: {len(executed)} of {len(actions)}; "
+        f"held for approval or blocked: {len(actions) - len(executed)}"
         f"{scope_note}{capability_note}{unfit_note}."
     )
     logger.info(f"⚙️  ACT: {summary}")
@@ -1469,8 +1480,8 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
     """One line saying what actually ran, for the message a human reads after
     approving.
 
-    ``ActReport.summary`` is written at plan time — "1/4 dry-run-executed, 3
-    held for approval/blocked" — and stops being true the moment someone
+    ``ActReport.summary`` is written at plan time — "rehearsed: 1 of 4; held
+    for approval or blocked: 3" — and stops being true the moment someone
     approves. Posting it unchanged into the Slack thread after a live run told
     the on-call that nothing had run while four actions were executing against
     their cluster. Mutations are counted apart from pages and reads, for the
@@ -1510,7 +1521,7 @@ def live_outcome_summary(report_payload: Dict[str, Any]) -> str:
         if str(report_payload.get("aggregate_decision") or "").lower() == "autonomous"
         else "approved plan"
     )
-    parts = [f"{severity}: {how} executed live — "]
+    parts = [f"{severity_words(severity).capitalize()}: {how} executed live — "]
     if mutating:
         parts.append(
             f"{executed}/{len(mutating)} mutating action(s) EXECUTED"

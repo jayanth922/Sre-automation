@@ -12,6 +12,9 @@ test_sandbox_workflow.py).
 """
 
 import asyncio
+import os
+from pathlib import Path
+import subprocess
 import uuid
 
 import pytest
@@ -26,8 +29,12 @@ from sre_agent.incident_remediation_workflow import (  # noqa: E402
     PatchGenerationResult,
     PrResult,
     RemediationVerdict,
-    _parse_verification_commands,
     _repo_clone_url,
+    _writer_env,
+    _writer_task,
+    check_script_problem,
+    gate_message,
+    pr_title_and_body,
 )
 from sre_agent.sandbox_workflow import (  # noqa: E402
     CodeFixVerificationWorkflow,
@@ -35,6 +42,8 @@ from sre_agent.sandbox_workflow import (  # noqa: E402
     SandboxRunRequest,
     SandboxRunResult,
     VerdictResult,
+    compose_candidate_request,
+    diff_logs,
 )
 
 
@@ -121,23 +130,198 @@ def test_repo_clone_url_embeds_token():
     assert url == "https://ghp_secret@github.com/org/repo.git"
 
 
-def test_parse_verification_commands_from_actor_output():
-    output = (
-        "I fixed the nil pointer check in handler.go.\n"
-        "BASELINE_COMMAND: go test ./... -run TestHandler\n"
-        "CANDIDATE_COMMAND: go test ./... -run TestHandler"
-    )
-    baseline, candidate = _parse_verification_commands(output, [], [])
-    assert baseline == ["go", "test", "./...", "-run", "TestHandler"]
-    assert candidate == ["go", "test", "./...", "-run", "TestHandler"]
+ERROR = "invalid literal for int() with base 10"
+BUGGY = "def priority(order_id):\n    return int(order_id[-1])\n"
+FIXED = (
+    "from digits import last_digit\n\n\n"
+    "def priority(order_id):\n    return last_digit(order_id)\n"
+)
+CHECK = "python3 -c 'from app import priority; print(priority(\"order-x\"))'\n"
 
 
-def test_parse_verification_commands_falls_back_when_absent():
-    baseline, candidate = _parse_verification_commands(
-        "no markers here", ["fallback-baseline"], ["fallback-candidate"]
+@pytest.mark.parametrize(
+    "script, problem",
+    [
+        (CHECK, ""),
+        ("  \n", "left no check"),
+        (f"echo '{ERROR}'", "contains the failure text"),
+        ("echo 'INVALID  literal for int() with base 10'", "contains the failure text"),
+        ("#" * 20_001, "characters"),
+    ],
+)
+def test_a_check_that_could_prove_nothing_is_refused(script, problem):
+    found = check_script_problem(script, ERROR)
+    assert problem in found and bool(found) == bool(problem)
+
+
+def test_a_waiting_gate_says_how_to_answer_and_a_step_does_not():
+    waiting = gate_message("raise_pr", "PENDING", "The fix passed its test.")
+    assert "`approve raise-pr`" in waiting and "`deny raise-pr`" in waiting
+    assert "Reply" not in gate_message("raise_pr", "APPROVED", "Approved by a person.")
+    assert "Reply" not in gate_message("generate_patch", "PENDING", "Writing a fix.")
+
+
+def _code_fix(**changes):
+    fields = dict(
+        incident_id="3f2b8c1a-0000-0000-0000-000000000000",
+        organization_id="org-1",
+        cluster_id="cluster-1",
+        action_type="code_fix",
+        target="checkout-service",
+        runner_image="shop-tests:1",
+        failure_signature=ERROR,
+        repo="acme/shop",
+        fix_description="Order ids that end in a letter crash the priority check.",
     )
-    assert baseline == ["fallback-baseline"]
-    assert candidate == ["fallback-candidate"]
+    return IncidentRemediationInput(**{**fields, **changes})
+
+
+def test_the_pull_request_says_what_broke_and_how_it_was_checked():
+    title, body = pr_title_and_body(_code_fix())
+    assert title == f"Fix checkout-service: {ERROR}"
+    assert "Order ids that end in a letter" in body and "does not merge" in body
+    long_title, _ = pr_title_and_body(_code_fix(failure_signature="x" * 300))
+    assert len(long_title) <= 120
+
+
+def test_the_fix_writer_gets_none_of_this_process_credentials(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://secret")
+    env = _writer_env(str(tmp_path))
+    assert set(env) == {"PATH", "HOME", "TMPDIR", "LANG", "PYTHONDONTWRITEBYTECODE"}
+    assert "secret" not in "".join(env.values())
+
+
+def test_a_second_attempt_is_told_why_the_first_failed():
+    assert "Earlier attempts" not in _writer_task(_code_fix())
+    assert "it still crashed" in _writer_task(_code_fix(retry_context="it still crashed"))
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+        cwd=repo, check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def write_fix(monkeypatch, tmp_path):
+    """The real writing step on a real repository; only the model is replaced."""
+    from temporalio.testing import ActivityEnvironment
+
+    from sre_agent import actor_runtime, incident_remediation_workflow as workflow
+    from sre_agent import incident_timeline
+    from sre_agent.execution_context import ExecutionContext
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    (origin / "app.py").write_text(BUGGY)
+    _git(origin, "init", "-q")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "first")
+    seen = {}
+
+    async def context(*_args):
+        return ExecutionContext(
+            organization_id="org-1", cluster_id="cluster-1",
+            credentials={"github_token": "ghp_x", "github_repo": "acme/shop"},
+        )
+
+    async def trace_step(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(workflow, "_execution_context_for", context)
+    monkeypatch.setattr(workflow, "_repo_clone_url", lambda *_args: f"file://{origin}")
+    monkeypatch.setattr(incident_timeline, "emit_trace_step_event", trace_step)
+
+    def write(work, status="SOLVED"):
+        class Writer:
+            def __init__(self, workdir, **kwargs):
+                self.repo = Path(workdir)
+                seen.update(kwargs, workdir=self.repo)
+
+            def run(self, _task):
+                work(self.repo)
+                return actor_runtime.ActorResult("fake", status, "", "")
+
+        monkeypatch.setattr(actor_runtime, "get_agent_runtime", lambda **kw: Writer(**kw))
+        return asyncio.run(
+            ActivityEnvironment().run(workflow.generate_patch_activity, _code_fix())
+        )
+
+    write.origin, write.seen = origin, seen
+    return write
+
+
+def _fix_it(repo):
+    (repo / "app.py").write_text(FIXED)
+    (repo / "digits.py").write_text(
+        "def last_digit(text):\n    return int(text[-1]) if text[-1].isdigit() else 0\n"
+    )
+    (repo / ".sentinel-check.sh").write_text(CHECK)
+
+
+def _commit_it(repo):
+    _fix_it(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "done")
+
+
+@pytest.mark.parametrize("work", [_fix_it, _commit_it])
+def test_a_written_fix_is_proven_by_running_the_code_before_and_after(write_fix, work):
+    result = write_fix(work)
+    assert result.status == "GENERATED", result.detail
+    # A new file travels with the change; the check itself never does.
+    assert "digits.py" in result.patch and ".sentinel-check.sh" not in result.patch
+    assert result.baseline_command == result.candidate_command
+    assert write_fix.seen["metadata"] == {"incident_id": _code_fix().incident_id}
+    assert not write_fix.seen["workdir"].exists()
+
+    def run(stage, command, env):
+        done = subprocess.run(
+            command, cwd=write_fix.origin, env={**os.environ, **env}, capture_output=True, text=True
+        )
+        return SandboxRunResult(
+            stage, "FAILED" if done.returncode else "SUCCEEDED", logs=done.stdout + done.stderr
+        )
+
+    before = SandboxRunRequest(
+        incident_id="i", organization_id="o", cluster_id="c", workflow_id="w", stage="baseline",
+        image="shop-tests:1", command=result.baseline_command, env={}, active_deadline_seconds=60,
+    )
+    after = compose_candidate_request(before, result.candidate_command, result.patch)
+    baseline = run("baseline", before.command, before.env)
+    assert ERROR in baseline.logs
+    verdict = diff_logs(ERROR, baseline, run("candidate", after.command, after.env))
+    assert verdict.status == "RESOLVED", verdict.detail
+
+
+def _no_check(repo):
+    (repo / "app.py").write_text(FIXED)
+
+
+def _only_a_check(repo):
+    (repo / ".sentinel-check.sh").write_text(CHECK)
+
+
+def _linked_check(repo):
+    _no_check(repo)
+    (repo / ".sentinel-check.sh").symlink_to("/etc/hosts")
+
+
+@pytest.mark.parametrize(
+    "work, status, reason",
+    [
+        (_no_check, "SOLVED", "left no check"),
+        (_linked_check, "SOLVED", "left no check"),
+        (_only_a_check, "SOLVED", "without changing any file"),
+        (_fix_it, "GAVE_UP", "stopped without a fix"),
+    ],
+)
+def test_an_unusable_fix_is_refused_with_the_reason(write_fix, work, status, reason):
+    result = write_fix(work, status)
+    assert (result.status, result.patch) == ("FAILED", "")
+    assert reason in result.detail
 
 
 def test_patch_generation_result_defaults():

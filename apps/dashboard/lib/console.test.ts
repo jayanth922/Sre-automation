@@ -10,6 +10,7 @@ import {
   problemName,
   runSubject,
   runbookFacts,
+  serviceBadge,
   serviceBudgetView,
   sourceTag,
   trendLines,
@@ -101,4 +102,17 @@ test("a runbook's properties read as words, and an empty one says so", () => {
   assert.equal(problemName("cpu_saturation"), "CPU near its limit")
   assert.equal(problemName("queue_backlog"), "Queue backlog")
   assert.equal(nestBranches("## Mitigation\n## Branch A\ntext ## Branch"), "## Mitigation\n### Branch A\ntext ## Branch")
+})
+
+test("a service with an open incident is never called healthy", () => {
+  const checkout = { name: "checkout-service", status: "ok" as const }
+  const incident = (over = {}) => ({ title: "[checkout-service] CheckoutMemoryLeak", status: "investigating" as const, severity: "critical" as const, ...over })
+  const label = (s: Parameters<typeof serviceBadge>[0], list?: Parameters<typeof serviceBadge>[1]) => Object.values(serviceBadge(s, list)).join(" ")
+  assert.equal(label(checkout, [incident()]), "crit Open incident")
+  assert.equal(label(checkout, [{ ...incident(), severity: "medium" as const }]), "warn Open incident")
+  for (const list of [undefined, null, [], [{ ...incident(), status: "resolved" as const }], [incident({ title: "[api-gateway] GatewayDown" })]]) {
+    assert.equal(label(checkout, list), "ok Healthy")
+  }
+  assert.equal(serviceBadge({ ...checkout, status: "crit" }, [incident()]).cls, "crit")
+  assert.notEqual(serviceBadge({ ...checkout, status: "crit" }, [incident()]).label, "Open incident")
 })

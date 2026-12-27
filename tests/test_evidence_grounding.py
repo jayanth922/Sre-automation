@@ -192,3 +192,31 @@ def test_an_agent_span_says_so_in_the_standard_words():
     (record,) = recorder.records("t")
     assert record["attributes"]["gen_ai.operation.name"] == "invoke_agent"
     assert record["attributes"]["gen_ai.agent.name"] == "logs_agent"
+
+
+@pytest.mark.parametrize(
+    "text, found",
+    [
+        ("slow_query_rate 1.0", True),
+        ("SLOW_QUERY_RATE   1.0", True),
+        ("Checkout rollback procedure", False),
+        ('namespace="shop"', False),
+        ("", False),
+    ],
+)
+def test_a_quote_must_come_from_what_a_live_tool_returned(monkeypatch, text, found):
+    """Not from a runbook, and not from the query that asked."""
+
+    async def readings(*_args):
+        return eg.readings_from_trace(LOGS + BOOK, "")
+
+    monkeypatch.setattr(eg, "_load_readings", readings)
+    assert asyncio.run(eg.quoted_from_evidence({"incident_id": "i"}, text)) is found
+
+
+def test_a_record_that_cannot_be_read_is_not_a_missing_quote(monkeypatch):
+    async def readings(*_args):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(eg, "_load_readings", readings)
+    assert asyncio.run(eg.quoted_from_evidence({"incident_id": "i"}, "anything")) is None

@@ -12,10 +12,10 @@ workflow blocks on a signal for each and takes no default-approve path.
 
 Pipeline:
     0. (Phase F, only when the planner didn't supply a patch) generate_patch_activity
-       — the pluggable actor runtime (src/sre_agent/actor_runtime.py) proposes a
-       patch + baseline/candidate verification commands against a throwaway
-       clone of the incident's repo. Failure escalates immediately; gate 1
-       never opens without a real diff to show.
+       — the pluggable actor runtime (src/sre_agent/actor_runtime.py) writes a
+       patch and one check script against a throwaway clone of the incident's
+       repo. The same script runs before and after the patch. Failure goes to
+       the retry gate; gate 1 never opens without a real diff to show.
     1. emit_gate_event_activity("start_fix", PENDING)
     2. wait_condition on decide_start_fix signal (bounded by approval_timeout_seconds)
        - denied/expired -> terminal, no verification, no PR
@@ -67,6 +67,11 @@ DEFAULT_APPROVAL_TIMEOUT_SECONDS = 1800  # matches the existing ~30min approval-
 ACTIVITY_TIMEOUT = timedelta(minutes=2)
 RETRY_POLICY_ATTEMPTS = 3
 DEFAULT_RETRY_POLICY = RetryPolicy(maximum_attempts=RETRY_POLICY_ATTEMPTS)
+# Writing a fix costs model money, so Temporal never repeats it by itself: a
+# lost attempt goes to the "retry_fix" gate like any other failed one.
+PATCH_RETRY_POLICY = RetryPolicy(maximum_attempts=1)
+PATCH_TIMEOUT = timedelta(minutes=30)
+PATCH_HEARTBEAT_SECONDS = 60
 LIVE_ACTION_RETRY_POLICY = RetryPolicy(maximum_attempts=RETRY_POLICY_ATTEMPTS)
 
 # Max end-to-end remediation attempts (generate -> verify) before the
@@ -75,6 +80,19 @@ LIVE_ACTION_RETRY_POLICY = RetryPolicy(maximum_attempts=RETRY_POLICY_ATTEMPTS)
 # gate) -- this is an activity-retry-policy-independent business rule, not
 # a Temporal transport retry.
 RETRY_MAX_ATTEMPTS = 3
+
+# Steps the fix writer may take, sub-agents not counted.
+PATCH_MAX_STEPS = 20
+# Commits cloned: enough to find and revert a recent one.
+_CLONE_DEPTH = "50"
+# Where the fix writer leaves its check, and how long one may be.
+CHECK_SCRIPT = ".sentinel-check.sh"
+_MAX_CHECK_CHARS = 20_000
+# The patch reaches the sandbox Job as one environment variable, which Linux
+# caps at 128 KiB.
+_MAX_PATCH_BYTES = 100_000
+# A gate message is cut at 1,500 characters in Slack; this leaves room for it.
+_DIFF_EXCERPT_CHARS = 700
 
 
 # ── Data contracts (JSON-serializable — cross the Temporal wire) ──────────────
@@ -181,19 +199,47 @@ async def _execution_context_for(organization_id: str, cluster_id: str):
     return ExecutionContext.from_cluster(cluster)
 
 
+GATE_TITLES = {
+    "generate_patch": "Write the fix",
+    "start_fix": "Test the fix",
+    "raise_pr": "Open the pull request",
+    "retry_fix": "Try another fix",
+    "close_incident": "Hand over to a person",
+}
+_GATE_EMOJI = {
+    "PENDING": "⏳", "APPROVED": "✅", "DENIED": "🚫", "EXPIRED": "⌛", "ESCALATED": "🆘",
+    "PR_CREATED": "✅", "PR_CREATION_FAILED": "🆘", "PR_SUPPRESSED_ALERT_CLEARED": "🚫",
+}
+
+
+def gate_message(gate: str, status: str, detail: str) -> str:
+    """What a person reads on the timeline and in Slack. Pure, so it is testable.
+
+    A gate that waits for an answer says how to give one. ``generate_patch`` is
+    a step, not a gate: nobody can approve it.
+    """
+    text = f"{_GATE_EMOJI.get(status, '')} {detail}".strip()
+    if status == "PENDING" and gate != "generate_patch":
+        name = gate.replace("_", "-")
+        text += (
+            f"\n\nReply `approve {name}` in the incident's Slack thread to go ahead, or `deny {name}` "
+            "to stop here. No reply means no."
+        )
+    return text
+
+
 @activity.defn
 async def emit_gate_event_activity(
     incident_id: str, workflow_id: str, gate: str, status: str, detail: str
 ) -> None:
     from .incident_timeline import emit_timeline_event
 
-    emoji = {"PENDING": "⏳", "APPROVED": "✅", "DENIED": "🚫", "EXPIRED": "⌛", "ESCALATED": "🆘"}.get(status, "")
     await emit_timeline_event(
         incident_id,
         event_type="act",
         speaker_role="executor",
-        title=f"Remediation gate: {gate}",
-        content=f"{emoji} {gate} — **{status}**: {detail}",
+        title=GATE_TITLES.get(gate, gate),
+        content=gate_message(gate, status, detail),
         payload={
             "source": "incident_remediation_workflow",
             "gate": gate,
@@ -211,80 +257,112 @@ def _repo_clone_url(repo: str, token: str = "") -> str:
     return f"https://{token}@github.com/{repo}.git" if token else f"https://github.com/{repo}.git"
 
 
-def _command_from_marker_text(text: str) -> List[str]:
-    """Turn one captured BASELINE_COMMAND/CANDIDATE_COMMAND value into an argv
-    list suitable for a K8s Job's `command` field (no shell involved there).
+def check_script_problem(script: str, failure_signature: str) -> str:
+    """Why the fix writer's check cannot be trusted as a test, or "".
 
-    The task prompt has the actor `echo '<TYPE>_COMMAND: <cmd>'` as its final
-    shell command. That means the marker text we regex-capture out of the
-    transcript's "$ echo '...'" invocation line always carries one trailing
-    stray `'` — the shell's own closing quote for the echo argument, not part
-    of the actor's intended command — which must be stripped before use.
-
-    The captured command itself is free-form shell text the actor wrote (may
-    contain &&, &, $(...), ;, pipes, env-var assignments, etc. — verification
-    commands routinely need these, e.g. to start a server in the background
-    then curl it). shlex.split() cannot execute shell control operators even
-    when it manages to tokenize them, and a K8s Job's command array runs with
-    no shell at all — so anything containing shell metacharacters is wrapped
-    as ["sh", "-c", text] instead of being split into argv tokens. Only a
-    plain, argument-only command (the common case for a single test/lint
-    invocation) is shlex-split, matching what a human would expect to see in
-    baseline_command for e.g. "go test ./... -run TestHandler".
+    The same script judges the code before and after the fix by whether the
+    failure text shows up in its output. One that carries the text itself could
+    print it without the bug ever happening.
     """
-    import re
-    import shlex
+    from .evidence_grounding import contains_text
 
-    text = text.strip()
-    if text.endswith("'"):
-        text = text[:-1].rstrip()
-    if not text:
-        return []
-    if re.search(r"[&|;`$(){}<>]", text):
-        return ["sh", "-c", text]
-    try:
-        return shlex.split(text)
-    except ValueError:
-        # Not valid shell-quoted tokens either (e.g. an unbalanced quote the
-        # actor typed) — still safer to hand the whole line to a real shell
-        # than to silently drop it.
-        return ["sh", "-c", text]
+    if not script.strip():
+        return f"it left no check in {CHECK_SCRIPT}, so the fix could not be tested"
+    if len(script) > _MAX_CHECK_CHARS:
+        return f"its check is over {_MAX_CHECK_CHARS:,} characters"
+    if contains_text(script, failure_signature):
+        return (
+            "its check contains the failure text itself, so it would not prove that the "
+            "code produced it"
+        )
+    return ""
 
 
-def _parse_verification_commands(
-    actor_output: str, fallback_baseline: List[str], fallback_candidate: List[str]
-) -> "tuple[List[str], List[str]]":
-    """Extract the BASELINE_COMMAND/CANDIDATE_COMMAND lines the generate_patch_activity
-    task prompt asks the actor to end its response with, falling back to
-    caller-supplied commands (if any) when the actor didn't report them. Pure
-    text parsing, factored out of the activity so it's unit-testable without
-    mocking git/the actor runtime.
+def _diff_excerpt(patch: str) -> str:
+    """The start of the change as a code block, whole lines only."""
+    if len(patch) <= _DIFF_EXCERPT_CHARS:
+        return f"```\n{patch.rstrip()}\n```"
+    head = patch[:_DIFF_EXCERPT_CHARS].rsplit("\n", 1)[0]
+    return f"```\n{head}\n```\nThis is only the start. The incident page shows more of the change."
+
+
+def pr_branch(incident_id: str) -> str:
+    return f"sentinel-fix/{incident_id[:8]}"
+
+
+def pr_title_and_body(params: "IncidentRemediationInput") -> "tuple[str, str]":
+    """What reviewers read on GitHub. Pure, so it is testable."""
+    title = f"Fix {params.target}: {params.failure_signature}"
+    if len(title) > 120:
+        title = title[:119].rstrip() + "…"
+    body = (
+        "## What went wrong\n\n"
+        f"{params.fix_description or params.target}\n\n"
+        f"The service's logs showed: `{params.failure_signature}`\n\n"
+        "## How this change was checked\n\n"
+        "The same check ran twice in an isolated container. On the code as it was, it "
+        "reproduced the failure. With this change applied, it finished without it.\n\n"
+        "A person approved the test and approved opening this pull request. Sentinel "
+        "does not merge it.\n\n"
+        f"Sentinel incident `{params.incident_id}`"
+    )
+    return title, body
+
+
+def _writer_env(home: str) -> Dict[str, str]:
+    """The whole environment of the fix writer's shell. This process holds the
+    model, database and GitHub credentials; none of them belong in it.
     """
-    import re
+    import os
 
-    baseline_command = list(fallback_baseline)
-    candidate_command = list(fallback_candidate)
-    # The marker text can appear more than once in the transcript: once in the
-    # "$ echo '...'" command-invocation line (the actor's literal intended
-    # text, verbatim, modulo the trailing closing quote handled above), and
-    # again in its "[exit 0] ..." stdout line — except some shells' `echo`
-    # interpret backslash escapes (e.g. \n) the actor put in the command text
-    # for its OWN purposes (like curl's -w "...\n"), which splits that stdout
-    # line across a real newline our (non-DOTALL) regex can't see past,
-    # silently truncating it. The invocation line has no such hazard, so take
-    # the FIRST occurrence, not the last.
-    all_b = re.findall(r"BASELINE_COMMAND:\s*(.+)", actor_output)
-    all_c = re.findall(r"CANDIDATE_COMMAND:\s*(.+)", actor_output)
-    if all_b:
-        baseline_command = _command_from_marker_text(all_b[0])
-    if all_c:
-        candidate_command = _command_from_marker_text(all_c[0])
-    return baseline_command, candidate_command
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": home,
+        "TMPDIR": home,
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
 
-async def _run_git(args: List[str], cwd: str, redact: str = "") -> str:
+def _writer_task(params: "IncidentRemediationInput") -> str:
+    """The instructions the fix writer works from. Pure, so it is testable."""
+    retry_note = (
+        f"\nEarlier attempts at this incident failed:\n{params.retry_context}\n"
+        "Do something different from what is described above.\n"
+    ) if params.retry_context else ""
+    return (
+        "You are fixing a production incident in this repository. Your shell starts at "
+        "its root.\n"
+        f"Failure text seen in the logs: {params.failure_signature}\n"
+        f"Target: {params.target}\n"
+        "Root cause and desired fix, from the on-call remediation plan: "
+        f"{params.fix_description or '(no description provided)'}\n"
+        f"{retry_note}\n"
+        "1. Make the smallest source change that fixes this. Do not commit or push.\n"
+        f"2. Save one check as {CHECK_SCRIPT} in the repository root: a POSIX sh script "
+        "that runs the real code the way production does when it fails. It is run twice "
+        "in a separate container, from the repository root with the project's dependencies "
+        "installed: once on the original code and once with your change.\n"
+        "   - On the original code the failure text above must appear in the output "
+        "because the code itself produces it, for example in its traceback.\n"
+        "   - With your change the script must exit 0 and that text must not appear.\n"
+        "   - Do not write the failure text in the script or in anything it prints, and "
+        "do not just search the source.\n"
+        "   - No network and no other service is reachable there. Replace calls to them "
+        "with stand-ins inside the script.\n"
+        "   - It must not need a file that your change adds.\n"
+        "Your own shell may lack the project's dependencies, so the check may not run "
+        "here. Read the code to be sure of it instead.\n"
+        "Leave no other files behind. Report done once both are in place. You have at "
+        f"most {PATCH_MAX_STEPS} steps."
+    )
+
+
+async def _run_git(
+    args: List[str], cwd: str, redact: str = "", env: Optional[Dict[str, str]] = None
+) -> str:
     proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=cwd,
+        "git", *args, cwd=cwd, env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await proc.communicate()
@@ -292,21 +370,23 @@ async def _run_git(args: List[str], cwd: str, redact: str = "") -> str:
         err = stderr.decode(errors="replace")[:2000]
         if redact:
             err = err.replace(redact, "***")
-        raise RuntimeError(f"git {' '.join(args)} failed: {err}")
+        command = " ".join(args)
+        raise RuntimeError(
+            f"git {command.replace(redact, '***') if redact else command} failed: {err}"
+        )
     return stdout.decode(errors="replace")
 
 
 @activity.defn
 async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGenerationResult:
-    """Phase F (docs/ai/PHASE5_DETERMINISTIC_PIPELINE_PLAN.md): generate the
-    missing patch upstream of gate 1, using the pluggable actor runtime
-    (src/sre_agent/actor_runtime.py) against a throwaway clone of the incident's
-    repo. Deliberately narrow: runner_image/failure_signature stay whatever
-    the planner/env already supplied (deterministic, never agent-invented);
-    only the patch and its baseline/candidate verification commands come from
-    the agent, since nothing else in the pipeline can produce them (see the
-    Phase F "verified gap" writeup in docs/ai/PROJECT_STATE.md).
+    """Write the missing patch before gate 1, with the actor runtime
+    (src/sre_agent/actor_runtime.py) in a throwaway clone of the incident's repo.
+
+    The runner image and failure signature come from the caller. Only the patch
+    and its check script come from the agent, and the script is refused when it
+    could not prove anything (``check_script_problem``).
     """
+    from pathlib import Path
     import shutil
     import tempfile
     import uuid as _uuid
@@ -348,82 +428,99 @@ async def generate_patch_activity(params: IncidentRemediationInput) -> PatchGene
     token = context.credentials["github_token"]
     repo_url = _repo_clone_url(params.repo, token)
 
-    clone_dir = tempfile.mkdtemp(prefix=f"sentinel-patchgen-{_uuid.uuid4().hex[:8]}-")
+    workspace = tempfile.mkdtemp(prefix=f"sentinel-patchgen-{_uuid.uuid4().hex[:8]}-")
+    clone_dir = str(Path(workspace) / "repo")
+    writer_env = _writer_env(str(Path(workspace) / "home"))
+    Path(writer_env["HOME"]).mkdir()
+    stop_heartbeats = asyncio.Event()
+
+    async def _heartbeat_until_done() -> None:
+        while not stop_heartbeats.is_set():
+            activity.heartbeat("writing the fix")
+            try:
+                await asyncio.wait_for(
+                    stop_heartbeats.wait(), timeout=PATCH_HEARTBEAT_SECONDS / 4
+                )
+            except asyncio.TimeoutError:
+                pass
+
+    heartbeats = asyncio.create_task(_heartbeat_until_done())
     try:
-        activity.heartbeat("cloning")
         await emit_trace_step_event(
             params.incident_id, workflow_id, source="generate_patch_activity",
             step="clone_repo", status="STARTED", detail=f"Cloning {params.repo}",
         )
-        await _run_git(["clone", "--depth", "1", repo_url, clone_dir], cwd=tempfile.gettempdir(), redact=token)
-
-        retry_note = (
-            f"\nPrior attempt(s) at this incident failed:\n{params.retry_context}\n"
-            "Try a genuinely different approach than what's summarized above — "
-            "don't just resubmit the same fix.\n"
-        ) if params.retry_context else ""
-        task = (
-            "You are fixing a production incident in this repository.\n"
-            f"Failure signature: {params.failure_signature}\n"
-            f"Target: {params.target}\n"
-            "Root cause / desired fix (from the on-call remediation plan): "
-            f"{params.fix_description or '(no description provided)'}\n"
-            f"{retry_note}\n"
-            "Make the minimal source change that fixes this. Do not commit or "
-            "push. Before you finish, run a shell command as your final action "
-            "that echoes exactly these two lines (fill in real shell commands, "
-            "keep each on its own line):\n"
-            "echo 'BASELINE_COMMAND: <command that reproduces the failure on the original code>'\n"
-            "echo 'CANDIDATE_COMMAND: <command that verifies the fix, usually the same command>'\n"
-            "Only after that command has run should you report done."
+        await _run_git(
+            ["clone", "--depth", _CLONE_DEPTH, repo_url, clone_dir], cwd=workspace, redact=token
         )
-        activity.heartbeat("running actor")
+        # The clone's settings hold the token in its address.
+        await _run_git(["remote", "remove", "origin"], cwd=clone_dir)
+        base = (await _run_git(["rev-parse", "HEAD"], cwd=clone_dir)).strip()
+
         await emit_trace_step_event(
             params.incident_id, workflow_id, source="generate_patch_activity",
             step="run_actor", status="STARTED", detail=f"Target: {params.target}",
         )
-        runtime = get_agent_runtime(workdir=clone_dir)
+        runtime = get_agent_runtime(
+            workdir=clone_dir,
+            max_steps=PATCH_MAX_STEPS,
+            env=writer_env,
+            metadata={"incident_id": params.incident_id},
+        )
         with cluster_llm(context):
-            result = await asyncio.to_thread(runtime.run, task)
+            result = await asyncio.to_thread(runtime.run, _writer_task(params))
 
         if result.status not in ("SOLVED", "DONE"):
             return await _finish(PatchGenerationResult(
                 "FAILED",
-                detail=f"Actor runtime ({runtime.name}) did not produce a fix: "
-                f"{result.status} — {result.detail or result.output[:500]}",
+                detail=f"The fix writer stopped without a fix ({result.status}): "
+                f"{result.detail or result.output[:500]}",
             ))
 
-        activity.heartbeat("diffing")
-        patch = await _run_git(["diff"], cwd=clone_dir)
+        check_file = Path(clone_dir) / CHECK_SCRIPT
+        script = ""
+        if check_file.is_file() and not check_file.is_symlink():
+            script = check_file.read_text(errors="replace")
+        problem = check_script_problem(script, params.failure_signature)
+        if problem:
+            return await _finish(
+                PatchGenerationResult("FAILED", detail=f"The fix writer was refused: {problem}")
+            )
+        check_file.unlink()
+
+        # Everything the writer left, new files and its own commits included. It
+        # could have changed the clone's git settings, so git gets its
+        # environment, not ours, and runs none of the helpers they can name.
+        await _run_git(["add", "-A"], cwd=clone_dir, env=writer_env)
+        patch = await _run_git(
+            ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", base],
+            cwd=clone_dir, env=writer_env,
+        )
         if not patch.strip():
             return await _finish(PatchGenerationResult(
-                "FAILED",
-                detail=f"Actor runtime ({runtime.name}) reported {result.status} but the working tree has no diff.",
+                "FAILED", detail="The fix writer finished without changing any file."
             ))
-
-        baseline_command, candidate_command = _parse_verification_commands(
-            result.output, params.baseline_command, params.candidate_command
-        )
-        if not baseline_command or not candidate_command:
+        if len(patch.encode()) > _MAX_PATCH_BYTES:
             return await _finish(PatchGenerationResult(
                 "FAILED",
-                detail=f"Actor runtime ({runtime.name}) produced a patch but no "
-                "baseline/candidate verification command; refusing to open gate 1 "
-                "without a real sandbox oracle.",
+                detail=f"The change is over {_MAX_PATCH_BYTES:,} bytes, too large to test.",
             ))
 
+        check = ["sh", "-c", script]
         return await _finish(PatchGenerationResult(
             "GENERATED",
             patch=patch,
-            baseline_command=baseline_command,
-            candidate_command=candidate_command,
-            detail=f"Patch generated by {runtime.name}.",
+            baseline_command=check,
+            candidate_command=check,
+            detail="The fix is written, with a check that will run on the code before and after it.",
         ))
     except Exception as exc:
         logger.error(f"generate_patch_activity failed: {exc}")
         return await _finish(PatchGenerationResult("FAILED", detail=str(exc)))
     finally:
-        shutil.rmtree(clone_dir, ignore_errors=True)
+        stop_heartbeats.set()
+        await asyncio.gather(heartbeats, return_exceptions=True)
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 @activity.defn
@@ -448,16 +545,7 @@ async def raise_pr_activity(params: IncidentRemediationInput) -> PrResult:
     except Exception as exc:
         return PrResult("PR_CREATION_FAILED", f"Could not build github-exec tool caller: {exc}")
 
-    branch_name = f"sentinel-fix/{params.incident_id[:8]}"
-    title = f"Sentinel: automated fix for incident {params.incident_id}"
-    body = (
-        f"Automated fix verified in an isolated sandbox "
-        f"(failure signature: `{params.failure_signature}`).\n\n"
-        "Generated and verified by Sentinel's deterministic remediation "
-        "pipeline (docs/ai/PHASE5_DETERMINISTIC_PIPELINE_PLAN.md). Both "
-        "approval gates (start-fix, raise-PR) were human-approved before "
-        "this PR was opened."
-    )
+    title, body = pr_title_and_body(params)
     try:
         # A PR is a repository write just as a kubectl action is a cluster
         # write. Use the same incident-row ordering boundary so an external
@@ -467,7 +555,7 @@ async def raise_pr_activity(params: IncidentRemediationInput) -> PrResult:
             raw = await github_caller(
                 "create_fix_pr",
                 {
-                    "branch_name": branch_name,
+                    "branch_name": pr_branch(params.incident_id),
                     "patch": params.patch,
                     "title": title,
                     "body": body,
@@ -488,7 +576,12 @@ async def raise_pr_activity(params: IncidentRemediationInput) -> PrResult:
     payload = _structured_payload(raw) or {}
     status = str(payload.get("status", "")).upper()
     if status == "CREATED" and payload.get("pr_url"):
-        return PrResult("PR_CREATED", payload.get("detail") or "PR created.", pr_url=payload.get("pr_url"))
+        url = str(payload["pr_url"])
+        return PrResult(
+            "PR_CREATED",
+            f"The pull request is open: {url}. Review and merge it yourself; Sentinel does not.",
+            pr_url=url,
+        )
     detail = (
         payload.get("note")
         or payload.get("detail")
@@ -873,8 +966,8 @@ class IncidentRemediationWorkflow:
         await self._open_gate(params, workflow_id, "retry_fix")
         await self._emit(
             params.incident_id, workflow_id, "retry_fix", "PENDING",
-            f"Attempt {attempt}/{RETRY_MAX_ATTEMPTS} did not resolve the incident. "
-            f"Awaiting approval to try attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS}.",
+            f"Attempt {attempt} of {RETRY_MAX_ATTEMPTS} did not work. If you approve, "
+            "Sentinel writes a different fix and tests it.",
         )
         try:
             await workflow.wait_condition(lambda: self._retry_decision is not None, timeout=timeout)
@@ -882,7 +975,7 @@ class IncidentRemediationWorkflow:
             await self._expire_gate(workflow_id, "retry_fix")
             await self._emit(
                 params.incident_id, workflow_id, "retry_fix", "EXPIRED",
-                "Approval to retry expired without a decision.",
+                "Nobody answered in time, so no other fix will be tried.",
             )
             return False
 
@@ -913,10 +1006,8 @@ class IncidentRemediationWorkflow:
         self._phase = "AWAITING_CLOSE_INCIDENT"
         context = "\n".join(self._attempt_history) or "No attempt details were recorded."
         summary = (
-            f"Automated remediation could not resolve this incident after "
-            f"{len(self._attempt_history)} attempt(s). Here's what was tried and why "
-            f"each attempt failed:\n\n{context}\n\n"
-            "Awaiting acknowledgement to hand this off for manual review."
+            f"Sentinel could not fix this. What it tried:\n\n{context[:900]}\n\n"
+            "If you approve, the incident is marked as needing a person."
         )
         await self._open_gate(params, workflow_id, "close_incident")
         await self._emit(params.incident_id, workflow_id, "close_incident", "PENDING", summary)
@@ -928,7 +1019,7 @@ class IncidentRemediationWorkflow:
             await self._expire_gate(workflow_id, "close_incident")
             await self._emit(
                 params.incident_id, workflow_id, "close_incident", "EXPIRED",
-                "Acknowledgement to hand off for manual review expired without a decision.",
+                "Nobody answered in time, so the incident stays as it is.",
             )
             return RemediationVerdict("EXPIRED_CLOSE_INCIDENT", context)
 
@@ -948,7 +1039,7 @@ class IncidentRemediationWorkflow:
         )
         await self._emit(
             params.incident_id, workflow_id, "close_incident", "APPROVED",
-            f"Acknowledged by {self._close_actor}; incident marked as needing manual review.",
+            f"Approved by {self._close_actor}. The incident is marked as needing a person.",
         )
         return RemediationVerdict("CLOSED_NEEDS_MANUAL_REVIEW", context)
 
@@ -974,28 +1065,33 @@ class IncidentRemediationWorkflow:
                 self._phase = "GENERATING_PATCH"
                 await self._emit(
                     params.incident_id, workflow_id, "generate_patch", "PENDING",
-                    f"Attempt {attempt}/{RETRY_MAX_ATTEMPTS}: generating a patch via "
-                    "the actor runtime before gate 1 opens.",
+                    f"Attempt {attempt} of {RETRY_MAX_ATTEMPTS}: writing a fix in a copy of "
+                    "the repository. You will be asked before it is tested.",
                 )
                 gen_params = (
                     _dc_replace(params, retry_context="\n\n".join(self._attempt_history))
                     if self._attempt_history else params
                 )
-                generation: PatchGenerationResult = await workflow.execute_activity(
-                    generate_patch_activity,
-                    gen_params,
-                    start_to_close_timeout=timedelta(minutes=10),
-                    heartbeat_timeout=timedelta(seconds=60),
-                    retry_policy=DEFAULT_RETRY_POLICY,
-                )
+                try:
+                    generation: PatchGenerationResult = await workflow.execute_activity(
+                        generate_patch_activity,
+                        gen_params,
+                        start_to_close_timeout=PATCH_TIMEOUT,
+                        heartbeat_timeout=timedelta(seconds=PATCH_HEARTBEAT_SECONDS),
+                        retry_policy=PATCH_RETRY_POLICY,
+                    )
+                except ActivityError:
+                    generation = PatchGenerationResult(
+                        "FAILED", detail="Writing the fix was interrupted before it finished."
+                    )
                 if generation.status != "GENERATED":
                     self._attempt_history.append(
-                        f"Attempt {attempt}: patch generation failed — {generation.detail}"
+                        f"Attempt {attempt}: no usable fix was written. {generation.detail}"
                     )
                     await self._emit(
                         params.incident_id, workflow_id, "generate_patch", "ESCALATED",
-                        f"Attempt {attempt}/{RETRY_MAX_ATTEMPTS} patch generation failed: "
-                        f"{generation.detail}.",
+                        f"Attempt {attempt} of {RETRY_MAX_ATTEMPTS}: no usable fix was "
+                        f"written. {generation.detail}",
                     )
                     if await self._maybe_retry(params, workflow_id, attempt, timeout):
                         attempt += 1
@@ -1020,7 +1116,9 @@ class IncidentRemediationWorkflow:
                 await self._open_gate(current_params, workflow_id, "start_fix")
                 await self._emit(
                     current_params.incident_id, workflow_id, "start_fix", "PENDING",
-                    "Awaiting approval to start the fix in Temporal.",
+                    "The fix is ready to test. If you approve, the same check runs in an "
+                    "isolated container on the code before and after this change. Nothing "
+                    f"reaches the live service.\n\n{_diff_excerpt(current_params.patch)}",
                 )
                 try:
                     await workflow.wait_condition(
@@ -1031,7 +1129,7 @@ class IncidentRemediationWorkflow:
                     await self._expire_gate(workflow_id, "start_fix")
                     await self._emit(
                         current_params.incident_id, workflow_id, "start_fix", "EXPIRED",
-                        "Approval to start the fix expired without a decision.",
+                        "Nobody answered in time, so the fix was not tested.",
                     )
                     return RemediationVerdict(
                         "EXPIRED_START_FIX", "Gate 1 (start fix) expired without a decision."
@@ -1050,14 +1148,14 @@ class IncidentRemediationWorkflow:
                 self._phase = "VERIFYING"
                 await self._emit(
                     current_params.incident_id, workflow_id, "start_fix", "APPROVED",
-                    f"Approved by {self._start_fix_actor}; running sandbox verification.",
+                    f"Approved by {self._start_fix_actor}. The test is running.",
                 )
             else:
                 self._phase = "VERIFYING"
                 await self._emit(
                     current_params.incident_id, workflow_id, "retry_fix", "APPROVED",
-                    f"Attempt {attempt}/{RETRY_MAX_ATTEMPTS}: running sandbox verification "
-                    "on the new patch.",
+                    f"Attempt {attempt} of {RETRY_MAX_ATTEMPTS}: the test of the new fix is "
+                    "running.",
                 )
 
             # ── Sandbox verification: EXISTING CodeFixVerificationWorkflow, unmodified,
@@ -1084,12 +1182,12 @@ class IncidentRemediationWorkflow:
                 break
 
             self._attempt_history.append(
-                f"Attempt {attempt}: sandbox verification {verdict.status} — {verdict.detail}"
+                f"Attempt {attempt}: the fix did not pass its test. {verdict.detail}"
             )
             await self._emit(
-                current_params.incident_id, workflow_id, "raise_pr", "ESCALATED",
-                f"Attempt {attempt}/{RETRY_MAX_ATTEMPTS}: sandbox verification "
-                f"{verdict.status}: {verdict.detail}.",
+                current_params.incident_id, workflow_id, "start_fix", "ESCALATED",
+                f"Attempt {attempt} of {RETRY_MAX_ATTEMPTS}: the fix did not pass its test. "
+                f"{verdict.detail}",
             )
             if await self._maybe_retry(current_params, workflow_id, attempt, timeout):
                 attempt += 1
@@ -1101,7 +1199,10 @@ class IncidentRemediationWorkflow:
         await self._open_gate(params, workflow_id, "raise_pr")
         await self._emit(
             params.incident_id, workflow_id, "raise_pr", "PENDING",
-            "Sandbox verification RESOLVED; awaiting approval to raise a PR.",
+            "The fix passed: the check reproduced the failure before the change and not "
+            f"after it. If you approve, Sentinel pushes the branch `{pr_branch(params.incident_id)}` "
+            f"to {params.repo or 'the saved repository'} and opens a pull request. It does not "
+            "merge it.",
         )
         try:
             await workflow.wait_condition(lambda: self._raise_pr_decision is not None, timeout=timeout)
@@ -1110,7 +1211,7 @@ class IncidentRemediationWorkflow:
             await self._expire_gate(workflow_id, "raise_pr")
             await self._emit(
                 params.incident_id, workflow_id, "raise_pr", "EXPIRED",
-                "Approval to raise the PR expired without a decision.",
+                "Nobody answered in time, so no pull request was opened.",
             )
             return RemediationVerdict(
                 "EXPIRED_RAISE_PR", "Gate 2 (raise PR) expired without a decision.",
@@ -1121,7 +1222,7 @@ class IncidentRemediationWorkflow:
             self._phase = "DENIED_RAISE_PR"
             await self._emit(
                 params.incident_id, workflow_id, "raise_pr", "DENIED",
-                f"Denied by {self._raise_pr_actor}.",
+                f"Denied by {self._raise_pr_actor}. No pull request was opened.",
             )
             return RemediationVerdict(
                 "DENIED_RAISE_PR", f"Gate 2 (raise PR) was denied by {self._raise_pr_actor}.",

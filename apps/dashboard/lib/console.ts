@@ -26,6 +26,8 @@ export interface Cluster {
   live_fixes_enabled?: boolean
   // null = not set: production, and 30 minutes.
   approval_ttl_minutes: number | null
+  // null = not set: no code fix is written, because none could be tested.
+  sandbox_runner_image?: string | null
 }
 
 export interface Org {
@@ -497,6 +499,22 @@ export function round(n: number | null | undefined, dp = 2): string {
  */
 export function incidentService(title: string): string | null {
   return /^\[([^\]]+)\]/.exec(title)?.[1].trim().toLowerCase() ?? null
+}
+
+const HEALTH = { ok: "Healthy", warn: "Degraded", crit: "Critical" } as const
+
+/**
+ * The badge a service wears. Its readings cover failures and response time
+ * only, so a leak or a crash loop leaves them clean: a service with an open
+ * incident is never called healthy.
+ */
+export function serviceBadge(s: Pick<ServiceHealth, "name" | "status">, incidents?: Pick<Incident, "title" | "status" | "severity">[] | null): { cls: string; label: string } {
+  if (s.status !== "ok") return { cls: s.status, label: HEALTH[s.status] }
+  const tones = (incidents ?? [])
+    .filter((i) => i.status !== "resolved" && incidentService(i.title) === s.name.toLowerCase())
+    .map((i) => sev(i.severity).tone)
+  if (tones.length === 0) return { cls: "ok", label: HEALTH.ok }
+  return { cls: tones.includes("crit") ? "crit" : "warn", label: "Open incident" }
 }
 
 /**

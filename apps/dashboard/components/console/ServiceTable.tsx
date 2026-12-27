@@ -2,19 +2,20 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Pager, usePaged } from "@/components/console/ui"
 import { type AlertRule, niceTop, watching } from "@/lib/chart"
-import { LEVELS, type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, timeAgo, trendLines } from "@/lib/console"
+import { LEVELS, type Incident, type ServiceHealth, errCls, incidentName, incidentService, round, serviceBadge, timeAgo, trendLines } from "@/lib/console"
 
-const LABEL = { ok: "Healthy", warn: "Degraded", crit: "Critical" } as const
 const NO_READING = <span style={{ color: "var(--ink3)" }}>No reading</span>
 
-/** Health of each service. `trends` and `incidents` add columns where the page
- *  has them; a service whose trend could not be read says so. Every trend is
+/** Health of each service. `trends` and `latest` add columns where the page
+ *  wants them, and `incidents` also keeps a service with one open from reading
+ *  as healthy; a service whose trend could not be read says so. Every trend is
  *  drawn on a scale of at least 1%, so a stray failure looks as small as it is. */
-export function ServiceTable({ services, clusterId, trends, incidents, rules }: {
+export function ServiceTable({ services, clusterId, trends, incidents, latest = false, rules }: {
   services: ServiceHealth[]
   clusterId: string
   trends?: Record<string, (number | null)[] | null>
   incidents?: Incident[] | null
+  latest?: boolean
   rules?: AlertRule[] | null
 }) {
   const router = useRouter()
@@ -32,7 +33,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
             {trends && <th className="l">Failures, last hour</th>}
             <th>p95</th>
             <th>p99</th>
-            {incidents !== undefined && <th className="l">Latest incident</th>}
+            {latest && <th className="l">Latest incident</th>}
           </tr>
         </thead>
         <tbody>
@@ -43,6 +44,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
               .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))[0]
             const series = trends?.[s.name]
             const peak = Math.max(0, ...(series ?? []).filter((v) => v !== null))
+            const badge = serviceBadge(s, incidents)
             const t = series ? trendLines(series, 110, 24, niceTop(peak, LEVELS.errors.warn)) : null
             return (
               <tr key={s.name} className="click" onClick={() => router.push(href)}>
@@ -52,7 +54,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
                     {s.workload && s.workload !== s.name && <small>{s.workload}</small>}
                   </span>
                 </td>
-                <td className="l"><span className={`sx-badge ${s.status}`}>{LABEL[s.status]}</span></td>
+                <td className="l"><span className={`sx-badge ${badge.cls}`}>{badge.label}</span></td>
                 <td>{s.rps === null ? NO_READING : round(s.rps, 1)}</td>
                 <td className={errCls(s.error_pct)}>{s.error_pct === null ? NO_READING : `${round(s.error_pct, 2)}%`}</td>
                 {trends && (
@@ -69,7 +71,7 @@ export function ServiceTable({ services, clusterId, trends, incidents, rules }: 
                 )}
                 <td className={(s.p95_ms ?? 0) >= 1000 ? "bad" : ""}>{s.p95_ms === null ? NO_READING : `${s.p95_ms} ms`}</td>
                 <td>{s.p99_ms === null ? NO_READING : `${s.p99_ms} ms`}</td>
-                {incidents !== undefined && (
+                {latest && (
                   <td className="l">
                     {incidents === null ? <span style={{ color: "var(--ink3)" }}>Could not load</span> : last ? (
                       <>

@@ -191,6 +191,7 @@ class ClusterCreate(BaseModel):
     llm_router_enabled: Optional[bool] = None
     # Operational policy. Null leaves the cluster on the deployment default.
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    sandbox_runner_image: Optional[str] = Field(default=None, max_length=500)
     live_fixes_enabled: Optional[bool] = None
 
 class ClusterUpdate(BaseModel):
@@ -212,6 +213,7 @@ class ClusterUpdate(BaseModel):
     llm_api_key: Optional[str] = None
     llm_router_enabled: Optional[bool] = None
     approval_ttl_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
+    sandbox_runner_image: Optional[str] = Field(default=None, max_length=500)
     live_fixes_enabled: Optional[bool] = None
 
 class ClusterResponse(BaseModel):
@@ -241,6 +243,7 @@ class ClusterResponse(BaseModel):
     # Null here means "inheriting the deployment default", which the settings
     # page shows as such rather than inventing a value the row does not hold.
     approval_ttl_minutes: Optional[int] = None
+    sandbox_runner_image: Optional[str] = None
     live_fixes_enabled: bool = False
 
 class LlmModelsRequest(BaseModel):

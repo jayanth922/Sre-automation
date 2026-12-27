@@ -1313,7 +1313,7 @@ def test_the_report_states_measured_severity_but_the_gate_receives_policy_severi
 
     assert report.severity == "SEV4"
     assert report.policy_severity == "SEV3"
-    assert report.summary.startswith("SEV4:")
+    assert report.summary.startswith("Low severity.")
     assert report.to_dict()["policy_severity"] == "SEV3"
 
     requests = build_live_action_requests(state, report, context=LIVE_CONTEXT)

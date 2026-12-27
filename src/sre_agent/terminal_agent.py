@@ -48,7 +48,12 @@ _DENY_PATTERNS = [
     r"\bshutdown\b|\breboot\b|\bhalt\b",
     r"\bchmod\s+-R\s+777\s+/(?:\s|$)",
     r"\b(curl|wget)\b.*\|\s*(sh|bash)\b",   # pipe-to-shell
+    # Another process's environment holds the credentials `env` leaves out.
+    r"/proc/[^\s'\"]*/(?:environ|mem|fd)\b",
 ]
+
+# How much of one step's output the next decision sees.
+_STEP_CHARS = 4000
 
 
 @dataclass
@@ -91,13 +96,17 @@ class TerminalAgent:
         max_steps: int = 15,
         timeout: int = 60,
         allow_subagents: bool = True,
+        env: Optional[Dict[str, str]] = None,
         _depth: int = 0,
     ) -> None:
+        """``env`` replaces the inherited environment of every command, for a
+        caller whose own process holds credentials. None inherits it."""
         self.decider = decider
         self.workdir = workdir or os.getcwd()
         self.max_steps = max_steps
         self.timeout = timeout
         self.allow_subagents = allow_subagents
+        self.env = env
         self._depth = _depth
 
     def _run_command(self, command: str) -> TerminalStep:
@@ -108,7 +117,7 @@ class TerminalAgent:
         try:
             proc = subprocess.run(
                 command, shell=True, cwd=self.workdir, capture_output=True,
-                text=True, timeout=self.timeout,
+                text=True, timeout=self.timeout, env=self.env,
             )
             return TerminalStep(command, proc.returncode, proc.stdout[-4000:], proc.stderr[-2000:])
         except subprocess.TimeoutExpired:
@@ -122,7 +131,8 @@ class TerminalAgent:
         logger.info(f"🤝 TerminalAgent: spawning sub-agent for: {subtask}")
         sub = TerminalAgent(
             self.decider, workdir=self.workdir, max_steps=max(3, self.max_steps // 2),
-            timeout=self.timeout, allow_subagents=True, _depth=self._depth + 1,
+            timeout=self.timeout, allow_subagents=True, env=self.env,
+            _depth=self._depth + 1,
         )
         result = sub.run(subtask)
         return TerminalStep(f"[subagent] {subtask}", 0 if result.status == "SOLVED" else 1,
@@ -155,16 +165,22 @@ class TerminalAgent:
         return result
 
 
-def make_llm_decider(llm: Any) -> Decider:
-    """Build a decider backed by an LLM (used at runtime / for terminal-bench)."""
+def make_llm_decider(llm: Any, metadata: Optional[Dict[str, Any]] = None) -> Decider:
+    """Build a decider backed by an LLM (used at runtime / for terminal-bench).
+
+    ``metadata`` goes with every model call. The spend guard reads the incident
+    id from it; without one, a call counts against the daily cap only.
+    """
     import json
 
     def _decide(task: str, history: List[TerminalStep]) -> Dict[str, Any]:
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        transcript = "\n".join(f"$ {s.command}\n[{s.exit_code}] {s.stdout}{s.stderr}"[:1500] for s in history[-6:])
+        transcript = "\n".join(
+            f"$ {s.command}\n[{s.exit_code}] {s.stdout}{s.stderr}"[:_STEP_CHARS] for s in history
+        )
         prompt = (
-            f"TASK: {task}\n\nRECENT TERMINAL HISTORY:\n{transcript or '(none yet)'}\n\n"
+            f"TASK: {task}\n\nTERMINAL HISTORY:\n{transcript or '(none yet)'}\n\n"
             "Decide the next action. Respond with ONLY JSON: "
             '{"action":"run|subagent|done","command":"<shell cmd if run>",'
             '"task":"<subtask if subagent>","success":true,"reason":"<why>"}'
@@ -172,7 +188,7 @@ def make_llm_decider(llm: Any) -> Decider:
         resp = llm.invoke([
             SystemMessage(content="You are a terminal agent. Solve the task with shell commands, one step at a time."),
             HumanMessage(content=prompt),
-        ])
+        ], config={"metadata": dict(metadata or {})})
         content = getattr(resp, "content", resp)
         if isinstance(content, list):
             # Anthropic extended-thinking responses return a list of content
@@ -188,7 +204,9 @@ def make_llm_decider(llm: Any) -> Decider:
         if not match:
             return {"action": "done", "success": False, "reason": "no decision"}
         try:
-            return json.loads(match.group(0))
+            # Not strict: a multi-line command often arrives with real line
+            # breaks inside the JSON string.
+            return json.loads(match.group(0), strict=False)
         except Exception:
             repaired = _repair_decision_json(match.group(0))
             if repaired and repaired.get("action"):

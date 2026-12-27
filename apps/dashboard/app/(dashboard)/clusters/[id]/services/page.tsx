@@ -106,7 +106,7 @@ export default function ServicesPage() {
           <p className="sx-lede">
             Every service Prometheus reports on. Select one for its history, the alerts that watch it and its incidents.
           </p>
-          <ServiceTable services={services} clusterId={id} trends={trends} incidents={incidents} rules={rules} />
+          <ServiceTable services={services} clusterId={id} trends={trends} incidents={incidents} latest={incidents !== undefined} rules={rules} />
         </>
       )}
     </ConsolePage>

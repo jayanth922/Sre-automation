@@ -217,6 +217,9 @@ class Cluster(Base):
     # How long a proposed remediation stays approvable before it goes stale.
     # Null means the built-in approval window.
     approval_ttl_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # The container image a code fix is tested in: the project's dependencies
+    # and git, with the repository as its working directory. Null: no code fix.
+    sandbox_runner_image: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # Whether allowed fixes are really carried out. Off = the agent
     # investigates and proposes, and nothing in the cluster changes.
     live_fixes_enabled: Mapped[bool] = mapped_column(

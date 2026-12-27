@@ -124,6 +124,7 @@ _SETTING_NAMES = {
     "name": "cluster name",
     "namespace": "namespace",
     "approval_ttl_minutes": "minutes to approve a fix",
+    "sandbox_runner_image": "test image",
     "prometheus_url": "Prometheus URL",
     "loki_url": "Loki URL",
     "k8s_api_server": "Kubernetes API server",

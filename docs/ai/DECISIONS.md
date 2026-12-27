@@ -522,7 +522,8 @@
   Whether `IncidentRemediationWorkflow` (the deterministic, two-gate pipeline)
   actually *starts* for that action is a separate, independent check — the
   existing "Code-fix verification" block, gated by `temporal_enabled()` and
-  `_sandbox_params_ready(...)`, reports `INCONCLUSIVE` instead when unready.
+  `code_fix_blocker(...)` (2026-12-27; it replaced `_sandbox_params_ready`),
+  reports `INCONCLUSIVE` with the reason instead when unready.
 - **Reason:** The prior code only deferred when Temporal was enabled *and*
   sandbox params were ready — i.e. the same readiness check gated both
   "should this start the deterministic pipeline" and "should this be allowed
@@ -3493,3 +3494,24 @@ The prompt's step 5 still says p95 and only matters when the runtime's reading f
 
 **Rejected alternative.** Correcting the prompt only. It leaves a fixed cost to a model
 to remember, which had already failed once.
+
+## A code fix is proven by one check, run before and after it (2026-12-27)
+
+**Decision.** The fix writer leaves one check script. The sandbox runs that same script
+on the original code and again with the patch applied; the fix passes only if the failure
+text shows up before and not after. The failure text must be quoted from the incident's
+evidence, and the check may not contain it. The image the check runs in is a setting of
+the cluster ("Test image": git, the project's dependencies, the repository as its working
+directory). Without an image or a quoted failure text, no fix is written and the report
+says why. A failed writing step is never retried on its own.
+
+**Reason.** The path had never produced a pull request, and could not have: no image was
+configured anywhere, the patch was never applied in the sandbox, new files were missing
+from the diff, the failure text defaulted to the alert's name, and the worker had no git.
+
+**Consequences.** Each project needs an image built from its repository. The writer's
+calls count against the incident's spending cap, and another attempt needs a person's
+approval. Slack messages for these gates are in plain words and show the change.
+
+**Rejected alternative.** Letting the writer supply separate commands for before and
+after. Two different commands prove nothing about the change between them.

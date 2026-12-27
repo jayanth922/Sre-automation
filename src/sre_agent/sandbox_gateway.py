@@ -24,6 +24,19 @@ SANDBOX_NAMESPACE_ENV = "SANDBOX_NAMESPACE"
 DEFAULT_SANDBOX_NAMESPACE = "sentinel-sandbox"
 
 
+async def saved_runner_image(cluster_id: Any) -> str:
+    """The image a code fix is tested in, as saved on the cluster right now.
+
+    Read fresh, not from the cached execution context. The sandbox server still
+    refuses any image its operator has not allowed (``SANDBOX_ALLOWED_IMAGES``).
+    """
+    from backend import database, models
+
+    async with database.AsyncSessionLocal() as db:
+        cluster = await db.get(models.Cluster, uuid.UUID(str(cluster_id)))
+    return (getattr(cluster, "sandbox_runner_image", None) or "").strip()
+
+
 class SandboxRejected(PermissionError):
     """A sandbox provisioning request was rejected before any K8s call fired."""
 

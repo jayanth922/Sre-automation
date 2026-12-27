@@ -231,7 +231,7 @@ export default function OverviewPage() {
               <Link href={`/clusters/${id}/settings`} className="sx-link">Check the connection and metric names</Link>
             </Empty>
           ) : (
-            <ServiceTable services={services} clusterId={id} />
+            <ServiceTable services={services} clusterId={id} incidents={incidents} />
           )}
 
           <SectionTitle

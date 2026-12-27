@@ -151,6 +151,7 @@ export default function SettingsPage() {
     llm_api_key: "",
     llm_router_enabled: false,
     approval_ttl_minutes: "",
+    sandbox_runner_image: "",
   })
   const [models, setModels] = useState<{ id: string; display_name: string }[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
@@ -210,6 +211,7 @@ export default function SettingsPage() {
       name: cluster.name ?? "",
       approval_ttl_minutes:
         cluster.approval_ttl_minutes == null ? "" : String(cluster.approval_ttl_minutes),
+      sandbox_runner_image: cluster.sandbox_runner_image ?? "",
       prometheus_url: cluster.prometheus_url ?? "",
       loki_url: cluster.loki_url ?? "",
       github_repo: cluster.github_repo ?? "",
@@ -318,6 +320,7 @@ export default function SettingsPage() {
         approval_ttl_minutes: endpoints.approval_ttl_minutes.trim()
           ? Number(endpoints.approval_ttl_minutes)
           : null,
+        sandbox_runner_image: endpoints.sandbox_runner_image,
       })
       setSaved(true)
       setTimeout(() => window.location.reload(), 700)
@@ -414,6 +417,9 @@ export default function SettingsPage() {
               </Field>
               <Field id="set-gh-token" label="GitHub token" help="The agent reads the repository and opens pull requests with this token, so it needs write access to code and pull requests. A saved token is never shown.">
                 <input id="set-gh-token" className="sx-input" placeholder={cluster?.github_repo ? KEEP : "ghp_…"} value={endpoints.github_token} onChange={(e) => setEndpoints({ ...endpoints, github_token: e.target.value })} type="password" autoComplete="new-password" />
+              </Field>
+              <Field id="set-runner" label="Test image" help="The container image Sentinel tests a code fix in before it opens a pull request. It needs git, your project's dependencies, and the repository as its working directory. Without one, Sentinel writes no code fixes.">
+                <input id="set-runner" className="sx-input" placeholder="registry.example.com/org/repo-tests:latest" value={endpoints.sandbox_runner_image} onChange={(e) => setEndpoints({ ...endpoints, sandbox_runner_image: e.target.value })} spellCheck={false} />
               </Field>
             </div>
           )}

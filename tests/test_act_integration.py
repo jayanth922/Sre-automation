@@ -33,15 +33,15 @@ try:
     from sre_agent.agent_state import AlertContext, RemediationAction, RemediationPlan
     from sre_agent.graph_builder import (
         _act_gate_node,
+        _fix_description,
         _prepare_approval_node,
-        _sandbox_params_ready,
+        code_fix_blocker,
     )
     from tests.write_bindings import bind_plan
 except Exception as exc:  # pragma: no cover - env-dependent
     pytest.skip(f"full runtime stack unavailable: {exc}", allow_module_level=True)
 
 
-# ── Phase F: shared sandbox-readiness gate (pure, no I/O) ────────────────────
 SAVED = {
     "k8s_api_server": "https://k8s.test",
     "k8s_token": "k8s-token",
@@ -57,21 +57,43 @@ CONTEXT = SimpleNamespace(
 )
 
 
-def test_sandbox_params_ready_requires_runner_image_and_failure_signature():
-    assert not _sandbox_params_ready("", [], [], "", "sig")
-    assert not _sandbox_params_ready("img", [], [], "", "")
+ERROR = "invalid literal for int() with base 10"
+READY = dict(
+    decision="requires_approval", released=True, runner_image="shop-tests:1", patch="",
+    baseline_command=[], candidate_command=[], failure_signature=ERROR,
+    alert_name="CheckoutHighErrorRate", seen_in_evidence=True,
+)
 
 
-def test_sandbox_params_ready_true_with_no_patch_yet():
-    # No patch: generate_patch_activity will produce one, so baseline/candidate
-    # commands aren't required up front.
-    assert _sandbox_params_ready("img", [], [], "", "sig")
+def test_a_code_fix_with_nothing_missing_may_start():
+    # No patch yet, so no commands either: the fix writer brings both.
+    assert code_fix_blocker(**READY) == ""
 
 
-def test_sandbox_params_ready_requires_commands_when_patch_present():
-    assert not _sandbox_params_ready("img", [], [], "diff", "sig")
-    assert not _sandbox_params_ready("img", ["cmd"], [], "diff", "sig")
-    assert _sandbox_params_ready("img", ["cmd"], ["cmd"], "diff", "sig")
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"decision": "blocked"}, "Policy does not allow"),
+        ({"released": False}, "not approved"),
+        ({"runner_image": ""}, "Test image"),
+        ({"patch": "diff", "baseline_command": ["sh"]}, "no way to test it"),
+        ({"failure_signature": " "}, "does not quote the error"),
+        ({"failure_signature": "e r r o r"}, "too short"),
+        ({"failure_signature": "checkoutHighErrorRate"}, "alert's name"),
+        ({"seen_in_evidence": False}, "not in anything the tools"),
+        ({"seen_in_evidence": None}, "could not be read back"),
+    ],
+)
+def test_a_code_fix_that_could_not_be_trusted_says_why(change, reason):
+    assert reason in code_fix_blocker(**{**READY, **change})
+
+
+def test_the_fix_writer_is_told_which_commit_to_revert():
+    assert _fix_description("revert_commit", "checkout", {"commit_sha": "7a6e223", "description": "It breaks ids."}) == (
+        "Revert commit 7a6e223. It breaks ids."
+    )
+    assert _fix_description("code_fix", "checkout", {"description": "Accept letters."}) == "Accept letters."
+    assert _fix_description("code_fix", "checkout", {}) == "checkout"
 
 
 def test_code_fix_action_deferred_even_when_temporal_disabled(monkeypatch):
