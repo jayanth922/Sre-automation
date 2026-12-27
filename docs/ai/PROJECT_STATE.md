@@ -42,15 +42,14 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
   ask, never approve.
 - A live change needs at least one cited source found in the recorded calls
   (`evidence_grounding.py`); one open incident at a time may change a workload.
-- New artifact fields need a round-trip test.
 - **Code fixes** (DECISIONS.md, 2026-12-27): one check run before and after the
   patch, in the cluster's Test image; two approvals; Sentinel never merges.
 - Chat, wrap-up and diagnosis read Sentinel's own recent changes
   (`recent_changes.py`).
 
 ## Completed or verified work
-- **Replay gate** (`evals/benchmarks/replay/README.md`): 10 recorded paid runs
-  replayed in CI at $0. Accept deliberate changes: `replay_eval.py accept`.
+- **Replay gate** (`evals/benchmarks/replay/README.md`): 10 paid runs replayed
+  in CI at $0.
 - **Leak scenario runnable** (DECISIONS.md, 2026-12-22): checkout at 1536Mi,
   a 320 KB leak; it pages about 27-30 minutes before the OOM-kill.
 - **Runbooks**: 19 pages in Notion, copied in `examples/meridian/runbooks/`.
