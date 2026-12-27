@@ -3420,3 +3420,16 @@ on a grade that passed when quiet. `ACCEPT_TOGETHER` picks the scenarios.
 
 **Consequences.** Two, not three: the other scenarios share checkout or are felt
 there. If the investigations do not overlap, the check is incomplete, not passed.
+
+## The final run is clicked through, and a person approves (2026-12-26)
+
+**Decision.** The paid run is driven through the dashboard in a real browser, with a
+matching backend check at each step (owner). `BENCH_AWAIT_HUMAN_APPROVAL=1` makes the
+acceptance harness approve nothing and expect every approval to be recorded as a
+person's. It still injects the faults and judges recovery from Prometheus.
+
+**Reason.** Approval has no dashboard button: it happens in Slack, by an admin. An
+approval sent by the harness would skip the path the run is meant to prove.
+
+**Consequences.** The race between approvers is left out of a human run; the offline
+tests cover it.

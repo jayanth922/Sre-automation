@@ -285,11 +285,7 @@ def q_service_latency(c: Dict[str, str], quantile: float) -> str:
 
 # ── Cluster-wide golden signals ──────────────────────────────────────────────
 def q_error_rate(c: Dict[str, str]) -> str:
-    err = _sel(c, f'{c["status_label"]}=~"{c["error_regex"]}"')
-    return (
-        f'sum(rate({c["request_metric"]}{err}[5m]))'
-        f" / sum(rate({c['request_metric']}{_sel(c)}[5m])) * 100"
-    )
+    return f"{q_error_ratio(c, None, '5m')} * 100"
 
 
 def q_latency_p95(c: Dict[str, str]) -> str:

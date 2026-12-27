@@ -199,3 +199,11 @@ def test_each_incident_lands_in_its_utc_week(monkeypatch):
     weekly = [w["count"] for w in asyncio.run(scenario())["weekly_incidents"]]
     assert len(weekly) == 13
     assert (weekly[-1], weekly[-4], sum(weekly)) == (2, 1, 3)
+
+
+def test_failed_requests_read_zero_when_nothing_has_failed_and_nothing_when_idle():
+    """An error counter has no series until its first error."""
+    query = mp.q_error_rate(dict(mp.EXAMPLES))
+    failed, served = query.split(" / ", 1)
+    assert failed.endswith("or vector(0))")
+    assert "> 0)" in served and served.endswith("* 100")
