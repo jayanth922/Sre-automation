@@ -10,7 +10,8 @@ approvals, status and operator-facing claims.
 **Generalize, then clear, then prove** (owner, 2026-12-22; DECISIONS.md,
 2026-12-23). Generalized, cleared, set up again; Terraform removed (PR #96).
 **Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
-2026-12-27: FAIL on diagnosis, with three wrong causes of ten.
+2026-12-27: FAIL on diagnosis, with three wrong causes of ten. The fixes
+(PR #102) are live on the Codespace as `ad34bc9`, not yet proven by a paid run.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -103,7 +104,5 @@ approvals, status and operator-facing claims.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `transcript-truth` (ask first): the fixes for what the paid
-   run's transcripts got wrong. Two protected-path checks are red by design.
-2. With approval, re-run the three wrong causes (checkout errors with latency,
+1. With approval, re-run the three wrong causes (checkout errors with latency,
    memory leak with inventory noise, inventory 404 surge) in the browser.
