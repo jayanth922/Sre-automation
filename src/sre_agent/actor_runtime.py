@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +47,21 @@ class LocalTerminalRuntime(AgentRuntime):
 
     name = "local-terminal"
 
-    def __init__(self, decider: Optional[Callable] = None, workdir: Optional[str] = None, max_steps: int = 15):
+    def __init__(
+        self,
+        decider: Optional[Callable] = None,
+        workdir: Optional[str] = None,
+        max_steps: int = 15,
+        env: Optional[Dict[str, str]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ):
+        """``env`` is the whole environment its commands see (None inherits
+        ours); ``metadata`` names the run its model calls are charged to."""
         self._decider = decider
         self.workdir = workdir
         self.max_steps = max_steps
+        self.env = env
+        self.metadata = metadata
 
     def _resolve_decider(self) -> Callable:
         if self._decider is not None:
@@ -58,17 +69,18 @@ class LocalTerminalRuntime(AgentRuntime):
         from .model_router import TaskType, route_llm
         from .terminal_agent import make_llm_decider
 
-        return make_llm_decider(route_llm(TaskType.SPECIALIST, use_fallback=True))
+        return make_llm_decider(
+            route_llm(TaskType.SPECIALIST, use_fallback=True), metadata=self.metadata
+        )
 
     def run(self, task: str) -> ActorResult:
         from .terminal_agent import TerminalAgent
 
-        result = TerminalAgent(self._resolve_decider(), workdir=self.workdir, max_steps=self.max_steps).run(task)
-        # TerminalAgent's final "done" reasoning lands in result.summary, not
-        # the command transcript — callers (e.g. generate_patch_activity's
-        # BASELINE_COMMAND/CANDIDATE_COMMAND markers) ask the actor to end its
-        # *response* with specific text, so that reasoning must be part of
-        # ActorResult.output for downstream text parsing to ever see it.
+        result = TerminalAgent(
+            self._resolve_decider(), workdir=self.workdir, max_steps=self.max_steps, env=self.env
+        ).run(task)
+        # The reason it stopped lands in result.summary, not in the command
+        # transcript; the output carries both.
         output = result.transcript()
         if result.summary:
             output = f"{output}\n\n{result.summary}".strip()

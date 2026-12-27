@@ -181,3 +181,13 @@ function dash(text: string): number {
   }
   return -1
 }
+
+const SEVERITY = ["", "critical", "high", "medium", "low"]
+
+/** Severity codes in words: "SEV2 (high severity)" and "severity SEV2" both
+ *  become "high severity". The first word of a line or sentence is capital. */
+export function severityWords(text: string): string {
+  return text
+    .replace(/(?:\bseverity[\s:=]+)?\bSEV-?([1-4])\b(?:\s*\((?:critical|high|medium|low)(?: severity)?\))?/gi, (_, n) => `${SEVERITY[Number(n)]} severity`)
+    .replace(/(^|\n|[.!?]\s+)(critical|high|medium|low)(?= severity)/g, (_, before, word) => before + word[0].toUpperCase() + word.slice(1))
+}

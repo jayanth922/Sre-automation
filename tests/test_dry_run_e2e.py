@@ -258,7 +258,7 @@ class World:
 def world_tools(world: World) -> List[StructuredTool]:
     """The specialist tools this incident needs, served from the world."""
 
-    async def get_metric(query: str) -> str:
+    async def get_metric(query: str, time: str = "") -> str:
         """Run an instant PromQL query."""
         return world.mcp_metric(query)
 
@@ -268,10 +268,12 @@ def world_tools(world: World) -> List[StructuredTool]:
             return json.dumps({"error": f"deployment {namespace}/{name} not found"})
         return json.dumps(world.deployment_status())
 
-    async def get_error_logs(service: str, limit: int = 20) -> str:
+    async def get_error_logs(
+        app: str, start_time: str = "", end_time: str = "", limit: int = 20
+    ) -> str:
         """Recent error-level log lines for a service."""
-        lines = world.error_lines() if service == SERVICE else []
-        return json.dumps({"service": service, "lines": lines[:limit], "selector_valid": True})
+        lines = world.error_lines() if app == SERVICE else []
+        return json.dumps({"app": app, "lines": lines[:limit], "selector_valid": True})
 
     async def query_logs(
         logql: str, limit: int = 20, start_time: str = "", end_time: str = ""
@@ -404,13 +406,15 @@ LANES = (
     ("logs", "get_error_logs"),
     ("runbooks", "search_runbooks"),
 )
+# The tools refuse a read that names no time.
+WINDOW = {"start_time": "10m", "end_time": "now"}
 LANE_STEPS: Dict[str, List[List[tuple]]] = {
     "kubernetes": [[("get_deployment_status", {"name": SERVICE, "namespace": NAMESPACE})]],
-    "metrics": [[("get_metric", {"query": ERROR_RATIO})]],
+    "metrics": [[("get_metric", {"query": ERROR_RATIO, "time": "now"})]],
     "logs": [
-        [("get_error_logs", {"service": SERVICE})]
+        [("get_error_logs", {"app": SERVICE, **WINDOW})]
         + [
-            ("query_logs", {"logql": f'{{service="checkout-service"}} |= "{e}"', "limit": 5})
+            ("query_logs", {"logql": f'{{service="checkout-service"}} |= "{e}"', "limit": 5, **WINDOW})
             for e in DB_ERRORS
         ]
     ],

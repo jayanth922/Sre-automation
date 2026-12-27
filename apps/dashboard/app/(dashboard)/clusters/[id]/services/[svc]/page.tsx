@@ -22,6 +22,7 @@ import {
   incidentName,
   incidentService,
   round,
+  serviceBadge,
   serviceBudgetView,
   windowText,
 } from "@/lib/console"
@@ -189,7 +190,7 @@ export default function ServiceDetailPage() {
       ? new Date((trends.start + i * trends.step_seconds) * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
       : ""
   const cell = (v: number | null, dp: number, unit = "") => (v === null ? "No reading" : `${round(v, dp)}${unit}`)
-  const status = service && { ok: "Healthy", warn: "Degraded", crit: "Critical" }[service.status]
+  const badge = service && serviceBadge(service, incidents)
 
   return (
     <ConsolePage
@@ -209,7 +210,7 @@ export default function ServiceDetailPage() {
           ) : (
             <>
               <div className="sx-row" style={{ marginTop: 14 }}>
-                <span className={`sx-badge ${service.status}`}>{status}</span>
+                <span className={`sx-badge ${badge?.cls}`}>{badge?.label}</span>
                 {service.workload && service.workload !== name && <span className="sx-help" style={{ margin: 0 }}>Runs as {service.workload}</span>}
               </div>
               <p className="sx-verdict">

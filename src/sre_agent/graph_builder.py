@@ -453,22 +453,63 @@ async def _approval_gate_node(state: AgentState) -> Dict[str, Any]:
     }
 
 
-def _sandbox_params_ready(
-    runner_image: Any, baseline_command: Any, candidate_command: Any, patch: Any, failure_signature: Any
-) -> bool:
-    """Shared readiness gate for both deterministic-pipeline detection blocks
-    below (docs/ai/PHASE5_DETERMINISTIC_PIPELINE_PLAN.md Phase F). runner_image
-    and failure_signature are always required — deterministic, never
-    agent-invented. If a patch is already present, baseline/candidate commands
-    must be present too (nothing left to generate). If no patch is present
-    yet, that's fine: IncidentRemediationWorkflow's own generate_patch_activity
-    will produce patch + baseline/candidate commands before gate 1 opens.
+# A shorter piece of text is found in too many outputs to identify a failure.
+_MIN_SIGNATURE_CHARS = 10
+
+
+def code_fix_blocker(
+    *,
+    decision: str,
+    released: bool,
+    runner_image: str,
+    patch: str,
+    baseline_command: Any,
+    candidate_command: Any,
+    failure_signature: str,
+    alert_name: str,
+    seen_in_evidence: Optional[bool],
+) -> str:
+    """Why a proposed code fix cannot go to its pipeline, in plain words, or "".
+
+    The test judges a fix by whether the failure text disappears, so that text
+    has to be something the system really wrote: not the alert's name, which no
+    service prints, and not a paraphrase.
     """
-    if not runner_image or not failure_signature:
-        return False
-    if patch:
-        return bool(baseline_command and candidate_command)
-    return True
+    if decision == "blocked":
+        return "Policy does not allow this code change, so no fix was written."
+    if not released:
+        return "The plan was not approved, so no fix was written."
+    if not runner_image:
+        return (
+            "There is no image to test a code fix in. Save one in the cluster's settings "
+            "under Test image."
+        )
+    if patch and not (baseline_command and candidate_command):
+        return "The plan came with a code change but no way to test it."
+    signature = failure_signature.strip()
+    if not signature:
+        return "The plan does not quote the error the fix should remove, so a fix could not be tested."
+    if len("".join(signature.split())) < _MIN_SIGNATURE_CHARS:
+        return f"The error text the plan quotes ({signature!r}) is too short to recognise the failure by."
+    if signature.casefold() == alert_name.strip().casefold():
+        return "The plan quotes the alert's name instead of the error itself, so a fix could not be tested."
+    if seen_in_evidence is None:
+        return "What the tools returned could not be read back, so the error text could not be checked."
+    if not seen_in_evidence:
+        return (
+            f"The error text the plan quotes ({signature!r}) is not in anything the tools "
+            "returned, so a fix could not be tested against it."
+        )
+    return ""
+
+
+def _fix_description(action_type: str, target: str, params: Dict[str, Any]) -> str:
+    """What the fix writer is asked to change."""
+    described = str(params.get("description") or "").strip()
+    commit = str(params.get("commit_sha") or params.get("sha") or "").strip()
+    if action_type == "revert_commit" and commit:
+        return f"Revert commit {commit}. {described}".strip()
+    return described or target
 
 
 # Statuses that mean the action actually changed something. Mirrors
@@ -837,7 +878,7 @@ async def _act_gate_node(
         # Phase E cutover (2026-09-03): deferral is unconditional on *any*
         # detected code-fix action, not gated on sandbox-params/Temporal
         # readiness. Before this, an unready code-fix action (Temporal
-        # disabled, or missing runner_image/failure_signature) fell through
+        # disabled, or no runner image or failure signature) fell through
         # to execute_autonomous_live below and could be applied live via the
         # pre-Phase-5 single-gate path — exactly what the user's Phase 5
         # requirement ("deterministic, not AI-improvised... via a Temporal
@@ -847,7 +888,7 @@ async def _act_gate_node(
         # instead when unready) — it now only ever gates *starting the
         # deterministic pipeline*, never whether the old live path runs.
         deterministic_pipeline_index: Optional[int] = None
-        deterministic_pipeline_params: Dict[str, Any] = {}
+        code_action_decision = ""
         code_action_report: Optional[Dict[str, Any]] = None
         if not remediation_suppressed and incident_id and report.plan_present:
             try:
@@ -864,26 +905,8 @@ async def _act_gate_node(
                 )
                 if code_action_report is not None:
                     deterministic_pipeline_index = code_action_index
-                    cf_params = code_action_report.get("parameters") or {}
-                    cf_patch = cf_params.get("patch") or cf_params.get("diff")
-                    cf_runner_image = cf_params.get("sandbox_runner_image") or os.getenv(
-                        "SANDBOX_RUNNER_IMAGE", ""
-                    )
-                    cf_baseline_command = cf_params.get("sandbox_baseline_command") or []
-                    cf_candidate_command = cf_params.get("sandbox_candidate_command") or []
-                    cf_alert_context = state.get("alert_context")
-                    cf_failure_signature = cf_params.get("sandbox_failure_signature") or (
-                        cf_alert_context.alert_name if cf_alert_context else ""
-                    )
-                    deterministic_pipeline_params = {
-                        "action_type": code_action_report.get("action_type"),
-                        "target": code_action_report.get("target") or "",
-                        "patch": str(cf_patch or ""),
-                        "runner_image": str(cf_runner_image),
-                        "baseline_command": list(cf_baseline_command),
-                        "candidate_command": list(cf_candidate_command),
-                        "failure_signature": str(cf_failure_signature or ""),
-                    }
+                    # Read before the deferral below overwrites it.
+                    code_action_decision = str(code_action_report.get("decision") or "")
             except Exception as detect_err:
                 logger.warning(f"Deterministic pipeline detection failed (non-fatal): {detect_err}")
                 deterministic_pipeline_index = None
@@ -1108,67 +1131,67 @@ async def _act_gate_node(
         # the cluster's live-fixes switch, since neither path touches a live cluster directly.
         if not remediation_suppressed and code_action_report is not None:
             try:
+                from .approval_flow import saved_approval_ttl
+                from .evidence_grounding import quoted_from_evidence
+                from .execution_context import require_execution_context
+                from .sandbox_gateway import saved_runner_image
+                from .temporal_client import start_workflow, temporal_enabled
+
+                ctx = require_execution_context(execution_context)
                 params = code_action_report.get("parameters") or {}
-                patch = params.get("patch") or params.get("diff") or ""
-                runner_image = params.get("sandbox_runner_image") or os.getenv("SANDBOX_RUNNER_IMAGE", "")
+                patch = str(params.get("patch") or params.get("diff") or "")
                 baseline_command = params.get("sandbox_baseline_command") or []
                 candidate_command = params.get("sandbox_candidate_command") or []
                 alert_context = state.get("alert_context")
-                failure_signature = params.get("sandbox_failure_signature") or (
-                    alert_context.alert_name if alert_context else ""
+                failure_signature = str(params.get("sandbox_failure_signature") or "").strip()
+                runner_image = await saved_runner_image(ctx.cluster_id)
+                blocker = code_fix_blocker(
+                    decision=code_action_decision,
+                    released=human_approved or report.aggregate_decision == "autonomous",
+                    runner_image=runner_image,
+                    patch=patch,
+                    baseline_command=baseline_command,
+                    candidate_command=candidate_command,
+                    failure_signature=failure_signature,
+                    alert_name=str(alert_context.alert_name if alert_context else ""),
+                    seen_in_evidence=await quoted_from_evidence(state, failure_signature)
+                    if failure_signature
+                    else False,
                 )
-
-                from .temporal_client import start_workflow, temporal_enabled
-
                 if not temporal_enabled():
                     report_payload["code_fix"] = {
                         "status": "INCONCLUSIVE",
                         "detail": "Sandbox verification is disabled (TEMPORAL_ENABLED=false).",
                         "diff": patch,
                     }
-                elif not _sandbox_params_ready(
-                    runner_image, baseline_command, candidate_command, patch, failure_signature
-                ):
+                elif blocker:
                     report_payload["code_fix"] = {
                         "status": "INCONCLUSIVE",
-                        "detail": "Proposed fix is missing sandbox verification parameters "
-                        "(runner image/failure signature, or a patch without matching "
-                        "baseline/candidate commands); skipping sandbox run.",
+                        "detail": blocker,
                         "diff": patch,
                     }
                 else:
-                    from .execution_context import require_execution_context
                     from .incident_remediation_workflow import (
                         IncidentRemediationInput,
                         IncidentRemediationWorkflow,
                     )
 
-                    from .approval_flow import saved_approval_ttl
-
-                    ctx = require_execution_context(execution_context)
+                    action_type = str(code_action_report.get("action_type") or "")
+                    target = str(code_action_report.get("target") or "")
                     gate_ttl = await saved_approval_ttl(ctx.cluster_id)
                     workflow_input = IncidentRemediationInput(
                         incident_id=str(incident_id),
                         organization_id=str(ctx.organization_id),
                         cluster_id=str(ctx.cluster_id),
-                        action_type=str(
-                            deterministic_pipeline_params.get("action_type")
-                            or code_action_report.get("action_type") or ""
-                        ),
-                        target=str(
-                            deterministic_pipeline_params.get("target")
-                            or code_action_report.get("target") or ""
-                        ),
-                        runner_image=str(runner_image),
+                        action_type=action_type,
+                        target=target,
+                        runner_image=runner_image,
                         baseline_command=list(baseline_command),
                         candidate_command=list(candidate_command),
-                        patch=str(patch),
-                        failure_signature=str(failure_signature),
+                        patch=patch,
+                        failure_signature=failure_signature,
                         repo=str(ctx.credentials.get("github_repo") or ""),
-                        fix_description=str(
-                            params.get("description")
-                            or code_action_report.get("target") or ""
-                        ),
+                        fix_description=_fix_description(action_type, target, params),
                         approval_timeout_seconds=int(gate_ttl.total_seconds()),
                     )
                     workflow_id = f"incident-remediation-{incident_id}-{current_action_hash[:12]}"
@@ -1183,22 +1206,26 @@ async def _act_gate_node(
                             "workflow_id": started_id,
                             "diff": patch,
                             "detail": (
-                                "Deferred to the deterministic remediation pipeline; "
-                                "awaiting gate-1 (start fix) approval."
+                                "The fix is ready. You will be asked before it is tested."
                                 if patch
-                                else "Deferred to the deterministic remediation pipeline; "
-                                "generating a patch before gate-1 (start fix) opens."
+                                else "Sentinel is writing the fix. You will be asked before "
+                                "it is tested."
                             ),
                         }
                         if started_id
                         else {
                             "status": "INCONCLUSIVE",
-                            "detail": "Deterministic remediation pipeline could not be started.",
+                            "detail": "The code fix could not be started: Temporal did not take the job.",
                             "diff": patch,
                         }
                     )
             except Exception as sandbox_err:
                 logger.warning(f"Code-fix sandbox verification failed to start (non-fatal): {sandbox_err}")
+                report_payload["code_fix"] = {
+                    "status": "INCONCLUSIVE",
+                    "detail": f"The code fix could not be started ({type(sandbox_err).__name__}).",
+                    "diff": "",
+                }
 
         # Self-improving loop: propose prior skills and record only verified successes.
         report_payload["proposed_skills"] = []
@@ -3105,6 +3132,13 @@ async def _planner_node(state: AgentState, tools: List[BaseTool]) -> Dict[str, A
        desired fix in plain language. Do NOT invent a diff, patch, or shell
        command yourself — a downstream sandboxed step generates and verifies
        the actual code change from your description.
+       A code_fix or revert_commit also needs
+       parameters.sandbox_failure_signature: a piece of the error message
+       copied exactly from the logs the specialists read, long enough to
+       recognise the failure and the same every time it happens. Leave out
+       ids, timestamps, values that change, quotes and backslashes. The test
+       of the fix looks for this text, so never use your own wording or the
+       alert's name.
     7. A 'config_change' or 'patch' action is executed from its PARAMETERS, not
        from its prose. Only two forms can actually run:
        - a resource limit: parameters.memory and/or parameters.cpu (e.g.

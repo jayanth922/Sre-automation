@@ -349,18 +349,21 @@ def test_create_with_routing_on_stores_no_model():
 
 
 def test_create_stores_operational_policy():
-    """approval_ttl_minutes survives create, not only update."""
+    """The policy fields survive create, not only update."""
     from backend import crud, schemas
 
     db = _Session()
     created, _token = asyncio.run(
         crud.create_cluster(
             db,
-            schemas.ClusterCreate(name="prod", approval_ttl_minutes=30),
+            schemas.ClusterCreate(
+                name="prod", approval_ttl_minutes=30, sandbox_runner_image=" shop-tests:1 "
+            ),
             uuid.uuid4(),
         )
     )
     assert created.approval_ttl_minutes == 30
+    assert created.sandbox_runner_image == "shop-tests:1"
 
 
 def test_create_without_policy_leaves_the_deployment_default():
@@ -371,6 +374,7 @@ def test_create_without_policy_leaves_the_deployment_default():
         crud.create_cluster(db, schemas.ClusterCreate(name="plain"), uuid.uuid4())
     )
     assert created.approval_ttl_minutes is None
+    assert created.sandbox_runner_image is None
 
 
 def test_the_meridian_metrics_profile_is_complete_and_measures_severity():

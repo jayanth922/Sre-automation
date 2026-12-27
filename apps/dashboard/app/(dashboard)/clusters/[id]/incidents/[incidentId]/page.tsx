@@ -27,7 +27,7 @@ import {
 } from "@/lib/console"
 import { accountSentence, accountSpans, actionText, changesMade, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
-import { reportParts, sentences, symptom } from "@/lib/plain"
+import { reportParts, sentences, severityWords, symptom } from "@/lib/plain"
 import {
   type AgentMetrics,
   type ApprovalRecord,
@@ -84,10 +84,10 @@ interface GateApproval {
 }
 
 const GATE_LABEL: Record<GateApproval["gate"], string> = {
-  start_fix: "Start the fix",
-  raise_pr: "Raise pull request",
-  retry_fix: "Retry the fix",
-  close_incident: "Hand off to manual review",
+  start_fix: "Test the fix",
+  raise_pr: "Open the pull request",
+  retry_fix: "Try another fix",
+  close_incident: "Hand over to a person",
 }
 
 function pretty(s: string): string {
@@ -107,7 +107,8 @@ const ANSWERED: Record<string, string> = {
 const LONG = 320
 
 /** What the agent wrote at one step: its opening, with the rest one click away. */
-function StepText({ text }: { text: string }) {
+function StepText({ text: written }: { text: string }) {
+  const text = severityWords(written)
   // Prose goes one sentence to a line; a laid-out document keeps its layout.
   if (!/(^|\s)#{2,}\s|^\s*([-*+]|\d+[.)]|\||```)\s?/m.test(text)) {
     const points = text.split("\n").map((l) => l.replace(/^[\s↳•🔒⏸️✅⚠️]+/u, "")).filter(Boolean).flatMap(sentences)

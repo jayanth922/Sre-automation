@@ -60,10 +60,18 @@ class Reading:
     text: str
     queries: tuple[str, ...] = ()
     runbook: bool = False
+    # Only what came back, without the question that was asked.
+    answer: str = ""
 
 
 def _norm(value: Any) -> str:
     return re.sub(r"\s+", "", str(value).replace("\\", "").replace("'", '"')).casefold()
+
+
+def contains_text(haystack: Any, needle: Any) -> bool:
+    """Whether ``needle`` appears in ``haystack``, however a log escaped it."""
+    wanted = _norm(needle)
+    return bool(wanted) and wanted in _norm(haystack)
 
 
 def _identifiers(text: str) -> set[str]:
@@ -111,10 +119,11 @@ def readings_from_trace(messages: Iterable[Any], raw_response: str = "") -> List
                     if len(query := _norm(args.get(key) or "")) >= _MIN_QUERY_CHARS
                 ),
                 runbook=name.endswith(_RUNBOOK_TOOLS),
+                answer=content,
             )
         )
     readings.extend(
-        Reading(text=note) for note in _RUNTIME_NOTE.findall(str(raw_response or ""))
+        Reading(text=note, answer=note) for note in _RUNTIME_NOTE.findall(str(raw_response or ""))
     )
     return readings
 
@@ -188,6 +197,25 @@ async def _load_readings(
     for messages in traces:
         readings += readings_from_trace(messages)
     return readings if loaded or traces else None
+
+
+async def quoted_from_evidence(state: Mapping[str, Any], text: str) -> Optional[bool]:
+    """Whether ``text`` appears in what a live tool returned during this run.
+
+    A runbook does not count, nor does the query that asked for it: both can
+    hold text the system never produced. None when the record cannot be read.
+    """
+    metadata = state.get("metadata") or {}
+    try:
+        readings = await _load_readings(
+            metadata, state.get("incident_id") or metadata.get("incident_id")
+        )
+    except Exception as exc:
+        logger.warning("Evidence could not be read: %s", type(exc).__name__)
+        return None
+    if readings is None:
+        return None
+    return any(contains_text(item.answer, text) for item in readings if not item.runbook)
 
 
 async def ground_analysis(state: Mapping[str, Any], analysis: Any) -> Dict[str, Any]:

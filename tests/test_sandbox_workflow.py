@@ -118,8 +118,47 @@ def test_compose_candidate_request_carries_patch_via_env_and_swaps_command():
         baseline_request, ["python", "candidate.py"], "diff --git a/x b/x"
     )
     assert candidate_request.stage == "candidate"
-    assert candidate_request.command == ["python", "candidate.py"]
+    assert candidate_request.command[:2] == ["sh", "-c"]
+    assert candidate_request.command[-2:] == ["python", "candidate.py"]
     assert candidate_request.env["EXISTING"] == "1"
     assert candidate_request.env["SANDBOX_PATCH_DIFF"] == "diff --git a/x b/x"
     # Baseline request itself must not be mutated.
     assert "SANDBOX_PATCH_DIFF" not in baseline_request.env
+
+
+def _candidate(tmp_path, patch):
+    """Run the candidate command for real, the way its Job would."""
+    import os
+    import subprocess
+
+    (tmp_path / "app.py").write_text("print('bug')\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    request = compose_candidate_request(
+        SandboxRunRequest(
+            incident_id="i", organization_id="o", cluster_id="c", workflow_id="w",
+            stage="baseline", image="img", command=["true"], env={}, active_deadline_seconds=60,
+        ),
+        ["sh", "-c", 'python3 app.py; echo "left: ${SANDBOX_PATCH_DIFF-nothing}"'],
+        patch,
+    )
+    return subprocess.run(
+        request.command, cwd=tmp_path, env={**os.environ, **request.env},
+        capture_output=True, text=True,
+    )
+
+
+def test_the_candidate_runs_on_the_changed_code(tmp_path):
+    done = _candidate(
+        tmp_path, "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-print('bug')\n+print('fixed')\n"
+    )
+    assert (done.returncode, done.stdout) == (0, "fixed\nleft: nothing\n")
+
+
+def test_a_change_that_does_not_apply_is_never_called_a_fix(tmp_path):
+    done = _candidate(tmp_path, "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-other\n+line\n")
+    assert done.returncode == 97 and "bug" not in done.stdout
+    verdict = diff_logs(
+        SIGNATURE, _result("FAILED", SIGNATURE), _result("FAILED", done.stdout + done.stderr)
+    )
+    assert verdict.status == "INCONCLUSIVE"
+    assert "could not be applied" in verdict.detail

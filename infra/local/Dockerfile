@@ -17,7 +17,7 @@ ARG SENTINEL_CODE_SHA=unknown
 WORKDIR /app
 
 # Install system deps (wget for healthcheck, git for pip installs)
-RUN apt-get update && apt-get install -y --no-install-recommends wget \
+RUN apt-get update && apt-get install -y --no-install-recommends wget git \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir "uv==0.6.14"
 

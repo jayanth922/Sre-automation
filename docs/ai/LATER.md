@@ -5,6 +5,9 @@ Agreed work that is not blocking the final paid run. Remove a line when done.
 - **Own SLOs need hand-written PromQL.** Offer a form that builds the query.
 - **Refresh model prices** in `model_catalog.py` by 2027-01-17.
 - **Check `k8s_api_server` for SSRF** the way the other cluster URLs are checked.
+- **Open the pull request after a rollback too.** A runbook may roll back a bad
+  release and then open its revert, but once the alert clears Sentinel holds
+  back every write, the pull request included.
 
 ## To confirm after the next deploy
 

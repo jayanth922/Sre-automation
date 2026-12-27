@@ -150,6 +150,8 @@ def _judge(
     failure (or errored) — a candidate can't be judged against a baseline that
     never proved the bug existed in the sandbox in the first place.
     """
+    from .evidence_grounding import contains_text
+
     signature = (failure_signature or "").strip()
     if not signature:
         return VerdictResult("INCONCLUSIVE", "No failure signature was provided to verify against.")
@@ -157,7 +159,7 @@ def _judge(
         return VerdictResult(
             "INCONCLUSIVE", f"Baseline sandbox run did not complete (status={baseline.status})."
         )
-    if signature not in (baseline.logs or ""):
+    if not contains_text(baseline.logs or "", signature):
         return VerdictResult(
             "INCONCLUSIVE",
             "Baseline run did not reproduce the original failure signature in the sandbox; "
@@ -167,7 +169,14 @@ def _judge(
         return VerdictResult(
             "INCONCLUSIVE", f"Candidate sandbox run did not complete (status={candidate.status})."
         )
-    if signature in (candidate.logs or ""):
+    if PATCH_NOT_APPLIED in (candidate.logs or ""):
+        return VerdictResult(
+            "INCONCLUSIVE",
+            "The fix could not be applied to the code in the test image, so it was not "
+            "tested. The image needs git, and the same version of the code the fix was "
+            "written for.",
+        )
+    if contains_text(candidate.logs or "", signature):
         return VerdictResult(
             "REGRESSED", "Candidate logs still show the original failure signature after the patch."
         )
@@ -184,13 +193,23 @@ def _judge(
     )
 
 
+# Printed by the candidate run when the patch does not fit the image's code.
+PATCH_NOT_APPLIED = "SENTINEL_PATCH_NOT_APPLIED"
+# The Job's command replaces the image's own entrypoint, so nothing in the image
+# can be relied on to apply the patch: the run does it before the check. The
+# image must hold the repository at its working directory, with git.
+_APPLY_THEN_RUN = (
+    'printf "%s" "$SANDBOX_PATCH_DIFF" | git apply --whitespace=nowarn - '
+    f'|| {{ echo "{PATCH_NOT_APPLIED}"; exit 97; }}; '
+    'unset SANDBOX_PATCH_DIFF; exec "$@"'
+)
+
+
 def compose_candidate_request(
     baseline_request: SandboxRunRequest, candidate_command: List[str], patch: str
 ) -> SandboxRunRequest:
-    """Pure: build the candidate stage's request, with the patch handed to the
-    runner image via env. The runner image owns applying it (e.g. `git apply`)
-    before executing candidate_command — this workflow only ever supplies log
-    evidence and a patch, never executes untrusted code itself.
+    """Pure: the candidate stage is the baseline's image with the patch applied
+    first, then ``candidate_command``. All of it runs inside the sandbox Job.
     """
     env = dict(baseline_request.env)
     env["SANDBOX_PATCH_DIFF"] = patch
@@ -201,7 +220,7 @@ def compose_candidate_request(
         workflow_id=baseline_request.workflow_id,
         stage="candidate",
         image=baseline_request.image,
-        command=candidate_command,
+        command=["sh", "-c", _APPLY_THEN_RUN, "sh", *candidate_command],
         env=env,
         active_deadline_seconds=baseline_request.active_deadline_seconds,
     )

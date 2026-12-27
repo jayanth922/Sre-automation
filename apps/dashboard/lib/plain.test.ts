@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { oneLine, reportParts, sentences, stepsOf, symptom } from "./plain.ts"
+import { oneLine, reportParts, sentences, severityWords, stepsOf, symptom } from "./plain.ts"
 
 const inc = (over = {}) => ({ title: "[checkout-service] CheckoutHighErrorRate", status: "resolved" as const, summary: "## TL;DR\nrevision 24 has `ERROR_RATE=0.6`", ...over })
 const outcome = (action_type: string, status: string, verdict?: string) => ({ live_results: [{ action_type, target: "checkout-service", status }], verification: verdict ? { status: verdict } : null })
@@ -48,4 +48,11 @@ test("a numbered list splits into what to do and why", () => {
   })
   assert.equal(stepsOf("no list here"), null)
   assert.equal(stepsOf("1. one\n   - nested"), null)
+})
+
+test("severity codes read as words, and other text is left alone", () => {
+  assert.equal(severityWords("SEV2 (high severity)"), "High severity")
+  assert.equal(severityWords("Graded as severity SEV1. SEV3 before that."), "Graded as critical severity. Medium severity before that.")
+  assert.equal(severityWords("SEV2: approved plan executed live"), "High severity: approved plan executed live")
+  assert.equal(severityWords("Rolled back SEVERAL pods, several times"), "Rolled back SEVERAL pods, several times")
 })
