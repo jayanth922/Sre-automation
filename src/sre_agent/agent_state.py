@@ -191,13 +191,26 @@ FAULT_MODES: tuple[str, ...] = (
 # "At once" alone was read as "in the window looked at": errors that had cleared
 # nine minutes before a memory alert were counted as a second fault, while the
 # slowdown running beside it went unmentioned (2026-12-27, incident d23c6034).
+#
+# "Harmless" had no edge either. The prompt called every left-over reading a
+# second fault, so a neighbour whose slowest requests rose and raised no alert
+# (2026-12-27, incident c7eabbdb) would have been named one, and a round paid
+# for to explain it. A second symptom of the same service is never harmless:
+# the line is drawn only between this alert's service and another one.
+HARMLESS_SIGNAL_RULE = (
+    "A harmless signal is an abnormal reading on another service that raised "
+    "no alert, fails no requests, and is not linked to this alert by any "
+    "reading"
+)
+
 FAULT_MODE_CHOICE_RULE = (
     "When more than one label fits, use the one that covers every condition "
     "the evidence shows at once (two faults together, a fault that spread to "
     "another service, a fault beside missing metrics or beside a harmless "
     "signal) over one that names only the main fault. A condition counts only "
     "while it overlaps this alert's own symptom: one that had cleared before "
-    "the symptom began does not. The hypothesis still names the main fault in "
+    "the symptom began does not. " + HARMLESS_SIGNAL_RULE + "; anything more "
+    "than that is a second fault. The hypothesis still names the main fault in "
     "words"
 )
 

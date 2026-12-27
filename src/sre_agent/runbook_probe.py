@@ -35,6 +35,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -405,6 +406,131 @@ def _decoded_tool_answer(raw: Any) -> Any:
     return payload
 
 
+# The other services' latency is read over this window: long enough to hold
+# each service's own level from before the alert, inside the runtime's 30m cap.
+OTHER_SERVICES_WINDOW = timedelta(minutes=20)
+_OTHER_SERVICES_STEP = "60s"
+_MAX_OTHER_SERVICES = 8
+# The latency query get_golden_signals says it ran: quantile, histogram, label.
+_LATENCY_QUERY = re.compile(
+    r"histogram_quantile\(\s*([\d.]+)\s*,\s*rate\(\s*([A-Za-z_:][\w:]*)_bucket"
+    r"\{\s*([A-Za-z_]\w*)\s*="
+)
+
+
+def _all_services_latency_query(raw: Any) -> Tuple[str, str]:
+    """The overview's own latency query, asked of every service, and its label.
+
+    Built from the query the tool ran, so the names are this cluster's. The
+    quantile stays the overview's p99: on 2026-12-27 one request in twenty took
+    two seconds and p95 did not move.
+    """
+    answer = _decoded_tool_answer(raw)
+    latency = answer.get("latency") if isinstance(answer, dict) else None
+    query = latency.get("query") if isinstance(latency, dict) else None
+    found = _LATENCY_QUERY.search(query) if isinstance(query, str) else None
+    if found is None:
+        return "", ""
+    quantile, histogram, label = found.groups()
+    return (
+        f"histogram_quantile({quantile}, sum by (le, {label}) "
+        f'(rate({histogram}_bucket{{{label}=~".+"}}[5m])))'
+    ), label
+
+
+def _other_services_lines(raw: Any, service: str, label: str) -> List[str]:
+    """Each other service's lowest, peak and latest latency, largest change first."""
+    changed: List[Tuple[float, str]] = []
+    unread: List[str] = []
+    for series in _payload_series(raw) or []:
+        metric = series.get("metric")
+        name = str((metric if isinstance(metric, dict) else {}).get(label) or "")
+        if not name or name == service:
+            continue
+        name = name[:_MAX_LABEL_CHARS]
+        points = _points(series)
+        if not points:
+            unread.append(f"{name}: no requests measured")
+            continue
+        low_at, low = min(points, key=lambda point: point[1])
+        peak_at, peak = max(points, key=lambda point: point[1])
+        last_at, last = points[-1]
+        changed.append(
+            (
+                peak - low,
+                f"{name}: lowest {low:.4g} at {_clock(low_at)}, "
+                f"peak {peak:.4g} at {_clock(peak_at)}, "
+                f"latest {last:.4g} at {_clock(last_at)}",
+            )
+        )
+    changed.sort(key=lambda item: item[0], reverse=True)
+    lines = [text for _, text in changed[:_MAX_OTHER_SERVICES]]
+    if len(changed) > _MAX_OTHER_SERVICES:
+        lines.append(f"({len(changed) - _MAX_OTHER_SERVICES} more changed less than these)")
+    return lines + unread[:_MAX_OTHER_SERVICES]
+
+
+async def _probe_other_services(
+    golden_answer: Any,
+    service: str,
+    *,
+    tool_caller: Callable[[str, Dict[str, Any]], Awaitable[Any]],
+    timeout_seconds: float,
+) -> Tuple[str, bool]:
+    """Every other service's latency beside the alerting one's.
+
+    The specialist was asked to make this comparison and could not: it was
+    told to take the query from the overview, and the overview's one line does
+    not carry it (2026-12-27, incident c7eabbdb). Like the overview, it is a
+    fixed cost, so the runtime makes it. Returns the lines and whether
+    anything was read; ("", False) when there is no latency query to ask.
+    """
+    query, label = _all_services_latency_query(golden_answer)
+    if not query:
+        return "", False
+    end = datetime.now(timezone.utc)
+    start = end - OTHER_SERVICES_WINDOW
+    lines: List[str] = []
+    try:
+        raw = await asyncio.wait_for(
+            tool_caller(
+                _METRIC_RANGE_TOOL,
+                {
+                    "query": query,
+                    "start_time": start.isoformat(),
+                    "end_time": end.isoformat(),
+                    "step": _OTHER_SERVICES_STEP,
+                },
+            ),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError:
+        reason = f"timed out after {timeout_seconds:.0f}s"
+    except Exception as exc:  # a probe is never allowed to fail the lane
+        reason = f"{type(exc).__name__}: {str(exc)[:_MAX_ERROR_CHARS]}"
+    else:
+        lines = _other_services_lines(raw, service, label)
+        answer = _decoded_tool_answer(raw)
+        if isinstance(answer, dict) and answer.get("series_truncated"):
+            returned = len(_payload_series(raw) or [])
+            missing = int(answer.get("series_total") or returned) - returned
+            lines.append(f"{missing} services were not returned and are not read")
+        reason = (
+            answer[:_MAX_ERROR_CHARS]
+            if isinstance(answer, str) and answer
+            else "no series for another service"
+        )
+    if not lines:
+        logger.warning("Other services' latency was not read: %s", reason)
+        return f"other services: not read ({reason})\n  query: {query}", False
+    body = "\n".join(f"  {line}" for line in lines)
+    return (
+        "other services, the same latency in seconds from "
+        f"{_clock(start.timestamp())} to {_clock(end.timestamp())}, largest change "
+        f"first:\n{body}\n  query: {query}"
+    ), True
+
+
 def _golden_signals_reading(raw: Any) -> Tuple[str, bool]:
     """The tool's one-line summary and the instant it read, or why there is none.
 
@@ -455,7 +581,9 @@ async def probe_golden_signals(
     to make, not a model's to remember.
 
     Read at "now", like the runbook probe's window end: the question is
-    whether the service is degraded while the lane is looking. Returns a
+    whether the service is degraded while the lane is looking. The other
+    services' latency follows it, so a slowdown beside the fault is seen
+    whether or not a model thinks to look. Returns a
     brief-ready block, or "" when there is no service or no tool to ask.
     """
     service = (service or "").strip()
@@ -463,6 +591,7 @@ async def probe_golden_signals(
         return ""
     call = f'get_golden_signals(service="{service}", time="now")'
     measured = False
+    others, others_read = "", False
     try:
         raw = await asyncio.wait_for(
             tool_caller(_GOLDEN_SIGNALS_TOOL, {"service": service, "time": "now"}),
@@ -476,8 +605,15 @@ async def probe_golden_signals(
         reading = f"probe failed: {type(exc).__name__}: {str(exc)[:_MAX_ERROR_CHARS]}"
     else:
         reading, measured = _golden_signals_reading(raw)
+        if measured:
+            others, others_read = await _probe_other_services(
+                raw,
+                service,
+                tool_caller=tool_caller,
+                timeout_seconds=timeout_seconds,
+            )
     indented = "\n".join(f"  {line}" for line in reading.splitlines())
-    payload = f"{call}\n{indented}"
+    payload = "\n".join(part for part in (f"{call}\n{indented}", others) if part)
     if measured:
         intro = (
             "get_golden_signals has already been called for you for the "
@@ -494,6 +630,20 @@ async def probe_golden_signals(
             "measured nothing: report that signal as not measured, never as "
             "normal."
         )
+        if others_read:
+            intro += (
+                " The comparison of all services' latency is already done, "
+                "below it: do not run it again. Report each other service "
+                "that rose well above its own lowest reading, with the values "
+                "and the times, also when it looks harmless, and claim "
+                "nothing about a service that is not listed."
+            )
+        elif others:
+            intro += (
+                " The comparison of all services' latency failed, below it: "
+                "run its query once yourself, and if it fails again report "
+                "the other services as not read, never as normal."
+            )
     else:
         intro = (
             "The runtime called get_golden_signals for the alerting service "

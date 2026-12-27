@@ -21,6 +21,7 @@ from sre_agent import graph_builder, model_router
 from sre_agent.agent_state import (
     AFFECTED_SERVICE_RULE,
     FAULT_MODE_CHOICE_RULE,
+    HARMLESS_SIGNAL_RULE,
     FAULT_MODES,
     ReflectorAnalysis,
 )
@@ -192,6 +193,21 @@ def test_the_prompt_asks_for_the_sender_of_abnormal_traffic(reflector):
     prompt = "\n".join(prompts[0])
     assert AFFECTED_SERVICE_RULE in prompt
     assert "Until a reading names the sender, it is a decisive unknown" in prompt
+
+
+def test_a_harmless_signal_is_told_apart_from_a_second_fault(reflector):
+    """The prompt called every left-over reading a second fault, so a slowdown
+    that raised no alert would have taken the label for two faults and paid for
+    a round to explain it. The label rule must draw the same line."""
+    answers, prompts = reflector
+    answers.append(_analysis(evidence=SOURCED))
+
+    _run()
+
+    prompt = " ".join("\n".join(prompts[0]).split())
+    assert HARMLESS_SIGNAL_RULE in FAULT_MODE_CHOICE_RULE
+    assert "is a second, separate fault unless it is a harmless signal" in prompt
+    assert "is not a decisive unknown" in prompt
 
 
 def test_the_choice_rule_names_no_label():

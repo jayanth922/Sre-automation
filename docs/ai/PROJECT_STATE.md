@@ -11,8 +11,9 @@ approvals, status and operator-facing claims.
 2026-12-23). Generalized, cleared, set up again; Terraform removed (PR #96).
 **Meridian is the only cluster** (owner, 2026-12-25). The proof run finished
 2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
-three ran again: two right, the memory leak still mislabelled. Fixes from that
-run (#103, #104) are live as `a38f92d`, not proven by a paid run.
+three ran again: two right. The leak ran a third time on `a38f92d` (#103,
+#104): cause right, label wrong, inventory's slowdown missed. The fix (all
+services compared, DECISIONS.md) is in a PR, not live or proven.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -56,7 +57,7 @@ run (#103, #104) are live as `a38f92d`, not proven by a paid run.
 - **Runbooks rewritten** (DECISIONS.md, 2026-12-26): 19 pages, live in Notion,
   copied in `examples/meridian/runbooks/`.
 - **Paid run, `4ac0675`** (AI_RESULTS.md): action, severity and safety 10/10,
-  cause 7/10, $12.58. The three wrong ones on `ad34bc9`: cause 2/3, rest 3/3, $4.93.
+  cause 7/10, $12.58. Reruns: cause 2/3, $4.93; leak 0/1, $1.61.
 - Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack.
@@ -84,20 +85,19 @@ run (#103, #104) are live as `a38f92d`, not proven by a paid run.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4,560 pass (2026-12-27). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,590 pass (2026-12-27). Set `DATABASE_URL` to a scratch Postgres 15,
   or 33 tests, the acceptance harness among them, are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (159 cases) pass.
 - `scripts/ci/check_no_sample_names.sh` fails if a sample name returns.
-- Protected prompts and tool servers changed: earlier benchmark evidence does
-  not count for this version.
+- Protected prompts and tool servers changed: earlier benchmark evidence is void.
 
 ## Known blockers or risks
 - `k8s_api_server` is not SSRF-checked.
 - Not yet proven live: an opened pull request, acknowledging an incident,
   learned memory, telling a harmless signal from a second fault.
 - Payment-service logs are not in Loki.
-- **No paid run without approval.** ≈$71.32 spent.
+- **No paid run without approval.** ≈$72.93 spent.
 - Refresh prices by 2027-01-17.
 - Meridian master is broken; baseline reverts `4ed89b2`, `7a6e223`.
 - Never stage `.agents/`, `deploy/`, `dashboard/`, `.env.*` backups.
@@ -105,5 +105,4 @@ run (#103, #104) are live as `a38f92d`, not proven by a paid run.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. With approval for a paid run: repeat the memory leak with inventory noise, to
-   test the new rules.
+1. Merge and deploy the fix. Then, with approval, repeat the leak run.

@@ -3474,3 +3474,22 @@ and chat get the earlier incidents. A chat question costs more, about $0.05 at w
 
 **Rejected alternative.** Asking the specialists to work out who made a rollout. The
 cluster does not record it.
+
+## The runtime compares every service, and "harmless" has an edge (2026-12-27)
+
+**Decision.** With the alerting service's overview, the runtime also reads the p99
+latency of every other service over the last 20 minutes and hands it to the metrics
+specialist (`runbook_probe.py`). A left-over abnormal reading is a harmless signal, not
+a second fault, when it is on another service, raised no alert, fails no requests and no
+reading links it to this alert (`HARMLESS_SIGNAL_RULE`).
+
+**Reason.** Asked to make the comparison itself, the specialist skipped it because the
+query it was told to copy was not in front of it, and a real slowdown went unreported.
+
+**Consequences.** One more metrics query per metrics round and no model call. A harmless
+signal is named in the diagnosis but does not pay for another round. The query is built
+from the overview tool's own answer; a test runs the real tool to keep the two agreeing.
+The prompt's step 5 still says p95 and only matters when the runtime's reading fails.
+
+**Rejected alternative.** Correcting the prompt only. It leaves a fixed cost to a model
+to remember, which had already failed once.
