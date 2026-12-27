@@ -101,7 +101,7 @@ one or two paid runs, with approval.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Merge and deploy `browser-final-run` (ask first). `9fc9ebb` is live.
-2. Ask approval for the paid run (10 incidents), and each real GitHub write. It is
-   driven through a real browser and approved in Slack, `APPROVAL=human`
-   (DECISIONS.md, 2026-12-26).
+1. Merge and deploy `runbook-read-retry` (ask first); the first launch stopped in
+   its free checks on a Notion 429 this fixes ($0 spent). `15475e7` is live.
+2. Launch the approved paid run (10 incidents, $18 cap) in a real browser, fixes
+   approved in Slack (DECISIONS.md, 2026-12-26). Ask for each real GitHub write.

@@ -370,10 +370,34 @@ _TRANSIENT_READ = re.compile(r"\b(429|50[0234])\b|timed? ?out", re.IGNORECASE)
 _READ_RETRY_DELAYS = (2.0, 5.0, 10.0)
 
 
+async def _answer(tool: Any, args: dict) -> Any:
+    """The server's reply, whether its failure is returned or raised.
+
+    A failed reply carries MCP's ``isError``, which the adapter raises as
+    ``ToolException`` and the agent's own wrapper as ``ToolExecutionError``.
+    Left to escape, either one skips the waits below and lets one unreadable
+    page hide the runbooks that were read.
+    """
+    from langchain_core.tools import ToolException
+
+    from .mcp_tool_wrapper import ToolExecutionError
+
+    try:
+        return _tool_json(await _call(tool, args))
+    except ToolExecutionError as failure:
+        text = failure.tool_error.error_message
+    except ToolException as failure:
+        text = str(failure)
+    reply = _tool_json(text)
+    if isinstance(reply, dict) and reply.get("error"):
+        return reply
+    return {"error": text or "the runbook tool failed"}
+
+
 async def _read(tool: Any, args: dict) -> Any:
     """Call a runbook tool, waiting out a rate limit or a brief outage."""
     for delay in (*_READ_RETRY_DELAYS, None):
-        answer = _tool_json(await _call(tool, args))
+        answer = await _answer(tool, args)
         error = str(answer.get("error") or "") if isinstance(answer, dict) else ""
         if delay is None or not _TRANSIENT_READ.search(error):
             return answer

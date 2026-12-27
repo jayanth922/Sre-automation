@@ -3172,6 +3172,11 @@ user who has forgotten it has no way back in through the product.
   runbook that exists.
 - **Consequences:** A limited read can delay planning by 17 seconds. A runbook
   that was read still authorizes its fix when another page was not.
+- **Corrected (2026-12-26):** the retry read only a returned error. The agent's
+  wrapped tools raise theirs, and since servers mark failures with `isError` the
+  adapter does too, so the waits never ran and one unreadable page failed the
+  whole search. A 429 during the final run's preflight showed it. Both forms are
+  now read the same way.
 - **Not done:** the runbook server fetches up to five full pages per search
   for excerpts and has no retry of its own. It is a protected release path.
 
