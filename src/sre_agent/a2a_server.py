@@ -268,7 +268,13 @@ def _base_url(request: Request) -> str:
     def forwarded(name: str) -> str:
         return request.headers.get(name, "").split(",")[0].strip()
 
-    host = forwarded("x-forwarded-host") or request.headers.get("host", "")
+    # The dashboard's server replaces x-forwarded-host on what it passes on, so
+    # its proxy sends the address it was asked for under a name of its own.
+    host = (
+        forwarded("x-sentinel-host")
+        or forwarded("x-forwarded-host")
+        or request.headers.get("host", "")
+    )
     if not _HOST.fullmatch(host):
         host = request.url.netloc
     scheme = forwarded("x-forwarded-proto")

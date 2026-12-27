@@ -151,6 +151,15 @@ def test_the_card_uses_the_callers_address_and_ignores_a_malformed_one():
         "https://sentinel.example/a2a"
     }
     assert "no-store" in seen.headers["cache-control"]
+    # Through the dashboard, whose server rewrites x-forwarded-host.
+    proxied = card(
+        {
+            "x-sentinel-host": "sentinel.example",
+            "x-forwarded-host": "localhost:3002",
+            "x-forwarded-proto": "https",
+        }
+    )
+    assert proxied.json()["supportedInterfaces"][0]["url"] == "https://sentinel.example/a2a"
     odd = card({"x-forwarded-host": 'evil.example/x"><'})
     assert odd.json()["supportedInterfaces"][0]["url"] == "http://api:8080/a2a"
 
