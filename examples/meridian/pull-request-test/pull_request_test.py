@@ -13,6 +13,9 @@ the answer is in the stack trace and the code.
     pull_request_test.py run --cap-usd N    PAID. Start the new client, follow the incident, clean up.
     pull_request_test.py undo               $0. Put the healthy images back.
 
+`run --wait` first waits, at no cost, until the release has been live long
+enough, so one command can follow `prepare`.
+
 `run` lifts the spending halt and always puts it back, stops the new client and
 restores the healthy images, however it ends. An admin answers every gate in
 Slack; this script never approves anything.
@@ -61,7 +64,8 @@ QUIET_SECONDS = 40 * 60
 NEW_CLIENT_RPS = 2.0
 POLL_SECONDS = 15
 OLD_POD_SECONDS = 90
-RUN_LIMIT_SECONDS = 90 * 60
+# Long enough for an admin who is away from Slack; the cap limits the money.
+RUN_LIMIT_SECONDS = 6 * 3600
 SETTLE_SECONDS = 12 * 60
 
 # How the pull request path can end, as the workflow reports it.
@@ -274,6 +278,14 @@ def check(cap_usd: float) -> dict:
     return status
 
 
+def wait_until_quiet() -> None:
+    """Sleep, at no cost, until the release is old enough for `check` to pass."""
+    left = QUIET_SECONDS - release_age_seconds()
+    if left > 0:
+        say(f"waiting {left / 60:.0f} minutes for the release to settle")
+        time.sleep(left + POLL_SECONDS)
+
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 
@@ -437,6 +449,8 @@ def main() -> int:
     for name in ("check", "run"):
         paid = commands.add_parser(name)
         paid.add_argument("--cap-usd", type=float, required=True)
+        if name == "run":
+            paid.add_argument("--wait", action="store_true", help="wait out the quiet time first")
     commands.add_parser("undo")
     args = parser.parse_args()
     try:
@@ -447,6 +461,8 @@ def main() -> int:
         elif args.command == "check":
             check(args.cap_usd)
         else:
+            if args.wait:
+                wait_until_quiet()
             return run(args.cap_usd)
     except RefusedError as exc:
         say(f"REFUSED: {exc}")

@@ -70,6 +70,17 @@ def test_prepare_waits_until_the_old_client_has_stopped(prt, monkeypatch):
         prt.wait_for_old_pods("load-generator")
 
 
+def test_run_can_wait_out_the_quiet_time_before_it_spends(prt, monkeypatch):
+    slept, order = [], []
+    monkeypatch.setattr(prt, "release_age_seconds", lambda: 60)
+    monkeypatch.setattr(prt, "say", lambda text: None)
+    monkeypatch.setattr(prt.time, "sleep", lambda s: (slept.append(s), order.append("wait")))
+    monkeypatch.setattr(prt, "run", lambda cap: order.append(f"run {cap}") or 0)
+    monkeypatch.setattr(prt.sys, "argv", ["prt", "run", "--cap-usd", "3", "--wait"])
+    assert prt.main() == 0
+    assert order == ["wait", "run 3.0"] and slept[0] >= prt.QUIET_SECONDS - 60
+
+
 def test_spending_is_counted_across_midnight(prt):
     meter = prt.Meter(ledger(19.0, day="2026-12-27"))
     assert meter.spent(ledger(19.5, day="2026-12-27")) == pytest.approx(0.5)

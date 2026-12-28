@@ -13,10 +13,13 @@ the shop's own alert opens the incident.
 python3 pull_request_test.py prepare               # free
 python3 pull_request_test.py check --cap-usd 3     # free
 python3 pull_request_test.py run --cap-usd 3       # paid: spends up to the cap
+python3 pull_request_test.py run --cap-usd 3 --wait   # the same, after waiting out the 40 minutes
 ```
 
-An admin answers each gate in Slack: `approve start-fix` to test the fix, then
-`approve raise-pr` to open the pull request. Sentinel never merges it.
+An admin answers three requests in Slack: `approve fix` to write the fix,
+`approve start-fix` to test it, and `approve raise-pr` to open the pull request.
+Sentinel never merges it. Each request lasts as long as the cluster's settings
+say (30 minutes if left blank); `run` waits up to 6 hours.
 
 Before `prepare`, allow the runner image in `services/edge_mcp_servers/.env`
 (`SANDBOX_ALLOWED_IMAGES`) and create the `sentinel-sandbox` namespace. After it,

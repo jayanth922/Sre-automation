@@ -4,6 +4,28 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-28, last: the pull request test, twice without a pull request
+
+A real bug in the demo shop's code: checkout reads the last character of an order id as a
+digit, so ids that end in a letter crash it. A person approves each step in Slack.
+**Not shown yet: an opened pull request.**
+
+| | First run | Second run (`2492c5a`) |
+|---|---|---|
+| Cause | right, with the line of code | right, with the line of code |
+| Fix written | yes | no |
+| End | the approval to test the fix never reached the waiting job | nobody answered the first request |
+| Recorded model cost | $2.13 | $1.20 |
+
+- The first run found a Sentinel bug: an approval sent to a waiting code-fix job was lost.
+  PR #109 fixes it. A free check on the live release then delivered all four kinds of
+  approval; no full run has used it yet.
+- The first run's fix was tested afterwards, for free, in Sentinel's own isolated
+  container: it removed the failure.
+- In the second run the request expired after 30 minutes. It was reopened once by editing
+  its two database records by hand, with the owner's approval, and was not answered then
+  either. The run stopped at its 90-minute limit.
+
 ## 2026-12-28, later: the same fault twice, with learning on
 
 `checkout_bad_config_deploy` twice on release `c870d7e`, learned memory empty before the
