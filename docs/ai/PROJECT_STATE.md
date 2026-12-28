@@ -83,7 +83,7 @@ request test opened meridian-shop PR #3. Left: video, then stop.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4,652 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,653 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
   or 34 tests are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
 - Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (172 cases) pass.
@@ -101,5 +101,5 @@ request test opened meridian-shop PR #3. Left: video, then stop.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. The owner records the demo video from `docs/DEMO_VIDEO.md`. The approval
+1. The owner takes screenshots from `docs/SCREENSHOTS.md`, not a video. The approval
    limit stays 30 minutes, and nobody merges meridian-shop PR #3 (owner).

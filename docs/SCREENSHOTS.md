@@ -1,37 +1,33 @@
-# Demo video script (about 2 minutes 40 seconds)
+# Screenshots to take
 
-The video tells one story: a real bug, from the alert to the pull request. It uses the
-incident of 2026-12-28 that is already on record, so recording costs no model spend.
+They tell one story: a real bug, from the alert to the pull request. They use the
+incident of 2026-12-28 that is already on record, so taking them costs no model spend.
 Every number below is in [AI_RESULTS.md](ai/AI_RESULTS.md).
 
-## Before you record
+## Before you start
 
-1. Start the Codespace and open the dashboard. Stop the Codespace when you are done.
-2. Open these four tabs, in this order:
-   - the dashboard's **Overview** page;
-   - the resolved incident **Checkout high error rate**, opened 2026-12-28 20:11 UTC;
-   - its thread in Slack, scrolled to the alert;
-   - the shop's pull request 3 on GitHub, on **Files changed**.
-3. Hide bookmarks, notifications and other Slack channels. Set the browser zoom to 125%.
-4. On a Mac, press Shift-Command-5 and choose **Record Selected Portion**. Under
-   **Options**, pick your microphone.
+- Start the Codespace, open the dashboard, and stop the Codespace when you are done.
+- The account's email shows at the bottom left of every dashboard page, and in Slack.
+  Crop or cover it, and leave other Slack channels out of the picture.
+- On a Mac, Shift-Command-4 lets you drag over the part you want. The picture is saved
+  on the desktop.
 
-Read one scene at a time and pause between scenes. Mistakes are easier to cut that way.
+## The list
 
-## The script
+| # | Page | What to show | Caption |
+|---|---|---|---|
+| 1 | **Overview** | The whole page | Sentinel investigates alerts and asks before it changes a live system. |
+| 2 | **Incidents**, then **Checkout high error rate**, opened 2026-12-28 20:11 UTC | The top of the page | It found the cause in seven minutes, down to the line of code. |
+| 3 | The same page | **Step by step** | A supervisor plans the work, and each specialist looks only at its own area. |
+| 4 | The same page | **Why it chose this** | It shows the evidence, and the explanation it ranked lower. |
+| 5 | Slack, the incident's thread | The request and your approval | Only an admin's answer counts. |
+| 6 | The incident page | **Approval steps** | One approval to test the fix, and another to open the pull request. |
+| 7 | GitHub, the pull request | **Files changed** | One line in one file. A person reviews and merges it. |
+| 8 | The incident page | **Run record** | Every model call, tool call and dollar is recorded. |
+| 9 | **Agent runs** | The list | Runs that ended without a fix are shown too. |
+| 10 | **Trends and advice** | **How they ended** | How every incident on the demo cluster ended. |
 
-| Time | Show | Say |
-|---|---|---|
-| 0:00 | **Overview**, still | "This is Sentinel, an AI agent I built for on-call engineers. When an alert fires, it finds the cause and proposes a fix. It changes nothing on the live system until a person says yes." |
-| 0:15 | The incident page, top | "Here is a real run on my demo shop, on Kubernetes. I released a version with a bug in it, and more than a third of checkouts started failing. The alert came in, and Sentinel started by itself." |
-| 0:33 | Scroll to **The investigation, step by step** | "A supervisor agent plans the work. It asks specialists for metrics, logs, Kubernetes and code changes. Each one looks only at its own area, and the supervisor puts the answers together." |
-| 0:52 | Scroll to **Why it chose this** | "In seven minutes it had the cause. Checkout expected every order id to end in a digit. Some end in a letter, and those orders crashed. It names the exact line of code. It also shows the other explanation it considered, and why it ranked that lower." |
-| 1:12 | The Slack thread: the request, then your reply | "Then it stops and asks me in Slack. Only an admin's answer counts. I approve, and it writes the fix." |
-| 1:27 | Back on the incident page, **Approval steps** | "Next it tests the fix in an isolated container. The same check has to fail on the old code and pass on the new code. It did, so Sentinel asked once more before opening a pull request." |
-| 1:45 | GitHub, **Files changed** | "And this is the pull request. One line, in one file. Sentinel does not merge it. A person reviews it, like any other change." |
-| 2:00 | Incident page, **Run record** | "Every step is recorded: what it read, what it decided, who approved, and what it cost. The investigation cost a dollar sixteen. With the code fix, the whole run cost a dollar forty-one. It worked on the third attempt." |
-| 2:16 | The README, **Results** | "I also injected ten faults. It took the right action in all ten, with no unsafe action, and named the right cause in seven. The failed runs are published too." |
-| 2:32 | **Overview** again | "It is tested on a demo cluster, not in production. The code is on GitHub. Thanks for watching." |
+If you want only four, take 2, 4, 5 and 7.
 
 ## Do not say
 
@@ -41,9 +37,9 @@ Read one scene at a time and pause between scenes. Mistakes are easier to cut th
   this made it faster or more accurate.
 - A success rate. Each fault has run only a few times.
 
-On screen, **Run record** shows $1.16 for the investigation and, under **Sentinel's own
-count**, $1.41 for the whole run. The bar at the top counts only the first wait for
-approval, so do not read its times aloud.
+**Run record** shows $1.16 for the investigation and, under **Sentinel's own count**,
+$1.41 for the whole run. The bar at the top of the incident page counts only the first
+wait for approval, so do not quote its times.
 
-If someone asks why Slack shows only the first request: the other two did not reach the
-thread in this run. That is fixed.
+The Slack thread shows only the first of this run's requests. The others did not reach
+the thread then. That is fixed. The last message there is a test message; leave it out.
