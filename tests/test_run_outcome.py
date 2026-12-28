@@ -3,10 +3,11 @@
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as Row
+from uuid import uuid4
 
 import pytest
 
-from backend.models import ApprovalStatus, IncidentStatus, JobStatus
+from backend.models import ApprovalStatus, IncidentStatus, JobStatus, RemediationGateApproval
 from backend.schemas import RunOutcome
 from sre_agent.run_outcome import classify
 
@@ -105,6 +106,19 @@ def test_a_code_fix_nobody_approved_is_not_called_ended():
     late = [Row(**dict(vars(offer(ApprovalStatus.EXPIRED, at(34))), gate="start_fix"))]
     expired = [step("start_fix", "EXPIRED", 34)]
     assert outcome(offers=late, events=expired, now=at(40))["state"] == "approval_expired"
+
+
+def test_a_code_fix_a_person_approved_says_so():
+    # The real row: it keeps the account, and has no `decided_by` of its own.
+    def gate(approver):
+        return RemediationGateApproval(
+            gate="start_fix", status=ApprovalStatus.APPROVED, approver_user_id=approver,
+            created_at=at(3), decided_at=at(5), expires_at=at(33),
+        )
+
+    assert outcome(offers=[gate(uuid4())])["approval"]["decided_by"] == "human"
+    # The account was deleted since, so nothing says who it was.
+    assert outcome(offers=[gate(None)])["approval"]["decided_by"] is None
 
 
 def test_a_live_fix_beside_a_code_fix_says_how_the_run_ended():

@@ -158,9 +158,14 @@ def classify(
         "alert_cleared": any(e.event_type == "alert_resolved" for e in events),
     }
     if approval is not None:
+        decided_by = getattr(approval, "decided_by", None)
+        if getattr(approval, "gate", None) and getattr(approval, "approver_user_id", None):
+            # A code fix's gate keeps only the account. The benchmark never decides
+            # one, so an account there is a person.
+            decided_by = "human"
         out["approval"] = {
             "status": getattr(approval.status, "value", approval.status),
-            "decided_by": getattr(approval, "decided_by", None),
+            "decided_by": decided_by,
             "asked_at": approval.created_at,
             "decided_at": approval.decided_at,
             "expires_at": approval.expires_at,
