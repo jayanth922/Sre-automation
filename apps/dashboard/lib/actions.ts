@@ -144,6 +144,8 @@ const APPROVED: Partial<Record<NonNullable<FixPhase>, RanAction["state"]>> = {
   unreported: { label: "Approved, no result recorded", tone: "neutral" },
 }
 
+const EXPIRED: RanAction["state"] = { label: "Approval expired", tone: "neutral" }
+
 const PLANNED: Record<string, RanAction["state"]> = {
   requires_approval: { label: "Needs approval", tone: "warn" },
   autonomous: { label: "Allowed", tone: "neutral" },
@@ -173,7 +175,7 @@ function one(plan: ActionReport | undefined, live: LiveResult | undefined, start
     const said = phase ? APPROVED[phase] : undefined
     return {
       ...base,
-      state: said && plan?.decision !== "blocked" ? said : PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
+      state: phase === "expired" && plan?.decision === "requires_approval" ? EXPIRED : said && plan?.decision !== "blocked" ? said : PLANNED[plan?.decision ?? ""] ?? { label: "Planned", tone: "neutral" },
       points: effect(type, params, p, false),
       permission: said ? permission(plan, type, approved) : undefined,
     }

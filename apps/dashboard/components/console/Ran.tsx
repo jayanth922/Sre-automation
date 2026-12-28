@@ -12,11 +12,11 @@ export function Ran({ report, approved, phase }: { report: ActReport | null; app
   const check = ran ? report?.verification : undefined
   const halted = report?.remediation_halted?.reason || report?.live_error
   const worked = check?.status === "RESOLVED"
-  const heading = ran ? "What it ran" : phase === "running" ? "Running now" : phase === "waiting" ? "Proposed fix" : phase === "unreported" ? "Approved fix" : "What it planned"
+  const heading = ran ? "What it ran" : phase === "running" ? "Running now" : phase === "waiting" || phase === "expired" ? "Proposed fix" : phase === "unreported" ? "Approved fix" : "What it planned"
   return (
     <section className="sx-remedy sx-ran" aria-label={heading}>
       <div className="h">{heading}</div>
-      {actions.length === 0 && <div className="sx-action"><div className="at">{phase === "running" ? "Sentinel is running the approved fix" : phase === "unreported" ? "A fix was approved" : "Sentinel has a fix ready"}</div></div>}
+      {actions.length === 0 && <div className="sx-action"><div className="at">{phase === "running" ? "Sentinel is running the approved fix" : phase === "unreported" ? "A fix was approved" : phase === "expired" ? "Sentinel had a fix ready" : "Sentinel has a fix ready"}</div></div>}
       {actions.map((a, i) => (
         <div className="sx-action" key={i}>
           <div className="top">
@@ -61,6 +61,7 @@ export function Ran({ report, approved, phase }: { report: ActReport | null; app
       {halted && <div className="sx-dry">Stopped early: {halted}</div>}
       {!ran && phase === "running" && <div className="sx-dry">The result of each step, and whether the service recovered, will show here when the fix finishes.</div>}
       {!ran && phase === "unreported" && <div className="sx-dry">The incident was closed before Sentinel recorded what the fix did. If the fix is still finishing, its result will show here.</div>}
+      {!ran && phase === "expired" && <div className="sx-dry">Nobody approved this in time, so nothing ran. Sentinel cannot ask again on this incident. If the problem is still there, resolve the incident in its Slack thread, and the next alert starts a new investigation.</div>}
       {phase === "waiting" && <div className="sx-dry">{`Nothing has run yet. Reply "approve fix" in the incident's Slack thread to run it.`}</div>}
     </section>
   )

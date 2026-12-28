@@ -53,7 +53,6 @@
 .sx-nav.on{color:var(--agent);font-weight:600;background:var(--agent-t)}
 .sx-nav .ct{margin-left:auto;font-size:12.5px;line-height:1;color:var(--crit);background:var(--crit-t);font-weight:600;padding:4px 7px;border-radius:10px;white-space:nowrap}
 .sx-nav .ct.approve{color:var(--person);background:var(--person-t)}
-.sx-nav .ct.approve ~ .ct{margin-left:0}
 .sx-rail .sp{flex:1;min-height:20px}
 /* Pinned: the entries above are taller than a laptop window, which used to leave
    Sign out below the fold of a sidebar nobody thinks to scroll. */

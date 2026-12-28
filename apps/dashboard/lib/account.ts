@@ -52,9 +52,10 @@ export const changesMade = (r: OutcomeLite | null) => executedActions(r)
   .filter((r) => !HARMLESS.has(r.action_type ?? "") && !r.detail?.startsWith(NO_WRITE))
 export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some((a) => a.action_type === "escalate")
 
-/** Where an approval stands: a person still has to answer, they said yes and
- *  the fix has not reported back yet, or the incident was closed before it did. */
-export type FixPhase = "waiting" | "running" | "unreported" | "stopped" | null
+/** Where an approval stands: a person still has to answer, nobody answered in
+ *  time, they said yes and the fix has not reported back yet, or the incident
+ *  was closed before it did. */
+export type FixPhase = "waiting" | "expired" | "running" | "unreported" | "stopped" | null
 
 const STILL_ACTING = new Set<Incident["status"]>(["open", "investigating", "awaiting_approval", "remediation_in_progress"])
 
@@ -80,6 +81,11 @@ export function fixPhase(
       return STILL_ACTING.has(status) ? "running" : status === "resolved" ? "unreported" : null
     }
   }
+  // The graph stays paused after the deadline, so it cannot be what decides.
+  if (newest?.effective_status === "expired" && !(last("approval") > ms(newest.expires_at))) {
+    // A code fix that already started asks at its own gates, which codeFix() reads.
+    return events.some(fromFixWorkflow) ? null : "expired"
+  }
   if (status === "resolved") return null
   if (newest?.status === "rejected" && !(last("approval") > ms(newest.decided_at))) return null
   if (graphStatus === "WAITING_APPROVAL" || status === "awaiting_approval") return "waiting"
@@ -88,6 +94,9 @@ export function fixPhase(
   return status === "remediation_in_progress" && last("act") === -Infinity ? "running" : null
 }
 
+const fromFixWorkflow = (e: TimelineEventLite) =>
+  (e.payload as { source?: string } | null | undefined)?.source === "incident_remediation_workflow"
+
 export interface CodeFix { label: string; cls: string; sentence: string }
 
 /** Where a code fix stands, by its workflow's newest event. The incident itself
@@ -95,8 +104,8 @@ export interface CodeFix { label: string; cls: string; sentence: string }
  *  without a pull request. */
 export function codeFix(events: readonly TimelineEventLite[]): CodeFix | null {
   const step = events
-    .map((e) => e.payload as { source?: string; gate?: string; status?: string } | null | undefined)
-    .filter((p) => p?.source === "incident_remediation_workflow")
+    .filter(fromFixWorkflow)
+    .map((e) => e.payload as { gate?: string; status?: string })
     .at(-1)
   const waits = (what: string): CodeFix => ({ label: "Waiting for approval", cls: "warn", sentence: `${what} The live service has not been changed.` })
   switch (`${step?.gate} ${step?.status}`) {
@@ -125,6 +134,7 @@ export function codeFix(events: readonly TimelineEventLite[]): CodeFix | null {
 export function phaseBadge(inc: Pick<Incident, "status" | "summary">, phase: FixPhase, fix: CodeFix | null = null): { label: string; cls: string } {
   if (phase === "running") return { label: "Fix running", cls: "sel" }
   if (phase === "stopped") return { label: "Stopped early", cls: "warn" }
+  if (phase === "expired" && inc.status !== "resolved") return { label: "Approval expired", cls: "warn" }
   if (fix && inc.status === "investigated") return { label: fix.label, cls: fix.cls }
   return statusBadge(inc.status, inc.summary)
 }
@@ -141,6 +151,9 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
     return planned.length
       ? `Sentinel wants to ${joined(planned)} and is waiting for a person to approve it.`
       : "Sentinel has a fix ready and is waiting for a person to approve it."
+  }
+  if (phase === "expired") {
+    return `Sentinel wanted to ${planned.length ? joined(planned) : "run a fix"}, but nobody approved it in time, so it changed nothing. The incident is ${inc.status === "resolved" ? "now closed" : "still open"}.`
   }
   if (phase === "running" || inc.status === "remediation_in_progress") {
     return planned.length ? `Sentinel is applying the fix: ${joined(planned)}.` : "Sentinel is applying the fix."
@@ -198,6 +211,13 @@ export function unanswered(status: Incident["status"], phase: FixPhase = null): 
     return {
       cause: "The agent was stopped before it named a cause.",
       fix: "Nothing was changed.",
+      worked: "Nothing ran, so there is nothing to check.",
+    }
+  }
+  if (phase === "expired") {
+    return {
+      cause: "The agent has not named a cause.",
+      fix: "A fix was ready, but nobody approved it in time.",
       worked: "Nothing ran, so there is nothing to check.",
     }
   }
