@@ -21,6 +21,7 @@ import {
   specialistEvidenceWhy,
   timelineReports,
   measuredSeverity,
+  planReasons,
   severityPoints,
 } from "./why.ts"
 
@@ -1077,4 +1078,19 @@ test("the severity rule reads as sentences, and an unknown shape is kept whole",
     "Some of the readings were missing.",
   ])
   assert.deepEqual(severityPoints("something else"), ["something else"])
+})
+
+test("a plan's reasons name the specialists as the page does and cite earlier incidents", () => {
+  const PAST = "4ffb4f80-09d1-46e7-af03-f9c86b81b850"
+  const SELF = "ca0e8161-60e0-44a0-988a-e19243ce89e6"
+  const read = (reasoning: unknown) =>
+    planReasons({ plan: { reasoning }, visible_queue: ["metrics_agent", "logs_agent"], specialist_labels: ["Prometheus Specialist", "Loki Specialist"] }, SELF)
+  assert.deepEqual(read(`metrics_agent and logs_agent go first. Past incident ${PAST} (98% similar) was a rollback; ${PAST} is not ${SELF}.`), {
+    text: "Prometheus Specialist and Loki Specialist go first. Past incident 4ffb4f80 (98% similar) was a rollback; 4ffb4f80 is not ca0e8161.",
+    earlier: [PAST],
+  })
+  assert.deepEqual(read('x{service=\\"a\\"} rose \\u2014 check it'), { text: 'x{service="a"} rose \u2014 check it', earlier: [] })
+  for (const none of [undefined, "", 3]) assert.equal(read(none), null)
+  assert.equal(planReasons(null, SELF), null)
+  assert.equal(planReasons({ plan: { reasoning: "kept as written: logs_agent" } }, SELF)?.text, "kept as written: logs_agent")
 })

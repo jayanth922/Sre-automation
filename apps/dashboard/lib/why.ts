@@ -1417,6 +1417,37 @@ export function hypothesesWhy(events: readonly TimelineEventLite[], status: Grap
 }
 
 // ---------------------------------------------------------------------------
+// Why the supervisor chose its plan
+
+export interface PlanReasons {
+  /** Its own words, with specialists named as they are on the page. */
+  text: string
+  /** Earlier incidents it cites by id, in the order it names them. */
+  earlier: string[]
+}
+
+const INCIDENT_ID = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi
+
+/** Null when the event holds no reasons, so the page shows nothing extra. */
+export function planReasons(payload: unknown, incidentId: string): PlanReasons | null {
+  const p = record(payload)
+  let why = text(record(p?.plan)?.reasoning)
+  if (!p || !why) return null
+  // Some models escape their text twice, which leaves \" and \u2014 on the page.
+  why = why.replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(["'])/g, "$1")
+  const queue = Array.isArray(p.visible_queue) ? p.visible_queue : []
+  const labels = Array.isArray(p.specialist_labels) ? p.specialist_labels : []
+  queue.forEach((name, i) => {
+    if (text(name) && text(labels[i])) why = why.replaceAll(text(name), text(labels[i]))
+  })
+  const ids = (why.match(INCIDENT_ID) ?? []).map((id) => id.toLowerCase())
+  return {
+    text: why.replace(INCIDENT_ID, (id) => id.slice(0, 8)),
+    earlier: [...new Set(ids)].filter((id) => id !== incidentId.toLowerCase()),
+  }
+}
+
+// ---------------------------------------------------------------------------
 // What the run learned, or why it learned nothing
 // ---------------------------------------------------------------------------
 

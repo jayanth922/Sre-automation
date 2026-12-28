@@ -39,6 +39,7 @@ import {
   hypothesesWhy,
   isMissing,
   measuredSeverity,
+  planReasons,
   reportSource,
   timelineReports,
 } from "@/lib/why"
@@ -642,6 +643,7 @@ export default function IncidentConsolePage() {
                 )
               }
               const tag = sourceTag(ev)
+              const plan = ev.event_type === "plan" ? planReasons(ev.payload, incidentId) : null
               const rawConf = typeof ev.payload?.confidence === "number" ? (ev.payload.confidence as number) : null
               const conf = rawConf === null ? null : Math.round(rawConf <= 1 ? rawConf * 100 : rawConf)
               const confidenceLabel = ev.payload?.confidence_calibrated === true
@@ -659,6 +661,7 @@ export default function IncidentConsolePage() {
                         ? ev.payload.next_agent === "aggregate" ? "Pulled the findings together" : `Asked the ${ev.payload.next_label}`
                         : idx === 0 && unannounced ? "First look at the cluster"
                         : ev.event_type === "summary" ? "Wrote the report above"
+                        : ev.event_type === "plan" ? "Planned the investigation"
                         : ANSWERED[ev.title ?? ""] ?? ev.title ?? pretty(ev.event_type)}
                       {conf !== null && (
                         <span className="sx-conf">
@@ -671,6 +674,23 @@ export default function IncidentConsolePage() {
                       )}
                     </div>
                     {ev.content && ev.event_type !== "summary" && <StepText text={ev.content} />}
+                    {plan && plan.earlier.length > 0 && (
+                      <div className="ed" style={{ whiteSpace: "normal" }}>
+                        It planned with {plan.earlier.length === 1 ? "an earlier incident" : "earlier incidents"} in mind:{" "}
+                        {plan.earlier.map((past, i) => (
+                          <span key={past}>
+                            {i > 0 && ", "}
+                            <Link href={`/clusters/${id}/incidents/${past}`}>{past.slice(0, 8)}</Link>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {plan && (
+                      <details>
+                        <summary className="sx-tracesum">Why it chose this plan</summary>
+                        <div style={{ marginTop: 10 }}><Points points={sentences(severityWords(plan.text))} /></div>
+                      </details>
+                    )}
                     <div className="src">
                       {tag && <span className="sx-t2">{tag.label}</span>}
                       <span title={fmtDateTimeUTC(ev.created_at)}>{sinceOpen(ev.created_at)}</span>
