@@ -193,3 +193,13 @@ test("a newer request still waits after an older one expired, and a code fix's o
   const gate = { ...ev("approval", 12), payload: { source: "incident_remediation_workflow", gate: "start_fix", status: "EXPIRED" } } as TimelineEventLite
   assert.equal(fixPhase("investigated", null, [ev("approval", 4), ev("act", 9), gate], [old]), null)
 })
+
+test("a code fix says whether it passed its test, and that the live service is unchanged", () => {
+  const worked = (gate: string, status: string) => unanswered("investigated", null, codeFix([step(gate, status)])).worked
+  assert.match(worked("start_fix", "PENDING"), /not been tested/)
+  assert.match(worked("start_fix", "APPROVED"), /test is running/)
+  assert.match(worked("retry_fix", "PENDING"), /failed/)
+  for (const status of ["PENDING", "APPROVED", "PR_CREATED"]) assert.match(worked("raise_pr", status), /passed its test/)
+  assert.match(worked("raise_pr", "PR_CREATED"), /only after a person merges/)
+  assert.match(worked("raise_pr", "DENIED"), /Nothing ran/)
+})

@@ -912,7 +912,10 @@ async def emit_timeline_event(
     title: str,
     content: str,
     payload: Optional[Dict[str, Any]] = None,
+    in_slack: bool = False,
 ):
+    """Record one step and show it live. ``in_slack`` says the caller already
+    posted it to the incident's thread, so nothing posts it a second time."""
     if not incident_id:
         return None
 
@@ -935,7 +938,13 @@ async def emit_timeline_event(
 
             await publish_incident_event(
                 str(incident_id), "timeline",
-                {"event_type": event_type, "speaker_role": speaker_role, "title": title, "content": content},
+                {
+                    "event_type": event_type,
+                    "speaker_role": speaker_role,
+                    "title": title,
+                    "content": content,
+                    "in_slack": in_slack,
+                },
             )
         except Exception as pub_err:
             logger.debug(f"live publish skipped: {pub_err}")

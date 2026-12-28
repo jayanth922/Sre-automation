@@ -17,8 +17,14 @@ Agreed work that is not blocking the final paid run. Remove a line when done.
 - **Let an answer be given again when it could not be delivered.** If Temporal is
   down when an admin answers a code-fix request, the answer is recorded, never
   reaches the job, and cannot be repeated.
+- **Count every approval in the incident page's time bar.** For a code fix it counts only
+  the wait for the first approval; the later two fall under "until it was closed".
+- **Restart Slack forwarding after an API restart.** An open incident's thread gets no more
+  of the investigation's steps. Approval requests for a code fix do not depend on it.
 
 ## To confirm after the next deploy
+
+- A code fix's requests and results appear in the Slack thread, once each.
 
 - The new migrations and the incident outcome query, on the real Postgres.
 - Langfuse links: tested only on mocks; the owner enters the keys on Team.

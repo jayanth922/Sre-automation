@@ -232,14 +232,25 @@ def gate_message(gate: str, status: str, detail: str) -> str:
 async def emit_gate_event_activity(
     incident_id: str, workflow_id: str, gate: str, status: str, detail: str
 ) -> None:
-    from .incident_timeline import emit_timeline_event
+    """Show a gate on the timeline and in the incident's Slack thread.
 
+    The API forwards the events of its own process to Slack. This runs in the
+    worker, so it posts the message itself: a request that only reached the
+    live bus would expire without the person ever being asked.
+    """
+    from .incident_timeline import emit_timeline_event
+    from .war_room import slack_text
+    from .war_room_service import post_to_incident_thread
+
+    title, content = GATE_TITLES.get(gate, gate), gate_message(gate, status, detail)
+    in_slack = await post_to_incident_thread(incident_id, slack_text(title, content))
     await emit_timeline_event(
         incident_id,
         event_type="act",
         speaker_role="executor",
-        title=GATE_TITLES.get(gate, gate),
-        content=gate_message(gate, status, detail),
+        title=title,
+        content=content,
+        in_slack=in_slack,
         payload={
             "source": "incident_remediation_workflow",
             "gate": gate,

@@ -97,7 +97,7 @@ export function fixPhase(
 const fromFixWorkflow = (e: TimelineEventLite) =>
   (e.payload as { source?: string } | null | undefined)?.source === "incident_remediation_workflow"
 
-export interface CodeFix { label: string; cls: string; sentence: string }
+export interface CodeFix { label: string; cls: string; sentence: string; worked: string }
 
 /** Where a code fix stands, by its workflow's newest event. The incident itself
  *  reads "investigated" all the while. Null when there is no fix, or it ended
@@ -107,24 +107,25 @@ export function codeFix(events: readonly TimelineEventLite[]): CodeFix | null {
     .filter(fromFixWorkflow)
     .map((e) => e.payload as { gate?: string; status?: string })
     .at(-1)
-  const waits = (what: string): CodeFix => ({ label: "Waiting for approval", cls: "warn", sentence: `${what} The live service has not been changed.` })
+  const waits = (what: string, worked: string): CodeFix => ({ label: "Waiting for approval", cls: "warn", sentence: `${what} The live service has not been changed.`, worked })
+  const passed = "The fix passed its test."
   switch (`${step?.gate} ${step?.status}`) {
     case "generate_patch PENDING":
-      return { label: "Writing a fix", cls: "sel", sentence: "Sentinel is writing a code fix. The live service has not been changed." }
+      return { label: "Writing a fix", cls: "sel", sentence: "Sentinel is writing a code fix. The live service has not been changed.", worked: "The fix is still being written." }
     case "generate_patch APPROVED":
     case "start_fix PENDING":
-      return waits("Sentinel wrote a code fix and is waiting for a person to approve testing it.")
+      return waits("Sentinel wrote a code fix and is waiting for a person to approve testing it.", "The fix has not been tested yet.")
     case "start_fix APPROVED":
     case "retry_fix APPROVED":
-      return { label: "Testing the fix", cls: "sel", sentence: "Sentinel is testing its code fix in an isolated container. The live service has not been changed." }
+      return { label: "Testing the fix", cls: "sel", sentence: "Sentinel is testing its code fix in an isolated container. The live service has not been changed.", worked: "The test is running." }
     case "retry_fix PENDING":
-      return waits("Sentinel’s code fix failed, and it is waiting for a person to approve another try.")
+      return waits("Sentinel’s code fix failed, and it is waiting for a person to approve another try.", "Not yet. The last try failed.")
     case "raise_pr PENDING":
-      return waits("Sentinel’s code fix passed its test, and it is waiting for a person to approve opening the pull request.")
+      return waits("Sentinel’s code fix passed its test, and it is waiting for a person to approve opening the pull request.", `${passed} The live service has not been changed.`)
     case "raise_pr APPROVED":
-      return { label: "Opening a pull request", cls: "sel", sentence: "Sentinel is opening a pull request with its tested code fix." }
+      return { label: "Opening a pull request", cls: "sel", sentence: "Sentinel is opening a pull request with its tested code fix.", worked: `${passed} The live service has not been changed.` }
     case "raise_pr PR_CREATED":
-      return { label: "Pull request open", cls: "warn", sentence: "Sentinel opened a pull request with a tested code fix. A person has to review and merge it." }
+      return { label: "Pull request open", cls: "warn", sentence: "Sentinel opened a pull request with a tested code fix. A person has to review and merge it.", worked: `${passed} The live service changes only after a person merges and releases it.` }
     default:
       return null
   }
@@ -199,7 +200,7 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
 }
 
 /** What the summary says where there is no answer: "not yet" while the agent works, "none" once it stopped. */
-export function unanswered(status: Incident["status"], phase: FixPhase = null): { cause: string; fix: string; worked: string } {
+export function unanswered(status: Incident["status"], phase: FixPhase = null, codeFix: CodeFix | null = null): { cause: string; fix: string; worked: string } {
   if (phase === "unreported") {
     return {
       cause: "The agent has not named a cause.",
@@ -240,7 +241,7 @@ export function unanswered(status: Incident["status"], phase: FixPhase = null): 
   return {
     cause: "The agent has not named a cause.",
     fix: "No change was made.",
-    worked: "Nothing ran, so there is nothing to check.",
+    worked: codeFix?.worked ?? "Nothing ran, so there is nothing to check.",
   }
 }
 

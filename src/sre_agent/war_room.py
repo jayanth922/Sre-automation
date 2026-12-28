@@ -71,16 +71,32 @@ class WarRoomRegistry:
             self._by_thread.pop(thread.key(), None)
 
 
+# Slack asks for messages under 4,000 characters.
+_SLACK_CHARS = 3800
+
+
+def slack_text(title: str, content: Any) -> str:
+    """One thread message. Too long a text ends at a whole line, and says so."""
+    body = str(content or "").strip()
+    if len(body) > _SLACK_CHARS:
+        cut = body.rfind("\n", 0, _SLACK_CHARS)
+        body = body[: cut if cut > 0 else _SLACK_CHARS].rstrip()
+        if body.count("```") % 2:
+            body += "\n```"
+        body += "\n_The rest is on the incident's page._"
+    return f"*{title}*\n{body}" if body else f"*{title}*"
+
+
 def format_event_for_slack(event: Dict[str, Any]) -> Optional[str]:
-    """Turn a live-bus event into a Slack message, or None to skip (noise)."""
+    """Turn a live-bus event into a Slack message, or None to skip (noise, or
+    an event its sender already posted to the thread)."""
     if event.get("type") != "timeline":
         return None
     p = event.get("payload", {}) or {}
-    if p.get("event_type") not in _SURFACED:
+    if p.get("event_type") not in _SURFACED or p.get("in_slack"):
         return None
     title = p.get("title") or p.get("speaker_role") or "Agent"
-    content = str(p.get("content", "")).strip()
-    return f"*{title}*\n{content[:1500]}" if content else f"*{title}*"
+    return slack_text(title, p.get("content"))
 
 
 def _format_result_for_reply(result: Dict[str, Any]) -> str:

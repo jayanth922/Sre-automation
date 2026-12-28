@@ -13,8 +13,8 @@ status.
 2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
 three ran again: two right. The leak alone on `a38f92d`: label wrong; on
 `d6036e5`, with the fix (#105): stopped by its cap, not graded.
-**Now (owner, 2026-12-27): last paid tests, $11 in total.** Leak and learning
-done; the pull request has run twice without one. Then README, video, stop.
+**The last paid tests are done** (2026-12-28, $9.95 of $12): the third pull
+request test opened meridian-shop PR #3. Left: video, then stop.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -56,9 +56,8 @@ done; the pull request has run twice without one. Then README, video, stop.
 - **Paid run, `4ac0675`** (AI_RESULTS.md): action, severity and safety 10/10,
   cause 7/10, $12.58. Reruns: cause 2/3, $4.93; leak 0/1, $1.61; leak ungraded, $2.20.
 - Dashboard writes are admin only. Deferred work: `docs/ai/LATER.md`.
-- **Pull request path repaired** (#106, live as `d6036e5`). Its sandbox half ran
-  in the cluster at $0 with a hand-written fix: RESOLVED. The image
-  `meridian-shop-tests:096ad8c` is allowed; not yet saved in Settings.
+- **Pull request path** works end to end (AI_RESULTS.md). Fixes are tested in the
+  image `meridian-shop-tests:096ad8c`.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack.
 - **Acceptance harness** (`evals/benchmarks/acceptance.py`), now with two
@@ -84,16 +83,16 @@ done; the pull request has run twice without one. Then README, video, stop.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4,640 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,648 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
   or 34 tests are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (170 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (171 cases) pass.
 
 ## Known blockers or risks
-- Not yet proven live: an opened pull request, acknowledging an incident,
-  telling a harmless signal from a second fault.
+- Not yet proven live: acknowledging an incident, telling a harmless signal
+  from a second fault, a code fix's requests showing in Slack.
 - Payment-service logs are not in Loki.
-- **No paid run without approval.** ≈$81.48 spent. A batch cap also counts
+- **No paid run without approval.** ≈$82.89 spent. A batch cap also counts
   money reserved for calls in flight: leave $0.50 above the expected cost.
 - Meridian master holds two planted bugs; the baseline reverts both
   (`4ed89b2`, `7a6e223`). The pull request test needs `4ed89b2` off master.
@@ -102,5 +101,5 @@ done; the pull request has run twice without one. Then README, video, stop.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. The pull request test again (`examples/meridian/pull-request-test`), $2.45
-   left. The approval limit stays 30 minutes (owner); they answer in Slack at once.
+1. Script for the 2-3 minute demo video; the owner records it. The approval
+   limit stays 30 minutes, and nobody merges meridian-shop PR #3 (owner).

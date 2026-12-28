@@ -4,11 +4,35 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
-## 2026-12-28, last: the pull request test, twice without a pull request
+## 2026-12-28, last: the pull request test passed on its third run
+
+Release `a4a9bd5`. **Sentinel opened its first pull request:
+https://github.com/jayanth922/meridian-shop/pull/3.** One line changed in one file, the
+shop's own checks pass, and nobody has merged it. $1.41 of a $3.45 cap.
+
+| Step (UTC) | |
+|---|---|
+| 20:11:01 | alert: 36% of checkouts failing, later 47% |
+| 20:18:11 | cause named, with the line of code; asks to write a fix |
+| 20:26:19 | approved in Slack |
+| 20:28:10 | fix and its check written, on the first try; asks to test it |
+| 20:32:53 | approved in Slack |
+| 20:33:11 | the check fails on the old code and passes on the new; asks to open the pull request |
+| 20:34:15 | approved, and the pull request is open |
+
+- Slack never showed the second and third requests; the owner was told when to answer. The
+  worker process sent them to a live event bus that only its own process could read. It now
+  posts them to the thread itself. Tested offline, not yet in a live run.
+- The incident closed because the test stopped sending the orders that crash. The fix is
+  not live, so recovery through the merged fix is not shown.
+- The bug was the one from the two runs below, and the diagnosis named three earlier
+  incidents with it. Learning was off, but Sentinel can read its own recent changes and
+  incidents, so this was not a first look at the fault.
+
+## 2026-12-28, earlier: the pull request test, twice without a pull request
 
 A real bug in the demo shop's code: checkout reads the last character of an order id as a
 digit, so ids that end in a letter crash it. A person approves each step in Slack.
-**Not shown yet: an opened pull request.**
 
 | | First run | Second run (`2492c5a`) |
 |---|---|---|
@@ -19,7 +43,7 @@ digit, so ids that end in a letter crash it. A person approves each step in Slac
 
 - The first run found a Sentinel bug: an approval sent to a waiting code-fix job was lost.
   PR #109 fixes it. A free check on the live release then delivered all four kinds of
-  approval; no full run has used it yet.
+  approval.
 - The first run's fix was tested afterwards, for free, in Sentinel's own isolated
   container: it removed the failure.
 - In the second run the request expired after 30 minutes. It was reopened once by editing
