@@ -83,14 +83,14 @@ request test opened meridian-shop PR #3. Left: video, then stop.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4,648 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,652 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
   or 34 tests are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (171 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (172 cases) pass.
 
 ## Known blockers or risks
 - Not yet proven live: acknowledging an incident, telling a harmless signal
-  from a second fault, a code fix's requests showing in Slack.
+  from a second fault, a code fix's requests in Slack during a run.
 - Payment-service logs are not in Loki.
 - **No paid run without approval.** ≈$82.89 spent. A batch cap also counts
   money reserved for calls in flight: leave $0.50 above the expected cost.
@@ -101,5 +101,5 @@ request test opened meridian-shop PR #3. Left: video, then stop.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. Script for the 2-3 minute demo video; the owner records it. The approval
+1. The owner records the demo video from `docs/DEMO_VIDEO.md`. The approval
    limit stays 30 minutes, and nobody merges meridian-shop PR #3 (owner).

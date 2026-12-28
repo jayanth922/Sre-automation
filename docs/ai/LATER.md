@@ -24,7 +24,9 @@ Agreed work that is not blocking the final paid run. Remove a line when done.
 
 ## To confirm after the next deploy
 
-- A code fix's requests and results appear in the Slack thread, once each.
+- A code fix's requests and results appear in the Slack thread, once each, in a real run. A
+  free test message from the deployed worker did, on 2026-12-28.
+- The run list, the incident list and Trends and advice name a code fix's pull request.
 
 - The new migrations and the incident outcome query, on the real Postgres.
 - Langfuse links: tested only on mocks; the owner enters the keys on Team.

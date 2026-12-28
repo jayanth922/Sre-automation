@@ -22,7 +22,8 @@ shop's own checks pass, and nobody has merged it. $1.41 of a $3.45 cap.
 
 - Slack never showed the second and third requests; the owner was told when to answer. The
   worker process sent them to a live event bus that only its own process could read. It now
-  posts them to the thread itself. Tested offline, not yet in a live run.
+  posts them to the thread itself. A free test message from the deployed worker arrived
+  there once; no live run has used it yet.
 - The incident closed because the test stopped sending the orders that crash. The fix is
   not live, so recovery through the merged fix is not shown.
 - The bug was the one from the two runs below, and the diagnosis named three earlier
