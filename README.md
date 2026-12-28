@@ -28,6 +28,21 @@ were run again and two came out right. Each fault has run only a few times, so
 none of these figures is a success rate.
 [AI_RESULTS.md](docs/ai/AI_RESULTS.md) has every run, the failed ones included.
 
+### A bug in the code, fixed by pull request
+
+A release that crashed on some orders was put live (2026-12-28). Sentinel found the
+faulty line, wrote a one-line fix, reproduced the crash in an isolated container,
+showed that the fix removes it, and opened a pull request. A person approved each of
+the three steps. It cost $1.41 and took 23 minutes, 14 of them waiting for a person.
+This worked on the third attempt; the first two ended without a pull request.
+
+![The incident page: what happened, the cause, the approved fix and its test result](docs/images/incident.png)
+
+![The pull request's change: one line in one file](docs/images/pull-request.png)
+
+Sentinel does not merge its own fix. This incident closed because the test then stopped
+sending the orders that crashed.
+
 ## Known limits
 
 - One cluster, one demo shop. Nothing here is tested on AWS or managed by
