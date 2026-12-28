@@ -292,6 +292,7 @@ class IncidentOutcome(BaseModel):
 
     live_results: List[IncidentOutcomeAction] = []
     verification: Optional[IncidentOutcomeVerification] = None
+    pull_request: bool = False
 
 
 class IncidentListItem(IncidentResponse):
@@ -523,6 +524,7 @@ class RunOutcome(IncidentOutcome):
         "queued", "running", "waiting_approval", "applying", "fixed", "fix_failed",
         "fix_unconfirmed", "nothing_ran", "declined", "approval_expired", "withdrawn",
         "handed_over", "no_fix", "stopped", "error",
+        "code_fix_running", "code_fix_ended", "pull_request",
     ]
     stopped_by: Optional[str] = None
     approval: Optional[RunApproval] = None

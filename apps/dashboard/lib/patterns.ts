@@ -4,11 +4,12 @@
 import type { Incident } from "./console.ts"
 import { askedForPerson, changesMade } from "./account.ts"
 
-export type Ending = "fixed" | "unconfirmed" | "person" | "unchanged" | "open"
+export type Ending = "fixed" | "unconfirmed" | "proposed" | "person" | "unchanged" | "open"
 
 export const ENDINGS: Record<Ending, string> = {
   fixed: "The agent fixed it and recovery was confirmed",
   unconfirmed: "The agent made a change, but recovery was not confirmed",
+  proposed: "The agent opened a pull request with a tested code fix",
   person: "The agent asked a person to step in",
   unchanged: "It cleared with no change by the agent on record",
   open: "Still open",
@@ -20,6 +21,7 @@ export function ending(inc: Pick<Row, "status" | "outcome">): Ending {
   if (inc.status !== "resolved") return "open"
   const outcome = inc.outcome ?? null
   if (changesMade(outcome).length) return outcome?.verification?.status?.toUpperCase() === "RESOLVED" ? "fixed" : "unconfirmed"
+  if (outcome?.pull_request) return "proposed"
   return askedForPerson(outcome) ? "person" : "unchanged"
 }
 

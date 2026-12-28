@@ -9,6 +9,7 @@ const outcome = (action_type: string, status: string, verdict?: string) => ({ li
 test("a list line is plain and never quotes the report", () => {
   assert.equal(oneLine(inc({ outcome: outcome("rollback", "EXECUTED", "RESOLVED") })), "Checkout was returning too many errors. The agent put back an earlier release of checkout, and it recovered.")
   assert.equal(oneLine(inc({ outcome: outcome("escalate", "EXECUTED") })), "Checkout was returning too many errors. The agent changed nothing and asked a person to step in.")
+  assert.match(oneLine(inc({ outcome: { ...outcome("escalate", "EXECUTED"), pull_request: true } })), /The agent opened a pull request with a tested code fix\.$/)
   assert.match(oneLine(inc({ outcome: outcome("rollback", "EXECUTED") })), /recovery was not confirmed\.$/)
   assert.match(oneLine(inc({ outcome: outcome("rollback", "REFUSED") })), /The agent changed nothing\.$/)
 })

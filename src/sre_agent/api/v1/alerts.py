@@ -21,6 +21,7 @@ from backend import crud, database, models, schemas
 from sre_agent import job_store
 from sre_agent.alert_resolution import reconcile_resolved_alert
 from sre_agent.metrics_profile import alert_service, service_label
+from sre_agent.run_outcome import CODE_FIX_STEP_MAX_AGE
 from sre_agent.self_slis import SELF_ALERT_LABEL
 from sre_agent.workload_crash_probe import CrashProbe, probe_workload_crash
 from sre_agent.incident_correlation import (
@@ -190,11 +191,6 @@ _REFIRE_NOTICE_COOLDOWN_MINUTES = 60
 
 _REFIRE_EVENT_TYPE = "alert_refired"
 
-# A code fix is written, tested and proposed by its own workflow while the
-# incident reads `investigated`. Longer than any one of its steps may take, so
-# a step older than this belongs to a workflow that died.
-_CODE_FIX_STEP_MAX_AGE = timedelta(hours=1)
-
 # What each parked status means for someone reading the thread cold. Phrased so
 # the reader learns what did *not* happen, which is the part the status name
 # hides.
@@ -353,7 +349,7 @@ async def _code_fix_under_way(
     _gate, status, at = step
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
-    return status in {"PENDING", "APPROVED"} and now - at < _CODE_FIX_STEP_MAX_AGE
+    return status in {"PENDING", "APPROVED"} and now - at < CODE_FIX_STEP_MAX_AGE
 
 
 async def _announce_refire_on_parked_incident(

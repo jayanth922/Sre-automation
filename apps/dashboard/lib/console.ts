@@ -66,6 +66,7 @@ export interface Incident {
   outcome?: {
     live_results: { action_type?: string | null; target?: string | null; status?: string | null }[]
     verification: { status: string | null } | null
+    pull_request?: boolean
   } | null
 }
 
