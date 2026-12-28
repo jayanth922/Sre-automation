@@ -34,7 +34,7 @@ export function LeadIncident({ inc, clusterId, nowMs }: { inc: Incident; cluster
   const mine = data?.id === inc.id ? data : null
   const source = mine ? reportSource(null, null, timelineReports(mine.tx.events)) : null
   const report = source && !isMissing(source) ? source.value.report : null
-  const phase = mine ? fixPhase(inc.status, null, mine.tx.events, mine.approvals) : null
+  const phase = mine ? fixPhase(inc.status, null, mine.tx.events, mine.approvals, mine.tx.investigation_stopped) : null
   const sb = phaseBadge(inc, phase)
   // Until the timeline is in, saying "no change was made" would be a guess.
   const sentence = mine ? accountSentence(inc, report, phase) : `${incidentName(inc.title)}. ${sb.label}.`

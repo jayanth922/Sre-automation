@@ -88,6 +88,8 @@ export interface Transcript {
   conversation_mode: "investigation" | "assistant"
   summary: string | null
   events: TimelineEvent[]
+  /** The newest investigation was cancelled or gave up. Absent on an older server. */
+  investigation_stopped?: boolean
 }
 
 export interface SLO {

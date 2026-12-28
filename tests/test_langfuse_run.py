@@ -47,36 +47,58 @@ def test_no_keys_is_not_an_error_and_makes_no_call(monkeypatch):
     assert out["state"] == "not_connected"
 
 
-def test_a_run_is_added_up_across_pages_and_linked(monkeypatch):
+def test_a_run_is_added_up_trace_by_trace_and_linked(monkeypatch):
+    """As the real server answers: the session names only outermost steps."""
     seen = []
+    generation = _row(
+        type="GENERATION", model="claude-x", totalCost=0.25,
+        usageDetails={"input": 90, "output": 10, "total": 100},
+    )
+    failed_tool = _row(
+        traceId="t2", type="TOOL", level="ERROR",
+        startTime="2026-12-22T11:00:00Z", endTime=None,
+    )
 
     def handler(request):
         assert request.headers["authorization"].startswith("Basic ")
         if request.url.path.endswith("/projects"):
             return _project(request)
-        seen.append(dict(request.url.params))
-        if "cursor" not in request.url.params:
-            generation = _row(
-                type="GENERATION", model="claude-x", totalCost=0.25,
-                usageDetails={"input": 90, "output": 10, "total": 100},
+        query = dict(request.url.params)
+        seen.append(query)
+        if "sessionId" in query:
+            heads = [_row(type="AGENT"), _row(type="CHAIN"), _row(type="AGENT", traceId="t2")]
+            return httpx.Response(200, json={"data": heads, "meta": {}})
+        if query["traceId"] == "t2":
+            return httpx.Response(200, json={"data": [failed_tool], "meta": {}})
+        if "cursor" not in query:
+            return httpx.Response(
+                200, json={"data": [_row(type="AGENT"), generation], "meta": {"cursor": "next"}}
             )
-            return httpx.Response(200, json={"data": [_row(), generation], "meta": {"cursor": "next"}})
-        later = _row(
-            traceId="t2", type="TOOL", level="ERROR",
-            startTime="2026-12-22T11:00:00Z", endTime=None,
-        )
-        return httpx.Response(200, json={"data": [later], "meta": {}})
+        return httpx.Response(200, json={"data": [generation], "meta": {}})
 
     out = _read(monkeypatch, handler, since=datetime(2026, 12, 22, 10, tzinfo=timezone.utc))
     assert out["state"] == "ready" and out["partial"] is False
     assert out["session_url"] == f"https://langfuse.example.com/project/proj/sessions/{INCIDENT}"
     first, second = out["traces"]
-    assert (first["id"], first["model_calls"], first["tokens"], first["cost_usd"]) == ("t1", 1, 100, 0.25)
+    assert (first["id"], first["model_calls"], first["tokens"], first["cost_usd"]) == ("t1", 2, 200, 0.5)
     assert first["url"].endswith("/project/proj/traces/t1")
     assert (second["tool_calls"], second["errors"]) == (1, 1)
-    assert out["models"] == [{"name": "claude-x", "calls": 1, "tokens": 100, "cost_usd": 0.25}]
-    assert all(q["sessionId"] == INCIDENT for q in seen)
-    assert seen[0]["fromStartTime"].startswith("2026-12-22T09:55:00")
+    assert out["models"] == [{"name": "claude-x", "calls": 2, "tokens": 200, "cost_usd": 0.5}]
+    assert [q["sessionId"] for q in seen if "sessionId" in q] == [INCIDENT]
+    assert sorted(q["traceId"] for q in seen if "traceId" in q) == ["t1", "t1", "t2"]
+    assert all(q["fromStartTime"].startswith("2026-12-22T09:55:00") for q in seen)
+
+
+def test_more_traces_than_are_read_is_said_to_be_partial(monkeypatch):
+    monkeypatch.setattr(langfuse_run, "MAX_TRACES", 1)
+
+    def handler(request):
+        if request.url.path.endswith("/projects"):
+            return _project(request)
+        return httpx.Response(200, json={"data": [_row(), _row(traceId="t2")], "meta": {}})
+
+    out = _read(monkeypatch, handler)
+    assert out["state"] == "ready" and out["partial"] is True
 
 
 def test_a_run_that_was_never_recorded_gets_no_link(monkeypatch):

@@ -12,6 +12,7 @@ import base64
 import contextlib
 import os
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -256,3 +257,48 @@ def test_block_content_is_read_and_unknown_blocks_are_named():
         ]
     )
     assert view["messages"][0]["content"]["text"] == "looking\n[image block, not shown]"
+
+
+@needs_postgres
+def test_the_transcript_says_when_the_newest_investigation_was_stopped(monkeypatch):
+    """A cancelled job leaves the incident "investigating", so the page asks this."""
+
+    async def scenario():
+        async with _install(monkeypatch) as (tenants, client, session):
+            incident = tenants["ours"]["incident"]
+
+            async def add(status, minute, incident_id=incident):
+                async with session() as db:
+                    row = await db.get(models.Incident, uuid.UUID(incident_id))
+                    db.add(
+                        models.Job(
+                            cluster_id=row.cluster_id,
+                            incident_id=row.id,
+                            job_type=models.JobType.INVESTIGATION,
+                            status=status,
+                            created_at=datetime(2026, 12, 28, 0, minute, tzinfo=timezone.utc),
+                        )
+                    )
+                    await db.commit()
+
+            async with client("ours") as http:
+
+                async def stopped():
+                    read = await http.get(f"/incidents/{incident}/transcript")
+                    assert read.status_code == 200, read.text
+                    return read.json()["investigation_stopped"]
+
+                assert await stopped() is False
+                await add(models.JobStatus.CANCELLED, 1)
+                assert await stopped() is True
+                # A later attempt is at work again.
+                await add(models.JobStatus.RUNNING, 2)
+                assert await stopped() is False
+                await add(models.JobStatus.DEAD_LETTER, 3)
+                assert await stopped() is True
+                # Another incident's job says nothing about this one.
+                await add(models.JobStatus.COMPLETED, 4)
+                await add(models.JobStatus.CANCELLED, 5, tenants["ours"]["other"])
+                assert await stopped() is False
+
+    asyncio.run(scenario())

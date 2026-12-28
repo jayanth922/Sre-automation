@@ -124,3 +124,15 @@ test("an unanswered or a newer request still waits, and a declined one does not"
   // A declined plan leaves the graph paused for good.
   assert.equal(fixPhase("investigated", "WAITING_APPROVAL", [ev("approval", 4)], [request({ status: "rejected", decided_at: at(6) })]), null)
 })
+
+test("a stopped investigation is not described as still going", () => {
+  const phase = fixPhase("investigating", "RUNNING", [ev("finding", 2)], [], true)
+  assert.equal(phase, "stopped")
+  assert.equal(phaseBadge(inc({ status: "investigating" }), phase).label, "Stopped early")
+  assert.match(accountSentence(inc({ status: "investigating" }), null, phase), /stopped before it finished .* changed nothing/)
+  assert.match(unanswered("investigating", phase).cause, /was stopped/)
+  // A run that is going, or an incident that has moved on, is left alone.
+  assert.equal(fixPhase("investigating", "RUNNING", [], [], false), null)
+  assert.equal(fixPhase("resolved", null, [], [], true), null)
+  assert.equal(fixPhase("awaiting_approval", "WAITING_APPROVAL", [ev("approval", 4)], [], true), "waiting")
+})
