@@ -8,6 +8,9 @@ Agreed work that is not blocking the final paid run. Remove a line when done.
 - **Open the pull request after a rollback too.** A runbook may roll back a bad
   release and then open its revert, but once the alert clears Sentinel holds
   back every write, the pull request included.
+- **Fix the runbook draft Sentinel writes after a fix.** It gave SEV2 for a SEV-1
+  alert, adds "SEVn" as a new choice in the Severity column, shows its code fence
+  as text, and promises a stored fix that runbook-only mode never proposes.
 
 ## To confirm after the next deploy
 

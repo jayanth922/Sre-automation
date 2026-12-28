@@ -60,6 +60,7 @@ PROMETHEUS = "http://localhost:9090"
 QUIET_SECONDS = 40 * 60
 NEW_CLIENT_RPS = 2.0
 POLL_SECONDS = 15
+OLD_POD_SECONDS = 90
 RUN_LIMIT_SECONDS = 90 * 60
 SETTLE_SECONDS = 12 * 60
 
@@ -203,8 +204,9 @@ def prepare(source: str) -> None:
         sh("docker", "build", "-q", "-t", CLIENT_IMAGE, str(shop / "load-generator"))
     say(f"images built from the shop's commit {commit}")
     # The traffic changes first, so the release with the bug never sees a letter.
-    for name in ("load-generator", "checkout-service"):
-        put_live(name, DEPLOYED[name])
+    put_live("load-generator", DEPLOYED["load-generator"])
+    wait_for_old_pods("load-generator")
+    put_live("checkout-service", DEPLOYED["checkout-service"])
     say(f"live. Put this in Settings as the test image: {runner}")
     say(f"leave it alone for {QUIET_SECONDS // 60} minutes, then use `check`")
 
@@ -212,6 +214,18 @@ def prepare(source: str) -> None:
 def put_live(name: str, image: str) -> None:
     kubectl("set", "image", f"deployment/{name}", f"{name}={image}")
     kubectl("rollout", "status", f"deployment/{name}", "--timeout=180s")
+
+
+def wait_for_old_pods(name: str) -> None:
+    """A rollout is done while the pod it replaced is still sending orders."""
+    deadline = time.monotonic() + OLD_POD_SECONDS
+    while True:
+        pods = json.loads(kubectl("get", "pods", "-l", f"app={name}", "-o", "json"))["items"]
+        if not any(p["metadata"].get("deletionTimestamp") for p in pods):
+            return
+        if time.monotonic() > deadline:
+            raise RefusedError(f"the old {name} pod is still running")
+        time.sleep(2)
 
 
 def undo() -> None:

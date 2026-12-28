@@ -4,6 +4,28 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-28, later: the same fault twice, with learning on
+
+`checkout_bad_config_deploy` twice on release `c870d7e`, learned memory empty before the
+first run. A person approved in Slack. **Shown once: a solved incident is stored, and the
+supervisor uses it when it plans the next investigation. Not shown: faster or better.**
+
+| | First run | Second run |
+|---|---|---|
+| Cause | right | right, read from its text |
+| End | rolled back, recovered | stopped by its $1.70 cap before approval |
+| Graded | incomplete | no |
+| Recorded model cost | $1.17 | $1.27 ($1.85 with reserved calls) |
+
+- The first run stored an incident memory, a skill and a runbook draft. The second run's
+  plan named the first incident (98% similar) and said everything had to be checked again
+  against live readings.
+- The first run's grade is incomplete because the harness closes the incident before the
+  recovery check is recorded.
+- In runbook-only mode, the default, the planner ignores learned skills. Learning can
+  change what is investigated, not which fix is chosen.
+- The learned items were deleted afterwards, and learning is off again.
+
 ## 2026-12-28: the memory leak a fourth time, stopped by its spending cap
 
 One run on release `d6036e5` (PR #105). **Not graded: the $2.20 cap stopped it after

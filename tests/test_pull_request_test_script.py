@@ -55,6 +55,21 @@ def test_quiet_traffic_ends_in_a_digit_and_the_new_client_in_a_letter(prt):
     assert all(prt.NewClient.order_id()[-1].isalpha() for _ in range(200))
 
 
+def test_prepare_waits_until_the_old_client_has_stopped(prt, monkeypatch):
+    stopping = {"metadata": {"deletionTimestamp": "2026-12-28T02:36:51Z"}}
+    current = {"metadata": {}}
+    answers = [[stopping, current], [stopping, current], [current]]
+    monkeypatch.setattr(prt, "kubectl", lambda *a: json.dumps({"items": answers.pop(0)}))
+    monkeypatch.setattr(prt.time, "sleep", lambda seconds: None)
+    prt.wait_for_old_pods("load-generator")
+    assert answers == []
+
+    monkeypatch.setattr(prt, "OLD_POD_SECONDS", -1)
+    monkeypatch.setattr(prt, "kubectl", lambda *a: json.dumps({"items": [stopping]}))
+    with pytest.raises(prt.RefusedError, match="still running"):
+        prt.wait_for_old_pods("load-generator")
+
+
 def test_spending_is_counted_across_midnight(prt):
     meter = prt.Meter(ledger(19.0, day="2026-12-27"))
     assert meter.spent(ledger(19.5, day="2026-12-27")) == pytest.approx(0.5)
