@@ -61,8 +61,8 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
   `meridian-shop-tests:096ad8c` is allowed; not yet saved in Settings.
 - **Slack and Langfuse connect on the Team page** (DECISIONS.md, 2026-12-22;
   migration `b5c6d7e8f9a0`); only admins decide in Slack.
-- **Acceptance harness** (PR #78, `evals/benchmarks/acceptance.py`; DECISIONS.md,
-  2026-12-21), now with two faults at once (`simultaneous.py`).
+- **Acceptance harness** (`evals/benchmarks/acceptance.py`), now with two
+  faults at once (`simultaneous.py`).
   Isolation is INCOMPLETE at $0.
 - Codespace `sentinel-rehearsal-r6479vgrgj6254pj` is stopped whenever
   work pauses. Spend halted, **learning off**
@@ -72,8 +72,8 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
 ## Active problem
 - **Dashboard = AI transparency (owner, 2026-12-21):** rank dashboard work by
   what it shows of the agent.
-- Learning on teaches the agent each run: back up and clear learned items
-  first (with approval).
+- Learned items: cleared only with approval. Runbook-only mode (default) skips
+  learned skills in the planner; only the supervisor's plan recalls incidents.
 - **No human labellers**, so the two-person gate stays unmet.
 
 ## Relevant files
