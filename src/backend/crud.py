@@ -755,6 +755,24 @@ async def get_incident_timeline_events(
     return result.scalars().all()
 
 
+async def investigation_stopped(db: AsyncSession, incident_id: uuid.UUID) -> bool:
+    """Whether the incident's newest investigation ended without finishing."""
+    newest = await db.scalar(
+        select(models.Job.status)
+        .where(
+            models.Job.incident_id == incident_id,
+            models.Job.job_type == models.JobType.INVESTIGATION,
+        )
+        .order_by(models.Job.created_at.desc())
+        .limit(1)
+    )
+    return newest in (
+        models.JobStatus.CANCELLED,
+        models.JobStatus.FAILED,
+        models.JobStatus.DEAD_LETTER,
+    )
+
+
 async def get_pending_human_timeline_events(
     db: AsyncSession,
     incident_id: uuid.UUID,

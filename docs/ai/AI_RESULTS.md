@@ -4,6 +4,19 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-28: the memory leak a fourth time, stopped by its spending cap
+
+One run on release `d6036e5` (PR #105). **Not graded: the $2.20 cap stopped it after
+14 minutes, before it proposed a fix.** It counts as neither a pass nor a fail.
+
+- The cap was set too tight. It counts the worst case reserved for a call in flight, up
+  to $0.39 here, so $1.81 of recorded calls reached $2.20.
+- Its last diagnosis, written before the stop: the live setting change at 00:15:30Z that
+  raised the leak to 320 KB per request, with memory climbing 42.9 MB a minute. It called
+  the inventory slowdown a separate fault running at the same time, which the run before
+  had missed. No label was produced, so this is a reading of the text, not a score.
+- Not reached: the plan, the approval, the fix and the recovery check.
+
 ## 2026-12-27, last: the memory leak alone, run a third time
 
 One run on release `a38f92d` (PRs #103 and #104), clicked through a browser, with a

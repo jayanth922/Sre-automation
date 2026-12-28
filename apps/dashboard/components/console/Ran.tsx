@@ -8,7 +8,7 @@ const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 /** The actions the agent took, in order, ending with whether they worked. */
 export function Ran({ report, approved, phase }: { report: ActReport | null; approved?: string; phase: FixPhase }) {
   const { ran, actions } = ranActions(report, approved, phase)
-  if (actions.length === 0 && !phase) return null
+  if (actions.length === 0 && (!phase || phase === "stopped")) return null
   const check = ran ? report?.verification : undefined
   const halted = report?.remediation_halted?.reason || report?.live_error
   const worked = check?.status === "RESOLVED"

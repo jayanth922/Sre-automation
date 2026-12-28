@@ -2,7 +2,9 @@
 
 Every trace of an incident carries ``session_id = incident id`` (tracing.py),
 so the session is the whole run: the investigation, and each resume after an
-approval. This reads that session's figures and gives the links to open it.
+approval. The session only *finds* those traces: Langfuse puts the id on a
+trace's outermost observations and not on the model and tool calls inside, so
+the figures are read trace by trace. This gives them and the links to open.
 
 API shapes are from https://cloud.langfuse.com/generated/api/openapi.yml:
 ``/projects`` names the project a key pair belongs to, and
@@ -15,6 +17,7 @@ Nothing here writes, and nothing raises: the page shows ``detail`` instead.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,6 +34,8 @@ DEFAULT_HOST = "https://cloud.langfuse.com"
 TIMEOUT_SECONDS = 15.0
 PAGE_SIZE = 1000
 MAX_PAGES = 5
+MAX_TRACES = 40
+TRACES_AT_ONCE = 5
 
 
 def _parse(value: Any) -> Optional[datetime]:
@@ -165,6 +170,29 @@ async def check_keys(
     return host, str(project.get("name") or project["id"])
 
 
+async def _observations(
+    client: httpx.AsyncClient, url: str, auth: httpx.BasicAuth, params: Dict[str, Any]
+) -> Optional[Tuple[List[Dict[str, Any]], bool]]:
+    """(rows, whether more were left unread), or None where v2 is not served."""
+    rows: List[Dict[str, Any]] = []
+    cursor: Optional[str] = None
+    for _ in range(MAX_PAGES):
+        page = await client.get(
+            url,
+            params={**params, "limit": PAGE_SIZE, **({"cursor": cursor} if cursor else {})},
+            auth=auth,
+        )
+        if page.status_code == 404:
+            return None
+        page.raise_for_status()
+        body = page.json()
+        rows.extend(r for r in body.get("data") or [] if isinstance(r, dict))
+        cursor = (body.get("meta") or {}).get("cursor")
+        if not cursor:
+            break
+    return rows, bool(cursor)
+
+
 async def read_run(
     *,
     public_key: Optional[str],
@@ -197,33 +225,41 @@ async def read_run(
                 "session_url": f"{project_url}/sessions/{quote(incident_id, safe='')}",
             }
 
-            params: Dict[str, Any] = {
-                "sessionId": incident_id,
-                "fields": "core,basic,model,usage,trace_context",
-                "limit": PAGE_SIZE,
-            }
+            window: Dict[str, Any] = {}
             if since is not None:
-                params["fromStartTime"] = (since - timedelta(minutes=5)).isoformat()
-            rows: List[Dict[str, Any]] = []
-            cursor: Optional[str] = None
-            for _ in range(MAX_PAGES):
-                page = await client.get(
-                    f"{base}/api/public/v2/observations",
-                    params={**params, **({"cursor": cursor} if cursor else {})},
-                    auth=auth,
+                window["fromStartTime"] = (since - timedelta(minutes=5)).isoformat()
+            url = f"{base}/api/public/v2/observations"
+            found = await _observations(
+                client, url, auth, {"sessionId": incident_id, "fields": "core,basic", **window}
+            )
+            if found is None:
+                return _result(
+                    "error",
+                    "This Langfuse version does not serve run figures. The link still opens the run.",
+                    **links,
                 )
-                if page.status_code == 404:
-                    return _result(
-                        "error",
-                        "This Langfuse version does not serve run figures. The link still opens the run.",
-                        **links,
+            heads, partial = found
+            trace_ids = list(dict.fromkeys(str(r["traceId"]) for r in heads if r.get("traceId")))
+            partial = partial or len(trace_ids) > MAX_TRACES
+            gate = asyncio.Semaphore(TRACES_AT_ONCE)
+
+            async def one_trace(trace_id: str) -> Tuple[List[Dict[str, Any]], bool]:
+                async with gate:
+                    read = await _observations(
+                        client,
+                        url,
+                        auth,
+                        {
+                            "traceId": trace_id,
+                            "fields": "core,basic,model,usage,trace_context",
+                            **window,
+                        },
                     )
-                page.raise_for_status()
-                body = page.json()
-                rows.extend(r for r in body.get("data") or [] if isinstance(r, dict))
-                cursor = (body.get("meta") or {}).get("cursor")
-                if not cursor:
-                    break
+                return read if read is not None else ([], True)
+
+            read = await asyncio.gather(*(one_trace(t) for t in trace_ids[:MAX_TRACES]))
+            rows = [row for trace_rows, _ in read for row in trace_rows]
+            partial = partial or any(cut for _, cut in read)
     except Exception as exc:
         # The message can carry the address; the type is enough to act on.
         logger.warning("Langfuse run not read for incident %s: %s", incident_id, type(exc).__name__)
@@ -231,5 +267,5 @@ async def read_run(
 
     if not rows:
         # No link: a session that was never recorded opens on an error page.
-        return _result("empty", project_name=links["project_name"], partial=bool(cursor))
-    return _result("ready", partial=bool(cursor), **links, **summarize(rows, project_url))
+        return _result("empty", project_name=links["project_name"], partial=partial)
+    return _result("ready", partial=partial, **links, **summarize(rows, project_url))

@@ -455,7 +455,7 @@ export default function IncidentConsolePage() {
   // The durable incident row remains authoritative when the graph or
   // checkpointer is temporarily unavailable, so the approval cue must not
   // disappear merely because `/status` cannot inspect the interrupt.
-  const phase = fixPhase(inc.status, status?.status, events, approvals)
+  const phase = fixPhase(inc.status, status?.status, events, approvals, tx.investigation_stopped)
   const sb = phaseBadge(inc, phase)
 
   // One act report for the whole page, chosen and labelled by reportSource:

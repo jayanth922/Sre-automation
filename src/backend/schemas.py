@@ -318,6 +318,9 @@ class IncidentTranscriptResponse(BaseModel):
     conversation_mode: Literal["investigation", "assistant"]
     summary: Optional[str] = None
     events: List[IncidentTimelineEventResponse]
+    # The incident's status stays "investigating" when its job is cancelled or
+    # gives up, so the page needs this to stop saying the agent is at work.
+    investigation_stopped: bool = False
 
 
 class ApprovalDecisionRequest(BaseModel):

@@ -53,7 +53,7 @@ export const askedForPerson = (r: OutcomeLite | null) => executedActions(r).some
 
 /** Where an approval stands: a person still has to answer, they said yes and
  *  the fix has not reported back yet, or the incident was closed before it did. */
-export type FixPhase = "waiting" | "running" | "unreported" | null
+export type FixPhase = "waiting" | "running" | "unreported" | "stopped" | null
 
 const STILL_ACTING = new Set<Incident["status"]>(["open", "investigating", "awaiting_approval", "remediation_in_progress"])
 
@@ -65,6 +65,7 @@ export function fixPhase(
   graphStatus: string | null | undefined,
   events: readonly TimelineEventLite[],
   approvals: readonly ApprovalRecord[] | null,
+  stopped = false,
 ): FixPhase {
   const ms = (iso?: string | null) => (iso ? new Date(iso).getTime() : NaN)
   const last = (type: string) => Math.max(-Infinity, ...events.filter((e) => e.event_type === type).map((e) => ms(e.created_at)).filter((t) => !Number.isNaN(t)))
@@ -81,12 +82,16 @@ export function fixPhase(
   if (status === "resolved") return null
   if (newest?.status === "rejected" && !(last("approval") > ms(newest.decided_at))) return null
   if (graphStatus === "WAITING_APPROVAL" || status === "awaiting_approval") return "waiting"
+  // A cancelled run leaves the incident "investigating" with nobody on it.
+  if (stopped && status === "investigating") return "stopped"
   return status === "remediation_in_progress" && last("act") === -Infinity ? "running" : null
 }
 
-/** The status badge, except while an approved fix is running. */
+/** The status badge, except where the phase knows better than the status. */
 export function phaseBadge(inc: Pick<Incident, "status" | "summary">, phase: FixPhase): { label: string; cls: string } {
-  return phase === "running" ? { label: "Fix running", cls: "sel" } : statusBadge(inc.status, inc.summary)
+  if (phase === "running") return { label: "Fix running", cls: "sel" }
+  if (phase === "stopped") return { label: "Stopped early", cls: "warn" }
+  return statusBadge(inc.status, inc.summary)
 }
 
 export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, phase: FixPhase): string {
@@ -104,6 +109,11 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
   }
   if (phase === "running" || inc.status === "remediation_in_progress") {
     return planned.length ? `Sentinel is applying the fix: ${joined(planned)}.` : "Sentinel is applying the fix."
+  }
+  if (phase === "stopped") {
+    return done.length
+      ? `Sentinel ${joined(done)}, then was stopped before it finished investigating again. The incident is still open.`
+      : "Sentinel was stopped before it finished investigating, and it changed nothing. The incident is still open."
   }
   if (inc.status === "investigating") return `Sentinel is investigating: ${about}.`
   if (done.length) {
@@ -144,6 +154,13 @@ export function unanswered(status: Incident["status"], phase: FixPhase = null): 
       cause: "The agent has not named a cause.",
       fix: "A fix was approved, but its result is not recorded.",
       worked: "The incident was closed before Sentinel recorded its recovery check.",
+    }
+  }
+  if (phase === "stopped") {
+    return {
+      cause: "The agent was stopped before it named a cause.",
+      fix: "Nothing was changed.",
+      worked: "Nothing ran, so there is nothing to check.",
     }
   }
   if (phase) {

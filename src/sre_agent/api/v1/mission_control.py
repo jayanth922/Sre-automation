@@ -495,6 +495,7 @@ async def get_incident_transcript(
         conversation_mode=conversation_mode,
         summary=incident_obj.summary,
         events=[_timeline_event_to_response(event) for event in events],
+        investigation_stopped=await crud.investigation_stopped(db, incident_uuid),
     )
 
 @router.get("/{incident_id}/logs")
