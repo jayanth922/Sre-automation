@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import select
@@ -37,6 +37,11 @@ _STILL_ACTING = (
     models.IncidentStatus.AWAITING_APPROVAL,
     models.IncidentStatus.REMEDIATION_IN_PROGRESS,
 )
+
+# A code fix is written, tested and proposed by its own workflow while the
+# incident reads `investigated`. Longer than any one of its steps may take, so
+# a step older than this belongs to a workflow that died.
+CODE_FIX_STEP_MAX_AGE = timedelta(hours=1)
 
 
 def _aware(value: Optional[datetime]) -> Optional[datetime]:
@@ -69,6 +74,34 @@ def _stopped_by(job: Any, events: Sequence[Any]) -> str:
     ):
         return "alert_cleared"
     return "person" if job.cancel_requested_at else "unknown"
+
+
+def _from_code_fix(
+    events: Sequence[Any], *, approved: bool, incident_status: Any, now: datetime
+) -> Dict[str, Any]:
+    """Where the run's code fix stands, or nothing if it has none to speak of.
+
+    Its workflow records gates, not an act report, so a run that ended in a
+    pull request used to read as one whose result was lost.
+    """
+    steps = [
+        (_payload(e), _aware(e.created_at)) for e in events if e.event_type == "act"
+    ]
+    steps = [s for s in steps if s[0].get("source") == "incident_remediation_workflow"]
+    if not steps:
+        return {}
+    for step, at in steps:
+        if step.get("status") == "PR_CREATED":
+            return {"state": "pull_request", "pull_request": True, "acted_at": at}
+    last, at = steps[-1]
+    if (
+        incident_status != models.IncidentStatus.RESOLVED
+        and last.get("gate") != "close_incident"
+        and last.get("status") in {"PENDING", "APPROVED"}
+        and now - at < CODE_FIX_STEP_MAX_AGE
+    ):
+        return {"state": "code_fix_running"}
+    return {"state": "code_fix_ended"} if approved else {}
 
 
 def _from_report(report: Dict[str, Any], approved: bool) -> Dict[str, Any]:
@@ -120,6 +153,7 @@ def classify(
         "approval": None,
         "live_results": [],
         "verification": None,
+        "pull_request": False,
         "acted_at": None,
         "alert_cleared": any(e.event_type == "alert_resolved" for e in events),
     }
@@ -140,6 +174,25 @@ def classify(
         return {**out, "state": "stopped", "stopped_by": _stopped_by(job, events)}
     if job.status not in _FINISHED:
         return {**out, "state": "error"}
+
+    # Unless the run's last question was about a live fix, a code fix answers first.
+    if approval is None or getattr(approval, "gate", None):
+        code_fix = _from_code_fix(
+            events,
+            approved=approval is not None and approval.status == models.ApprovalStatus.APPROVED,
+            incident_status=incident_status,
+            now=now,
+        )
+        if code_fix:
+            # A live fix that ran beside it says more about how the run ended.
+            for event in reversed(events):
+                report = _payload(event).get("act_report")
+                if event.event_type != "act" or not isinstance(report, dict):
+                    continue
+                live = _from_report(report, approved=False)
+                if live["state"] in {"fixed", "fix_failed", "fix_unconfirmed"}:
+                    return {**out, **code_fix, **live, "acted_at": event.created_at}
+            return {**out, **code_fix}
 
     approved = False
     if approval is not None:

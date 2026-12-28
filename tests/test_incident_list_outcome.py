@@ -7,7 +7,7 @@ import json
 import uuid
 from types import SimpleNamespace
 
-from backend import crud
+from backend import crud, schemas
 
 
 def _outcomes(rows):
@@ -39,6 +39,15 @@ def test_the_last_act_report_is_cut_down_to_its_ending():
             "verification": {"status": "RESOLVED"},
         }
     }
+
+
+def test_a_code_fixs_pull_request_is_part_of_the_ending():
+    a, b = uuid.uuid4(), uuid.uuid4()
+    opened = json.dumps({"source": "incident_remediation_workflow", "status": "PR_CREATED"})
+    escalated = {"action_type": "escalate", "target": "cart", "status": "EXECUTED"}
+    found = _outcomes([_event(a, "act", live_results=[escalated]), (a, "act", opened), (b, "act", opened)])
+    assert found[a]["pull_request"] and found[a]["live_results"] == [escalated]
+    assert schemas.IncidentOutcome(**found[b]).pull_request
 
 
 def test_a_newer_plan_clears_the_older_ending():

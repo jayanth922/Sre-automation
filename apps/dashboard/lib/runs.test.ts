@@ -38,6 +38,16 @@ test("each ending is one plain sentence", () => {
   assert.match(runSentence(run({ state: "stopped", stopped_by: "unknown" })), /was stopped before/)
 })
 
+test("a code fix is told by its pull request, not as a lost result", () => {
+  const opened = run({ state: "pull_request", acted_at: "2026-12-20T10:20:00Z", approval: { status: "approved", decided_by: "human", decided_at: "2026-12-20T10:10:00Z" } })
+  assert.match(runSentence(opened), /^The agent opened a pull request with a tested code fix\./)
+  assert.equal(runBadge(opened).group, "completed")
+  assert.match(runStory(opened)[1].text, /asked in Slack to test its code fix\.$/)
+  assert.match(runStory(opened).at(-1)!.text, /^The agent opened a pull request/)
+  assert.equal(unsettled(run({ state: "code_fix_running" })), true)
+  assert.match(runSentence(run({ state: "code_fix_ended" })), /without a pull request/)
+})
+
 test("an error is explained from either place it is kept, without quoting it", () => {
   assert.match(errorText(run(null, { result: '{"error":"model spend is halted by an operator (x)"}' })), /Spending on the model had been paused/)
   assert.match(errorText(run(null, { last_error: "No model is set up for this cluster. Choose one" })), /could not start/)

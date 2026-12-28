@@ -68,6 +68,7 @@ export function outcomeText(inc: Pick<Incident, "status" | "summary" | "outcome"
     if (verdict === "FAILED") return `${what}, but that did not fix it.`
     return `${what}, but recovery was not confirmed.`
   }
+  if (inc.outcome.pull_request) return "The agent opened a pull request with a tested code fix."
   return askedForPerson(inc.outcome)
     ? "The agent changed nothing and asked a person to step in."
     : "The agent changed nothing."

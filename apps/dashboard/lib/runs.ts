@@ -9,6 +9,7 @@ import { plainText } from "./markdown.ts"
 export type RunState =
   | "queued" | "running" | "waiting_approval" | "applying" | "fixed" | "fix_failed" | "fix_unconfirmed" | "nothing_ran"
   | "declined" | "approval_expired" | "withdrawn" | "handed_over" | "no_fix" | "stopped" | "error"
+  | "code_fix_running" | "code_fix_ended" | "pull_request"
 
 export interface RunOutcome extends OutcomeLite {
   state: RunState
@@ -51,6 +52,9 @@ const BADGE: Record<RunState, [label: string, cls: string, group: Group]> = {
   no_fix: ["Report only", "neutral", "other"],
   stopped: ["Stopped early", "neutral", "other"],
   error: ["Agent error", "crit", "other"],
+  code_fix_running: ["Working on a code fix", "sel", "active"],
+  code_fix_ended: ["Completed, no pull request", "warn", "completed"],
+  pull_request: ["Pull request opened", "ok", "completed"],
 }
 
 export function runBadge(run: Pick<Run, "status" | "outcome">): { label: string; cls: string; group: Group } {
@@ -125,6 +129,9 @@ export function runSentence(run: Run): string {
     case "no_fix": return askedForPerson(o) ? "The agent asked a person to step in." : "The agent reported what it found and proposed no fix."
     case "stopped": return STOPPED[o.stopped_by ?? ""] ?? "The agent was stopped before it finished."
     case "error": return errorText(run)
+    case "code_fix_running": return "The agent is working on a code fix. If it needs an answer, it asks in Slack."
+    case "code_fix_ended": return "The agent’s code fix ended without a pull request."
+    case "pull_request": return "The agent opened a pull request with a tested code fix. A person has to review and merge it."
   }
 }
 
@@ -154,7 +161,7 @@ export function runStory(run: Run): { at: string; text: string }[] {
       text: !started ? "The incident was already over, so the agent did not start."
         : o?.state === "stopped" ? `The agent was stopped${took}.`
         : o?.state === "error" ? `The agent broke down${took}.`
-        : a ? `The agent finished investigating${took} and asked in Slack to run its fix.`
+        : a ? `The agent finished investigating${took} and asked in Slack to ${o?.state === "pull_request" || o?.state === "code_fix_ended" ? "test its code fix" : "run its fix"}.`
         : `The agent finished investigating${took}.`,
     })
   }
@@ -172,7 +179,8 @@ export function runStory(run: Run): { at: string; text: string }[] {
     const check = verdict === "RESOLVED" ? " A check afterwards found it had recovered."
       : verdict === "FAILED" ? " A check afterwards found it had not recovered."
       : verdict ? " A check afterwards could not tell whether it had recovered." : ""
-    if (did) out.push({ at: o.acted_at, text: `The agent ${did}.${check}` })
+    if (o.state === "pull_request") out.push({ at: o.acted_at, text: "The agent opened a pull request with its tested code fix." })
+    else if (did) out.push({ at: o.acted_at, text: `The agent ${did}.${check}` })
     else if (askedForPerson(o)) out.push({ at: o.acted_at, text: "The agent asked a person to step in." })
   }
   // Array.sort is stable, so moments in the same second keep this order.

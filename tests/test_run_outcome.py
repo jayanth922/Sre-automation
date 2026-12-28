@@ -73,6 +73,47 @@ def test_an_approved_fix_is_being_applied_until_its_report_lands():
     assert outcome(incident=busy, offers=[YES], events=cut)["state"] == "fix_unconfirmed"
 
 
+def step(gate, status, minute=6):
+    return event(
+        "act", minute, source="incident_remediation_workflow", gate=gate, status=status
+    )
+
+
+def test_a_code_fix_is_judged_by_its_own_steps():
+    asked = dict(vars(YES), gate="start_fix")
+    yes = [Row(**asked)]
+    plan = act(action="escalate", minute=3)
+    tested = [plan, step("start_fix", "APPROVED", 5), step("raise_pr", "PENDING", 7)]
+    assert outcome(offers=yes, events=tested)["state"] == "code_fix_running"
+    # A step nothing followed for hours belongs to a workflow that died.
+    assert outcome(offers=yes, events=tested, now=at(90))["state"] == "code_fix_ended"
+    closed = IncidentStatus.RESOLVED
+    assert outcome(incident=closed, offers=yes, events=tested)["state"] == "code_fix_ended"
+
+    opened = outcome(
+        incident=closed, offers=yes, events=[*tested, step("raise_pr", "PR_CREATED", 9)]
+    )
+    assert (opened["state"], opened["acted_at"]) == ("pull_request", at(9))
+    denied = [*tested, step("raise_pr", "DENIED", 9)]
+    assert outcome(offers=yes, events=denied)["state"] == "code_fix_ended"
+
+
+def test_a_code_fix_nobody_approved_is_not_called_ended():
+    writing = [act(action="escalate", minute=3), step("generate_patch", "PENDING")]
+    assert outcome(events=writing)["state"] == "code_fix_running"
+    assert outcome(events=writing, now=at(90))["state"] == "handed_over"
+    late = [Row(**dict(vars(offer(ApprovalStatus.EXPIRED, at(34))), gate="start_fix"))]
+    expired = [step("start_fix", "EXPIRED", 34)]
+    assert outcome(offers=late, events=expired, now=at(40))["state"] == "approval_expired"
+
+
+def test_a_live_fix_beside_a_code_fix_says_how_the_run_ended():
+    yes = [YES, Row(**dict(vars(YES), gate="start_fix", created_at=at(7), decided_at=at(8)))]
+    both = [act(verdict="RESOLVED"), step("raise_pr", "PR_CREATED", 9)]
+    result = outcome(offers=yes, events=both)
+    assert (result["state"], result["pull_request"]) == ("fixed", True)
+
+
 def test_waiting_declined_and_lapsed_are_told_apart():
     waiting = IncidentStatus.AWAITING_APPROVAL
     pending = [offer(ApprovalStatus.PENDING)]

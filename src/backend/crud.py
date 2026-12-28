@@ -854,9 +854,13 @@ async def get_incident_outcomes(
     outcomes: Dict[uuid.UUID, Dict[str, Any]] = {}
     for incident_id, event_type, payload_json in result.all():
         try:
-            report = json.loads(payload_json or "{}").get("act_report")
+            payload = json.loads(payload_json or "{}")
+            report = payload.get("act_report")
         except (ValueError, AttributeError):
             continue
+        if payload.get("status") == "PR_CREATED":
+            # A code fix's workflow records its steps, not an act report.
+            outcomes.setdefault(incident_id, {})["pull_request"] = True
         if not isinstance(report, dict):
             continue
         if event_type == "approval":

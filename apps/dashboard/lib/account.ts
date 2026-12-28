@@ -26,6 +26,7 @@ interface Act { action_type?: string | null; target?: string | null }
 export interface OutcomeLite {
   live_results?: (Act & { status?: string | null; detail?: string | null })[]
   verification?: { status?: string | null } | null
+  pull_request?: boolean
 }
 
 export function actionText(a: Act, tense: "done" | "todo"): string {
