@@ -103,4 +103,4 @@ done; the pull request has run twice without one. Then README, video, stop.
 
 ## Next bounded task
 1. The pull request test again (`examples/meridian/pull-request-test`), $2.45
-   left. First raise the cluster's approval limit; the owner approves in Slack.
+   left. The approval limit stays 30 minutes (owner); they answer in Slack at once.
