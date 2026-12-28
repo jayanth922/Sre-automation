@@ -775,6 +775,7 @@ export default function IncidentConsolePage() {
             report={actReport}
             approved={closedBy ? `${upper(closedBy.status.label)}${isMissing(closedBy.approver) ? "" : ` by ${closedBy.approver.value}`}.` : undefined}
             phase={phase}
+            closed={inc.status === "resolved"}
           />
 
           {agent && agent.total_runs > 0 && (

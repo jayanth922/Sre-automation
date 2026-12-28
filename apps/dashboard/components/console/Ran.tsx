@@ -6,7 +6,7 @@ import type { ActReport } from "@/lib/why"
 const upper = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
 
 /** The actions the agent took, in order, ending with whether they worked. */
-export function Ran({ report, approved, phase }: { report: ActReport | null; approved?: string; phase: FixPhase }) {
+export function Ran({ report, approved, phase, closed = false }: { report: ActReport | null; approved?: string; phase: FixPhase; closed?: boolean }) {
   const { ran, actions } = ranActions(report, approved, phase)
   if (actions.length === 0 && (!phase || phase === "stopped")) return null
   const check = ran ? report?.verification : undefined
@@ -61,7 +61,7 @@ export function Ran({ report, approved, phase }: { report: ActReport | null; app
       {halted && <div className="sx-dry">Stopped early: {halted}</div>}
       {!ran && phase === "running" && <div className="sx-dry">The result of each step, and whether the service recovered, will show here when the fix finishes.</div>}
       {!ran && phase === "unreported" && <div className="sx-dry">The incident was closed before Sentinel recorded what the fix did. If the fix is still finishing, its result will show here.</div>}
-      {!ran && phase === "expired" && <div className="sx-dry">Nobody approved this in time, so nothing ran. Sentinel cannot ask again on this incident. If the problem is still there, resolve the incident in its Slack thread, and the next alert starts a new investigation.</div>}
+      {!ran && phase === "expired" && <div className="sx-dry">Nobody approved this in time, so nothing ran.{!closed && " Sentinel cannot ask again on this incident. If the problem is still there, resolve the incident in its Slack thread, and the next alert starts a new investigation."}</div>}
       {phase === "waiting" && <div className="sx-dry">{`Nothing has run yet. Reply "approve fix" in the incident's Slack thread to run it.`}</div>}
     </section>
   )
