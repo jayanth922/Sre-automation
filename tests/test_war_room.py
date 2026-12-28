@@ -30,6 +30,7 @@ from sre_agent.war_room import (  # noqa: E402
     parse_gate_command,
     route_gate_command,
     route_thread_reply,
+    slack_text,
 )
 from sre_agent.live_events import InMemoryEventBus, publish_incident_event  # noqa: E402
 
@@ -73,6 +74,34 @@ def test_format_surfaces_the_approval_ask():
     assert text is not None
     assert "Approval required" in text
     assert "approve fix" in text
+
+
+def test_an_event_already_in_the_thread_is_not_posted_again():
+    """The fix workflow runs in the worker and posts its own requests, so the
+    forwarder must skip them when both processes share one event bus."""
+    event = {"type": "timeline", "payload": {"event_type": "act", "title": "Test the fix", "content": "x"}}
+    assert format_event_for_slack(event)
+    event["payload"]["in_slack"] = True
+    assert format_event_for_slack(event) is None
+
+
+def test_a_long_message_ends_at_a_whole_line_and_says_where_the_rest_is():
+    lines = [f"Line {n} is a whole sentence about the incident." for n in range(200)]
+    text = slack_text("Resolution", "\n".join(lines))
+    *body, last = text.splitlines()
+    assert len(text) < 4000
+    assert body[0] == "*Resolution*" and set(body[1:]) <= set(lines)
+    assert "incident's page" in last
+
+
+def test_a_long_message_cut_inside_a_code_block_closes_it():
+    text = slack_text("Test the fix", "```\n" + "+ a line of the change\n" * 400 + "```")
+    assert text.count("```") == 2
+
+
+def test_a_message_that_fits_is_sent_whole():
+    assert slack_text("Plan", " a\nb ") == "*Plan*\na\nb"
+    assert slack_text("Plan", "") == "*Plan*"
 
 
 # ── outbound: bus → Slack thread ──────────────────────────────────────────────

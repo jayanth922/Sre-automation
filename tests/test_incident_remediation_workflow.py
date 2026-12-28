@@ -33,6 +33,7 @@ from sre_agent.incident_remediation_workflow import (  # noqa: E402
     _writer_env,
     _writer_task,
     check_script_problem,
+    emit_gate_event_activity,
     gate_message,
     pr_title_and_body,
 )
@@ -159,6 +160,33 @@ def test_a_waiting_gate_says_how_to_answer_and_a_step_does_not():
     assert "`approve raise-pr`" in waiting and "`deny raise-pr`" in waiting
     assert "Reply" not in gate_message("raise_pr", "APPROVED", "Approved by a person.")
     assert "Reply" not in gate_message("generate_patch", "PENDING", "Writing a fix.")
+
+
+@pytest.mark.parametrize("reached_slack", [True, False])
+def test_the_worker_posts_a_gate_to_the_thread_itself(monkeypatch, reached_slack):
+    """The API forwards its own events to Slack. The worker is another process,
+    so a request it only put on the live bus never reached the person asked."""
+    from sre_agent import incident_timeline, war_room_service
+
+    posts, events = [], []
+
+    async def post(incident_id, text):
+        posts.append((incident_id, text))
+        return reached_slack
+
+    async def emit(incident_id, **event):
+        events.append(event)
+
+    monkeypatch.setattr(war_room_service, "post_to_incident_thread", post)
+    monkeypatch.setattr(incident_timeline, "emit_timeline_event", emit)
+    asyncio.run(emit_gate_event_activity("inc-1", "wf-1", "start_fix", "PENDING", "The fix is ready to test."))
+
+    [(incident_id, text)] = posts
+    assert incident_id == "inc-1"
+    assert "The fix is ready to test." in text and "`approve start-fix`" in text
+    [event] = events
+    assert event["in_slack"] is reached_slack
+    assert event["payload"]["gate"] == "start_fix"
 
 
 def _code_fix(**changes):

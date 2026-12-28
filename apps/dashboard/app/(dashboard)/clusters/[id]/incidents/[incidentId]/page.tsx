@@ -536,7 +536,7 @@ export default function IncidentConsolePage() {
             a: verification
               ? <><span className={`sx-badge ${liveStatusTone(verification.status === "RESOLVED" ? "OK" : verification.status)}`}>{verification.status === "RESOLVED" ? "Recovered" : upper((verification.status || "unknown").toLowerCase())}</span></>
               : changesMade(actReport).length > 0 ? "No recovery check was recorded."
-                : executed.length > 0 ? "Sentinel changed nothing, so there was nothing to check." : unanswered(inc.status, phase).worked,
+                : executed.length > 0 ? "Sentinel changed nothing, so there was nothing to check." : unanswered(inc.status, phase, fix).worked,
             note: verification?.detail ? upper(verification.detail) : undefined,
           },
         ]}
