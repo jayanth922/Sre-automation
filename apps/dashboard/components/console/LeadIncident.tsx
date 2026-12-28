@@ -5,7 +5,7 @@ import Link from "next/link"
 import { api } from "@/lib/auth-context"
 import { Account } from "@/components/console/Account"
 import { type Incident, type Transcript, incidentName, timeAgo } from "@/lib/console"
-import { accountSentence, accountSpans, fixPhase, phaseBadge, totalText } from "@/lib/account"
+import { accountSentence, accountSpans, codeFix, fixPhase, phaseBadge, totalText } from "@/lib/account"
 import { type ApprovalRecord, isMissing, reportSource, timelineReports } from "@/lib/why"
 
 /** The incident that matters most right now, told as an account. Its sentence
@@ -35,9 +35,10 @@ export function LeadIncident({ inc, clusterId, nowMs }: { inc: Incident; cluster
   const source = mine ? reportSource(null, null, timelineReports(mine.tx.events)) : null
   const report = source && !isMissing(source) ? source.value.report : null
   const phase = mine ? fixPhase(inc.status, null, mine.tx.events, mine.approvals, mine.tx.investigation_stopped) : null
-  const sb = phaseBadge(inc, phase)
+  const fix = mine ? codeFix(mine.tx.events) : null
+  const sb = phaseBadge(inc, phase, fix)
   // Until the timeline is in, saying "no change was made" would be a guess.
-  const sentence = mine ? accountSentence(inc, report, phase) : `${incidentName(inc.title)}. ${sb.label}.`
+  const sentence = mine ? accountSentence(inc, report, phase, fix) : `${incidentName(inc.title)}. ${sb.label}.`
   return (
     <Account
       sentence={<Link href={`/clusters/${clusterId}/incidents/${inc.id}`}>{sentence}</Link>}

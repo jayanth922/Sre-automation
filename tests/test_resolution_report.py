@@ -244,6 +244,18 @@ def test_the_pipeline_statuses_are_not_rendered_as_raw_tokens():
     assert "generating a patch" in _no_patch_report(status="GENERATING_PATCH")
 
 
+@pytest.mark.parametrize("status", ["AWAITING_START_FIX", "GENERATING_PATCH"])
+def test_a_fix_still_being_written_is_not_reported_as_missing(status):
+    """Live on 2026-12-28, incident e4dc86df: "Sentinel is writing the fix"
+    stood between "no patch produced" and "this needs a human to write the fix".
+    """
+    md = _no_patch_report(status=status, detail="Sentinel is writing the fix.")
+    assert "Sentinel is writing the fix." in md
+    assert "no patch" not in md.lower()
+    assert "human to write" not in md
+    assert "asks in this incident's thread before it tests" in md
+
+
 def test_no_recorded_reason_says_so_rather_than_going_blank():
     md = _no_patch_report(status="INCONCLUSIVE", detail="")
     assert "No reason was recorded" in md
