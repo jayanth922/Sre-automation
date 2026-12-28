@@ -13,8 +13,8 @@ status.
 2026-12-27: FAIL, three wrong causes of ten. After PR #102 (`ad34bc9`) those
 three ran again: two right. The leak alone on `a38f92d`: label wrong; on
 `d6036e5`, with the fix (#105): stopped by its cap, not graded.
-**Now (owner, 2026-12-27): three last paid tests, $8 in total**: the leak,
-learning (one fault twice), a pull request. Then README, demo video, stop.
+**Now (owner, 2026-12-27): last paid tests, $11 in total.** Leak and learning
+done; the pull request has run twice without one. Then README, video, stop.
 
 ## Current architecture and invariants
 - `mutation_gateway.authorize_and_execute()` is the sole tenant, policy,
@@ -84,16 +84,16 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
 - Bench: `evals/benchmarks/{acceptance,sre_bench,fault_adapter}.py`, `docs/DEMO.md`.
 
 ## Verification commands and latest results
-- Full suite: 4,632 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
+- Full suite: 4,640 pass (2026-12-28). Set `DATABASE_URL` to a scratch Postgres 15,
   or 34 tests are skipped.
 - `PATH=.venv/bin:$PATH bash scripts/ci/check_python_quality.sh` → passes.
-- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (164 cases) pass.
+- Dashboard `tsc --noEmit`, eslint, `next build`, `npm test` (170 cases) pass.
 
 ## Known blockers or risks
 - Not yet proven live: an opened pull request, acknowledging an incident,
-  learned memory, telling a harmless signal from a second fault.
+  telling a harmless signal from a second fault.
 - Payment-service logs are not in Loki.
-- **No paid run without approval.** ≈$75.13 spent. A batch cap also counts
+- **No paid run without approval.** ≈$81.48 spent. A batch cap also counts
   money reserved for calls in flight: leave $0.50 above the expected cost.
 - Meridian master holds two planted bugs; the baseline reverts both
   (`4ed89b2`, `7a6e223`). The pull request test needs `4ed89b2` off master.
@@ -102,5 +102,5 @@ learning (one fault twice), a pull request. Then README, demo video, stop.
   restores an older release that crash-loops. Deploy CI releases.
 
 ## Next bounded task
-1. The two paid tests left (learning, pull request), $5.80 of the $8; the owner
-   starts them and approves in Slack.
+1. The pull request test again (`examples/meridian/pull-request-test`), $2.45
+   left. The approval limit stays 30 minutes (owner); they answer in Slack at once.

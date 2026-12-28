@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { accountSentence, accountSpans, actionText, codeFix, fixPhase, phaseBadge, totalText, unanswered } from "./account.ts"
+import { ranActions } from "./actions.ts"
 import type { ActReport, ApprovalRecord, TimelineEventLite } from "./why.ts"
 
 const T0 = Date.UTC(2026, 11, 20, 10, 0, 0)
@@ -72,7 +73,7 @@ test("a missing answer reads as not yet while the agent works, and as none after
   assert.equal(unanswered("resolved").fix, "No change was made.")
 })
 
-const request = (over: object) => ({ id: "a1", status: "pending", effective_status: "pending", created_at: at(4), ...over }) as unknown as ApprovalRecord
+const request = (over: object) => ({ id: "a1", status: "pending", effective_status: "pending", created_at: at(4), expires_at: at(34), ...over }) as unknown as ApprovalRecord
 
 test("an approved fix reads as running while the incident and the graph still say waiting", () => {
   const events = [ev("approval", 4)]
@@ -162,4 +163,33 @@ test("a code fix that ended without a pull request leaves the incident as invest
 test("a closed incident still says that a pull request was opened", () => {
   assert.match(accountSentence(inc(), null, null, codeFix([step("raise_pr", "PR_CREATED")])), /^Sentinel opened a pull request/)
   assert.equal(accountSentence(inc(), ran("REFUSED"), null, codeFix([step("raise_pr", "DENIED")])), "Resolved, with no change made by Sentinel.")
+})
+
+test("a request nobody answered in time no longer asks for an answer", () => {
+  const plan = { action_reports: [{ action_type: "code_fix", target: "checkout-service", decision: "requires_approval" }] } as unknown as ActReport
+  const late = request({ status: "pending", effective_status: "expired" })
+  const marked = request({ status: "expired", effective_status: "expired", decided_at: at(35) })
+  for (const status of ["awaiting_approval", "investigated"] as const) {
+    for (const row of [late, marked]) {
+      const phase = fixPhase(status, "WAITING_APPROVAL", [ev("approval", 4)], [row])
+      assert.equal(phase, "expired")
+      assert.equal(phaseBadge(inc({ status }), phase).label, "Approval expired")
+      assert.equal(
+        accountSentence(inc({ status }), plan, phase),
+        "Sentinel wanted to write a code fix for checkout-service, but nobody approved it in time, so it changed nothing. The incident is still open.",
+      )
+    }
+  }
+  const closed = fixPhase("resolved", null, [ev("approval", 4)], [marked])
+  assert.equal(phaseBadge(inc(), closed).label, "Resolved")
+  assert.match(accountSentence(inc(), plan, closed), /The incident is now closed\.$/)
+  assert.equal(ranActions(plan, undefined, "expired").actions[0].state.label, "Approval expired")
+  assert.match(unanswered("investigated", "expired").fix, /nobody approved it in time/)
+})
+
+test("a newer request still waits after an older one expired, and a code fix's own gates are not this one", () => {
+  const old = request({ status: "expired", effective_status: "expired", decided_at: at(35) })
+  assert.equal(fixPhase("awaiting_approval", "WAITING_APPROVAL", [ev("approval", 4), ev("approval", 50)], [old]), "waiting")
+  const gate = { ...ev("approval", 12), payload: { source: "incident_remediation_workflow", gate: "start_fix", status: "EXPIRED" } } as TimelineEventLite
+  assert.equal(fixPhase("investigated", null, [ev("approval", 4), ev("act", 9), gate], [old]), null)
 })

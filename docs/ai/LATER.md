@@ -8,6 +8,15 @@ Agreed work that is not blocking the final paid run. Remove a line when done.
 - **Open the pull request after a rollback too.** A runbook may roll back a bad
   release and then open its revert, but once the alert clears Sentinel holds
   back every write, the pull request included.
+- **Fix the runbook draft Sentinel writes after a fix.** It gave SEV2 for a SEV-1
+  alert, adds "SEVn" as a new choice in the Severity column, shows its code fence
+  as text, and promises a stored fix that runbook-only mode never proposes.
+- **Let a person ask again after an approval expires.** An unanswered `approve fix`
+  retires the plan for good. The incident can only be resolved, and the next alert
+  pays for a whole new investigation.
+- **Let an answer be given again when it could not be delivered.** If Temporal is
+  down when an admin answers a code-fix request, the answer is recorded, never
+  reaches the job, and cannot be repeated.
 
 ## To confirm after the next deploy
 

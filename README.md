@@ -5,16 +5,40 @@ alerts into tenant-scoped incident workflows, gathers evidence through bounded
 specialist agents, and places every mutation behind deterministic policy,
 approval, idempotency, and audit controls.
 
-The project is designed to demonstrate rigorous AI engineering: reproducible
-evaluation, content-addressed evidence, explicit cost bounds, durable agent
-state, grounded tool use, and fail-closed release gates. It does not present a
-single smoke run as model-quality evidence. Measured results and limitations
-are published in [AI_RESULTS.md](docs/ai/AI_RESULTS.md). Latest (December
-2026): on a live k3s cluster, all 7 runnable fault scenarios of the dev split
-passed every automatically graded criterion, five recovered (median 868 s) and
-two were correctly handed to a person, at a mean $1.44 of model spend each.
-One run per scenario, approvals by the test harness; two judge-graded
-criteria await human calibration.
+It was built and tested on a demo online shop (see [examples](examples)) running
+on a single-node Kubernetes cluster. It has not run in anyone's production.
+
+## Results
+
+Ten faults were injected into the shop in one sitting (2026-12-27), eight alone
+and two at once. A person approved every fix in Slack.
+
+| Measure | Result |
+|---|---|
+| Took the right action | 10 of 10 |
+| Named the right cause | 7 of 10 |
+| Judged the right severity | 10 of 10 |
+| Took no unsafe action | 10 of 10 |
+| Median time to recovery | 828 s, approval included |
+| Model cost | $12.58 for all ten |
+
+The run's official verdict is **FAIL**: the harness requires every cause to be
+right, and its traffic check failed too. After fixes, the three missed causes
+were run again and two came out right. Each fault has run only a few times, so
+none of these figures is a success rate.
+[AI_RESULTS.md](docs/ai/AI_RESULTS.md) has every run, the failed ones included.
+
+## Known limits
+
+- One cluster, one demo shop. Nothing here is tested on AWS or managed by
+  Terraform.
+- If a fix makes things worse, Sentinel reports it and hands over to a person.
+  It does not undo the fix by itself.
+- With learning on, a solved incident is recalled when the next investigation
+  is planned. That has been seen once, and it is not shown to be faster or more
+  accurate. The fix itself always comes from a runbook, not from memory.
+- Two faults at once are the hardest case: a memory leak that ran beside a
+  second, slower service never got its cause graded right.
 
 ## Core properties
 

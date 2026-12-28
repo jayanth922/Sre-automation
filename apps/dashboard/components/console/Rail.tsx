@@ -77,13 +77,14 @@ export function Rail({ cluster, unreachable = false, openIncidents, awaitingAppr
           title={
             approvalDegraded
               ? "Approval state could not be read for every open incident, so this count may be short"
-              : `${awaitingApproval} awaiting your approval`
+              : `${awaitingApproval} awaiting your approval, ${openIncidents} open`
           }
         >
           {awaitingApproval > 0 ? awaitingApproval : ""}{approvalDegraded ? "?" : ""} to approve
         </span>
       )}
-      {it.seg === "incidents" && openIncidents > 0 && <span className="ct">{openIncidents} open</span>}
+      {/* Both do not fit the rail; an incident waiting for approval is an open one. */}
+      {it.seg === "incidents" && openIncidents > 0 && awaitingApproval === 0 && !approvalDegraded && <span className="ct">{openIncidents} open</span>}
     </Link>
   )
 

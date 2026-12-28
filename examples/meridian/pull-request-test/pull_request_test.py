@@ -13,6 +13,9 @@ the answer is in the stack trace and the code.
     pull_request_test.py run --cap-usd N    PAID. Start the new client, follow the incident, clean up.
     pull_request_test.py undo               $0. Put the healthy images back.
 
+`run --wait` first waits, at no cost, until the release has been live long
+enough, so one command can follow `prepare`.
+
 `run` lifts the spending halt and always puts it back, stops the new client and
 restores the healthy images, however it ends. An admin answers every gate in
 Slack; this script never approves anything.
@@ -60,7 +63,9 @@ PROMETHEUS = "http://localhost:9090"
 QUIET_SECONDS = 40 * 60
 NEW_CLIENT_RPS = 2.0
 POLL_SECONDS = 15
-RUN_LIMIT_SECONDS = 90 * 60
+OLD_POD_SECONDS = 90
+# Long enough for an admin who is away from Slack; the cap limits the money.
+RUN_LIMIT_SECONDS = 6 * 3600
 SETTLE_SECONDS = 12 * 60
 
 # How the pull request path can end, as the workflow reports it.
@@ -203,8 +208,9 @@ def prepare(source: str) -> None:
         sh("docker", "build", "-q", "-t", CLIENT_IMAGE, str(shop / "load-generator"))
     say(f"images built from the shop's commit {commit}")
     # The traffic changes first, so the release with the bug never sees a letter.
-    for name in ("load-generator", "checkout-service"):
-        put_live(name, DEPLOYED[name])
+    put_live("load-generator", DEPLOYED["load-generator"])
+    wait_for_old_pods("load-generator")
+    put_live("checkout-service", DEPLOYED["checkout-service"])
     say(f"live. Put this in Settings as the test image: {runner}")
     say(f"leave it alone for {QUIET_SECONDS // 60} minutes, then use `check`")
 
@@ -212,6 +218,18 @@ def prepare(source: str) -> None:
 def put_live(name: str, image: str) -> None:
     kubectl("set", "image", f"deployment/{name}", f"{name}={image}")
     kubectl("rollout", "status", f"deployment/{name}", "--timeout=180s")
+
+
+def wait_for_old_pods(name: str) -> None:
+    """A rollout is done while the pod it replaced is still sending orders."""
+    deadline = time.monotonic() + OLD_POD_SECONDS
+    while True:
+        pods = json.loads(kubectl("get", "pods", "-l", f"app={name}", "-o", "json"))["items"]
+        if not any(p["metadata"].get("deletionTimestamp") for p in pods):
+            return
+        if time.monotonic() > deadline:
+            raise RefusedError(f"the old {name} pod is still running")
+        time.sleep(2)
 
 
 def undo() -> None:
@@ -258,6 +276,14 @@ def check(cap_usd: float) -> dict:
         raise RefusedError("spending is not halted, so something else may be running")
     say(f"ready: release live {age / 60:.0f} minutes, no failures, ${left:.2f} left today")
     return status
+
+
+def wait_until_quiet() -> None:
+    """Sleep, at no cost, until the release is old enough for `check` to pass."""
+    left = QUIET_SECONDS - release_age_seconds()
+    if left > 0:
+        say(f"waiting {left / 60:.0f} minutes for the release to settle")
+        time.sleep(left + POLL_SECONDS)
 
 
 # ── run ──────────────────────────────────────────────────────────────────────
@@ -423,6 +449,8 @@ def main() -> int:
     for name in ("check", "run"):
         paid = commands.add_parser(name)
         paid.add_argument("--cap-usd", type=float, required=True)
+        if name == "run":
+            paid.add_argument("--wait", action="store_true", help="wait out the quiet time first")
     commands.add_parser("undo")
     args = parser.parse_args()
     try:
@@ -433,6 +461,8 @@ def main() -> int:
         elif args.command == "check":
             check(args.cap_usd)
         else:
+            if args.wait:
+                wait_until_quiet()
             return run(args.cap_usd)
     except RefusedError as exc:
         say(f"REFUSED: {exc}")

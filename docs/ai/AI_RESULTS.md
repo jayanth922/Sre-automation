@@ -4,6 +4,50 @@ This page records measured AI-system evidence, including negative results. It
 does not claim production readiness. Promotion still requires the paired,
 full-split release evidence defined under `evals/benchmarks/`.
 
+## 2026-12-28, last: the pull request test, twice without a pull request
+
+A real bug in the demo shop's code: checkout reads the last character of an order id as a
+digit, so ids that end in a letter crash it. A person approves each step in Slack.
+**Not shown yet: an opened pull request.**
+
+| | First run | Second run (`2492c5a`) |
+|---|---|---|
+| Cause | right, with the line of code | right, with the line of code |
+| Fix written | yes | no |
+| End | the approval to test the fix never reached the waiting job | nobody answered the first request |
+| Recorded model cost | $2.13 | $1.20 |
+
+- The first run found a Sentinel bug: an approval sent to a waiting code-fix job was lost.
+  PR #109 fixes it. A free check on the live release then delivered all four kinds of
+  approval; no full run has used it yet.
+- The first run's fix was tested afterwards, for free, in Sentinel's own isolated
+  container: it removed the failure.
+- In the second run the request expired after 30 minutes. It was reopened once by editing
+  its two database records by hand, with the owner's approval, and was not answered then
+  either. The run stopped at its 90-minute limit.
+
+## 2026-12-28, later: the same fault twice, with learning on
+
+`checkout_bad_config_deploy` twice on release `c870d7e`, learned memory empty before the
+first run. A person approved in Slack. **Shown once: a solved incident is stored, and the
+supervisor uses it when it plans the next investigation. Not shown: faster or better.**
+
+| | First run | Second run |
+|---|---|---|
+| Cause | right | right, read from its text |
+| End | rolled back, recovered | stopped by its $1.70 cap before approval |
+| Graded | incomplete | no |
+| Recorded model cost | $1.17 | $1.27 ($1.85 with reserved calls) |
+
+- The first run stored an incident memory, a skill and a runbook draft. The second run's
+  plan named the first incident (98% similar) and said everything had to be checked again
+  against live readings.
+- The first run's grade is incomplete because the harness closes the incident before the
+  recovery check is recorded.
+- In runbook-only mode, the default, the planner ignores learned skills. Learning can
+  change what is investigated, not which fix is chosen.
+- The learned items were deleted afterwards, and learning is off again.
+
 ## 2026-12-28: the memory leak a fourth time, stopped by its spending cap
 
 One run on release `d6036e5` (PR #105). **Not graded: the $2.20 cap stopped it after
