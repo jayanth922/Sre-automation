@@ -102,6 +102,11 @@ def no_live_job(monkeypatch):
 
     monkeypatch.setattr(job_store, "has_live_investigation_job", none_running)
 
+    async def no_code_fix(_db, _incident_id):
+        return None
+
+    monkeypatch.setattr(crud, "latest_code_fix_step", no_code_fix)
+
 
 @pytest.fixture
 def live_job(monkeypatch):
@@ -311,6 +316,32 @@ def test_an_unconditionally_parked_incident_never_queries_the_job_table(spies, m
 # ---------------------------------------------------------------------------
 # What it says
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("status", "age", "speaks"),
+    [
+        ("PENDING", timedelta(minutes=5), False),
+        ("APPROVED", timedelta(minutes=5), False),
+        ("DENIED", timedelta(minutes=5), True),
+        ("PR_CREATED", timedelta(minutes=5), True),
+        ("PENDING", timedelta(hours=2), True),
+    ],
+)
+def test_an_incident_whose_code_fix_is_under_way_is_not_called_abandoned(
+    spies, monkeypatch, status, age, speaks
+):
+    """Live on 2026-12-28, incident e4dc86df: while Sentinel waited for a
+    person to approve testing its fix, the thread was told that nothing was
+    working on it and that `mark resolved` was the way out.
+    """
+    async def step(_db, _incident_id):
+        return "start_fix", status, NOW - age
+
+    monkeypatch.setattr(crud, "latest_code_fix_step", step)
+    _announce(FakeSession(), _incident(models.IncidentStatus.INVESTIGATED))
+    assert bool(spies.posts) is speaks
+    assert bool(spies.events) is speaks
+
 
 def test_the_notice_says_what_did_not_happen_not_just_the_status_name(spies):
     """`investigated` reads like success to anyone who does not know the enum.

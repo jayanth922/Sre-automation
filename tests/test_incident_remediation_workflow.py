@@ -383,8 +383,15 @@ def test_pr_result_and_verdict_are_plain_dataclasses():
 
 
 @pytest.mark.asyncio
-async def test_full_workflow_passes_both_gates_before_raising_pr():
-    """The real workflow sequencing is exercised without external writes."""
+async def test_full_workflow_passes_both_gates_before_raising_pr(monkeypatch):
+    """The real workflow sequencing is exercised without external writes.
+
+    Both answers go through ``signal_workflow``, the way Slack and the
+    dashboard send them.
+    """
+    from sre_agent import temporal_client
+    from sre_agent.temporal_client import signal_workflow
+
     gate_events = []
     cleanup_calls = []
     verdict_calls = []
@@ -487,6 +494,10 @@ async def test_full_workflow_passes_both_gates_before_raising_pr():
                 cleanup,
             ],
         ):
+            async def connected_client():
+                return env.client
+
+            monkeypatch.setattr(temporal_client, "get_temporal_client", connected_client)
             handle = await env.client.start_workflow(
                 IncidentRemediationWorkflow.run,
                 params,
@@ -494,15 +505,9 @@ async def test_full_workflow_passes_both_gates_before_raising_pr():
                 task_queue=task_queue,
             )
             await _wait_for_phase(handle, "AWAITING_START_FIX")
-            await handle.signal(
-                IncidentRemediationWorkflow.decide_start_fix,
-                args=[True, "alice"],
-            )
+            assert await signal_workflow(handle.id, "decide_start_fix", args=[True, "alice"])
             await _wait_for_phase(handle, "AWAITING_RAISE_PR")
-            await handle.signal(
-                IncidentRemediationWorkflow.decide_raise_pr,
-                args=[True, "bob"],
-            )
+            assert await signal_workflow(handle.id, "decide_raise_pr", args=[True, "bob"])
             result = await handle.result()
 
     assert result.status == "PR_CREATED"

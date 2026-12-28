@@ -187,3 +187,31 @@ def test_workflow_started_is_unknown_without_a_client(monkeypatch):
     assert asyncio.run(tc.workflow_started("wf-1")) is None
     monkeypatch.setattr(tc, "get_temporal_client", unreachable)
     assert asyncio.run(tc.workflow_started("wf-1")) is None
+
+
+@pytest.mark.asyncio
+async def test_signal_workflow_delivers_every_argument(monkeypatch):
+    """A gate answer carries two values: the decision and who made it.
+
+    This uses Temporal's own handle class, because the bug it guards against
+    was calling that class the wrong way: the approval was recorded, the
+    signal raised TypeError, and the workflow expired as unanswered.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from temporalio.client import WorkflowHandle
+
+    impl = SimpleNamespace(signal_workflow=AsyncMock())
+    client = SimpleNamespace(_impl=impl)
+    client.get_workflow_handle = lambda workflow_id: WorkflowHandle(client, workflow_id)
+
+    async def fake_client():
+        return client
+
+    monkeypatch.setattr(tc, "get_temporal_client", fake_client)
+
+    assert await tc.signal_workflow("wf-1", "decide_start_fix", args=[True, "alice"]) is True
+
+    sent = impl.signal_workflow.await_args.args[0]
+    assert (sent.id, sent.signal, list(sent.args)) == ("wf-1", "decide_start_fix", [True, "alice"])

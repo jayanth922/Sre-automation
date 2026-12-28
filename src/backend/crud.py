@@ -692,6 +692,24 @@ async def _get_next_timeline_sequence(db: AsyncSession, incident_id: uuid.UUID) 
 _TIMELINE_SEQUENCE_ATTEMPTS = 50
 
 
+async def latest_code_fix_step(
+    db: AsyncSession, incident_id: uuid.UUID
+) -> Optional[tuple[str, str, datetime]]:
+    """The code fix's newest (gate, status, when), or None if it has no fix."""
+    event = models.IncidentTimelineEvent
+    result = await db.execute(
+        select(event.payload_json, event.created_at)
+        .where(event.incident_id == incident_id, event.event_type == "act")
+        .order_by(event.sequence.desc())
+        .limit(20)
+    )
+    for payload_json, created_at in result.all():
+        payload = json.loads(payload_json or "{}")
+        if payload.get("source") == "incident_remediation_workflow":
+            return str(payload.get("gate")), str(payload.get("status")), created_at
+    return None
+
+
 async def create_incident_timeline_event(
     db: AsyncSession,
     incident_id: uuid.UUID,

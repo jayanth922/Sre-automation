@@ -190,6 +190,11 @@ _REFIRE_NOTICE_COOLDOWN_MINUTES = 60
 
 _REFIRE_EVENT_TYPE = "alert_refired"
 
+# A code fix is written, tested and proposed by its own workflow while the
+# incident reads `investigated`. Longer than any one of its steps may take, so
+# a step older than this belongs to a workflow that died.
+_CODE_FIX_STEP_MAX_AGE = timedelta(hours=1)
+
 # What each parked status means for someone reading the thread cold. Phrased so
 # the reader learns what did *not* happen, which is the part the status name
 # hides.
@@ -326,6 +331,31 @@ async def _recently_announced_refire(
     return now - last < timedelta(minutes=_REFIRE_NOTICE_COOLDOWN_MINUTES)
 
 
+async def _code_fix_under_way(
+    db: AsyncSession, incident: models.Incident, *, now: datetime
+) -> bool:
+    """True while a code fix is being written or tested, or waits for an answer.
+
+    The thread already holds that question, so "nothing is working on it, reply
+    `mark resolved`" would talk the on-call out of answering it.
+    """
+    if incident.status != models.IncidentStatus.INVESTIGATED:
+        return False
+    try:
+        step = await crud.latest_code_fix_step(db, incident.id)
+    except Exception as exc:  # pragma: no cover - never block the webhook
+        logger.warning(
+            "refire notice: code-fix lookup failed for %s: %s", incident.id, exc
+        )
+        return True
+    if step is None:
+        return False
+    _gate, status, at = step
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return status in {"PENDING", "APPROVED"} and now - at < _CODE_FIX_STEP_MAX_AGE
+
+
 async def _announce_refire_on_parked_incident(
     db: AsyncSession,
     incident: models.Incident,
@@ -342,7 +372,7 @@ async def _announce_refire_on_parked_incident(
     """
     now = now or datetime.now(timezone.utc)
     meaning = await _parked_meaning(db, incident, now=now)
-    if meaning is None:
+    if meaning is None or await _code_fix_under_way(db, incident, now=now):
         return False
     try:
         if await _recently_announced_refire(db, incident.id, now=now):

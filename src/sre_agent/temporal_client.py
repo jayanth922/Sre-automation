@@ -246,7 +246,7 @@ async def signal_workflow(
 
     try:
         handle = client.get_workflow_handle(workflow_id)
-        await handle.signal(signal_name, *args)
+        await handle.signal(signal_name, args=list(args))
     except Exception as exc:
         logger.error(
             "Failed to signal workflow %s (%s): %s", workflow_id, signal_name, exc

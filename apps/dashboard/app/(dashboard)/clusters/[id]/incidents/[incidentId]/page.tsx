@@ -25,7 +25,7 @@ import {
   sev,
   timeAgo,
 } from "@/lib/console"
-import { accountSentence, accountSpans, actionText, changesMade, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
+import { accountSentence, accountSpans, actionText, changesMade, codeFix, executedActions, fixPhase, phaseBadge, totalText, unanswered } from "@/lib/account"
 import { opening, plainText } from "@/lib/markdown"
 import { reportParts, sentences, severityWords, symptom } from "@/lib/plain"
 import {
@@ -457,7 +457,8 @@ export default function IncidentConsolePage() {
   // checkpointer is temporarily unavailable, so the approval cue must not
   // disappear merely because `/status` cannot inspect the interrupt.
   const phase = fixPhase(inc.status, status?.status, events, approvals, tx.investigation_stopped)
-  const sb = phaseBadge(inc, phase)
+  const fix = codeFix(events)
+  const sb = phaseBadge(inc, phase, fix)
 
   // One act report for the whole page, chosen and labelled by reportSource:
   // the act step's timeline record, else graph state's copy (kept under
@@ -502,7 +503,7 @@ export default function IncidentConsolePage() {
       updated={freshness}
     >
       <Account
-        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, phase)].filter(Boolean).join(" ")}
+        sentence={[symptom(inc.title, inc.status === "resolved"), accountSentence(inc, actReport, phase, fix)].filter(Boolean).join(" ")}
         context={
           <>
             <span className={`sx-badge ${sb.cls}`}>{sb.label}</span>

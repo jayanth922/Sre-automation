@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { accountSentence, accountSpans, actionText, fixPhase, phaseBadge, totalText, unanswered } from "./account.ts"
+import { accountSentence, accountSpans, actionText, codeFix, fixPhase, phaseBadge, totalText, unanswered } from "./account.ts"
 import type { ActReport, ApprovalRecord, TimelineEventLite } from "./why.ts"
 
 const T0 = Date.UTC(2026, 11, 20, 10, 0, 0)
@@ -135,4 +135,31 @@ test("a stopped investigation is not described as still going", () => {
   assert.equal(fixPhase("investigating", "RUNNING", [], [], false), null)
   assert.equal(fixPhase("resolved", null, [], [], true), null)
   assert.equal(fixPhase("awaiting_approval", "WAITING_APPROVAL", [ev("approval", 4)], [], true), "waiting")
+})
+
+const step = (gate: string, status: string) =>
+  ({ event_type: "act", created_at: at(5), payload: { source: "incident_remediation_workflow", gate, status } }) as unknown as TimelineEventLite
+
+test("an incident whose code fix is under way is not called finished", () => {
+  const parked = inc({ status: "investigated" })
+  const said = (...events: TimelineEventLite[]) => [phaseBadge(parked, null, codeFix(events)).label, accountSentence(parked, null, null, codeFix(events))]
+  const writing = step("generate_patch", "PENDING")
+  assert.deepEqual(said(ev("act", 4), writing), ["Writing a fix", "Sentinel is writing a code fix. The live service has not been changed."])
+  assert.match(said(writing, step("start_fix", "PENDING"))[1], /waiting for a person to approve testing it/)
+  assert.equal(said(writing, step("start_fix", "APPROVED"))[0], "Testing the fix")
+  assert.match(said(writing, step("raise_pr", "PENDING"))[1], /approve opening the pull request/)
+  assert.match(said(writing, step("raise_pr", "PR_CREATED"), ev("alert_refired", 9))[1], /A person has to review and merge it/)
+})
+
+test("a code fix that ended without a pull request leaves the incident as investigated", () => {
+  const parked = inc({ status: "investigated" })
+  for (const events of [[], [step("start_fix", "DENIED")], [step("raise_pr", "EXPIRED")], [step("raise_pr", "PR_CREATION_FAILED")]]) {
+    assert.equal(codeFix(events), null)
+    assert.equal(accountSentence(parked, null, null, codeFix(events)), "Sentinel investigated and changed nothing.")
+  }
+})
+
+test("a closed incident still says that a pull request was opened", () => {
+  assert.match(accountSentence(inc(), null, null, codeFix([step("raise_pr", "PR_CREATED")])), /^Sentinel opened a pull request/)
+  assert.equal(accountSentence(inc(), ran("REFUSED"), null, codeFix([step("raise_pr", "DENIED")])), "Resolved, with no change made by Sentinel.")
 })

@@ -31,6 +31,10 @@ _ACTION_MARKS = {
     "DRY_RUN": "🧪 dry run:",
 }
 
+# The remediation workflow owns the fix from here and asks its own questions,
+# so a report written now must not say that a person has to write it.
+_FIX_BEING_WRITTEN = frozenset({"GENERATING_PATCH", "AWAITING_START_FIX"})
+
 
 def _get(obj: Any, key: str, default: Any = None) -> Any:
     if obj is None:
@@ -183,7 +187,8 @@ def build_resolution_report(
             # was never written (live: incident f8ca9a54, status INCONCLUSIVE
             # with an empty diff). `detail` already says exactly why there is
             # no patch — it was simply never rendered.
-            lines.append(f"**Code-level fix ({tested}) — no patch produced:**")
+            outcome = "" if status in _FIX_BEING_WRITTEN else " — no patch produced"
+            lines.append(f"**Code-level fix ({tested}){outcome}:**")
             detail = " ".join(str(code_fix.get("detail") or "").split())
             if detail:
                 lines.append(detail)
@@ -244,6 +249,11 @@ def build_resolution_report(
                 f" Still open for a person: the on-call was paged about "
                 f"{paged_about}, and nothing Sentinel ran settles that."
             )
+    elif code_fix and not have_patch and code_fix.get("status") in _FIX_BEING_WRITTEN:
+        next_steps = (
+            "Nothing yet. Sentinel asks in this incident's thread before it tests "
+            "the fix, and again before it opens a pull request."
+        )
     elif code_fix and not have_patch:
         next_steps = (
             "Please review — the root cause is code-level and no patch was "

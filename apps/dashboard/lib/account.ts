@@ -15,6 +15,7 @@ const VERB: Record<string, [done: string, todo: string]> = {
   // The tool opens a pull request; a person still has to merge it.
   revert_commit: ["opened a pull request to revert a commit in", "open a pull request to revert a commit in"],
   revert_pr: ["opened a pull request to revert a change in", "open a pull request to revert a change in"],
+  code_fix: ["wrote a code fix for", "write a code fix for"],
   escalate: ["asked a person to look at", "ask a person to look at"],
   inspect: ["inspected", "inspect"],
 }
@@ -87,14 +88,48 @@ export function fixPhase(
   return status === "remediation_in_progress" && last("act") === -Infinity ? "running" : null
 }
 
-/** The status badge, except where the phase knows better than the status. */
-export function phaseBadge(inc: Pick<Incident, "status" | "summary">, phase: FixPhase): { label: string; cls: string } {
+export interface CodeFix { label: string; cls: string; sentence: string }
+
+/** Where a code fix stands, by its workflow's newest event. The incident itself
+ *  reads "investigated" all the while. Null when there is no fix, or it ended
+ *  without a pull request. */
+export function codeFix(events: readonly TimelineEventLite[]): CodeFix | null {
+  const step = events
+    .map((e) => e.payload as { source?: string; gate?: string; status?: string } | null | undefined)
+    .filter((p) => p?.source === "incident_remediation_workflow")
+    .at(-1)
+  const waits = (what: string): CodeFix => ({ label: "Waiting for approval", cls: "warn", sentence: `${what} The live service has not been changed.` })
+  switch (`${step?.gate} ${step?.status}`) {
+    case "generate_patch PENDING":
+      return { label: "Writing a fix", cls: "sel", sentence: "Sentinel is writing a code fix. The live service has not been changed." }
+    case "generate_patch APPROVED":
+    case "start_fix PENDING":
+      return waits("Sentinel wrote a code fix and is waiting for a person to approve testing it.")
+    case "start_fix APPROVED":
+    case "retry_fix APPROVED":
+      return { label: "Testing the fix", cls: "sel", sentence: "Sentinel is testing its code fix in an isolated container. The live service has not been changed." }
+    case "retry_fix PENDING":
+      return waits("Sentinel’s code fix failed, and it is waiting for a person to approve another try.")
+    case "raise_pr PENDING":
+      return waits("Sentinel’s code fix passed its test, and it is waiting for a person to approve opening the pull request.")
+    case "raise_pr APPROVED":
+      return { label: "Opening a pull request", cls: "sel", sentence: "Sentinel is opening a pull request with its tested code fix." }
+    case "raise_pr PR_CREATED":
+      return { label: "Pull request open", cls: "warn", sentence: "Sentinel opened a pull request with a tested code fix. A person has to review and merge it." }
+    default:
+      return null
+  }
+}
+
+/** The status badge, except where the phase or the code fix knows better than the status. */
+export function phaseBadge(inc: Pick<Incident, "status" | "summary">, phase: FixPhase, fix: CodeFix | null = null): { label: string; cls: string } {
   if (phase === "running") return { label: "Fix running", cls: "sel" }
   if (phase === "stopped") return { label: "Stopped early", cls: "warn" }
+  if (fix && inc.status === "investigated") return { label: fix.label, cls: fix.cls }
   return statusBadge(inc.status, inc.summary)
 }
 
-export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, phase: FixPhase): string {
+export function accountSentence(inc: Pick<Incident, "title" | "status" | "summary">, report: ActReport | null, phase: FixPhase, fix: CodeFix | null = null): string {
   const name = incidentName(inc.title)
   const service = incidentService(inc.title)
   const about = service ? `${name} on ${service}` : name
@@ -134,7 +169,10 @@ export function accountSentence(inc: Pick<Incident, "title" | "status" | "summar
   if (inc.status === "remediation_failed") return "The fix failed and the problem has not cleared."
   if (inc.status === "verification_unknown") return "A fix ran, but recovery was not confirmed."
   if (inc.status === "pending_acknowledgment") return "The fix was verified. A person still has to acknowledge it."
-  if (inc.status === "investigated") return "Sentinel investigated and changed nothing."
+  if (inc.status === "investigated") return fix?.sentence ?? "Sentinel investigated and changed nothing."
+  if (inc.status === "resolved" && fix?.label === "Pull request open") {
+    return "Sentinel opened a pull request with a tested code fix. The incident is now closed."
+  }
   // The approved fix may well have run, so "no change" would be a guess.
   if (phase === "unreported") {
     return `Closed before Sentinel recorded the result of the approved fix${planned.length ? `: ${joined(planned)}` : ""}.`
